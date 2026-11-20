@@ -40,3 +40,6 @@ out/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Local SQLite databases
+*.db
