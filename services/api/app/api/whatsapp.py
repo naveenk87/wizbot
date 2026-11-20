@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Header, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Header, Query, Request, Response, status
 from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.schemas.whatsapp import WebhookPayload
+from app.schemas.whatsapp_webhook import WebhookPayload
 from app.services.whatsapp_webhook import (
     BusinessResolver,
     WebhookProcessor,
@@ -24,8 +24,46 @@ from app.services.whatsapp_webhook import (
 router = APIRouter(prefix="/webhooks/whatsapp", tags=["whatsapp"])
 logger = logging.getLogger(__name__)
 
+# The POST body is parsed by hand, after the signature check on the raw bytes, so FastAPI can't
+# infer it from a parameter. It is documented here instead, and add_webhook_schemas() puts the
+# WebhookPayload models into the OpenAPI components.
+_REF_TEMPLATE = "#/components/schemas/{model}"
+_REQUEST_BODY = {
+    "required": True,
+    "content": {
+        "application/json": {"schema": {"$ref": _REF_TEMPLATE.format(model="WebhookPayload")}}
+    },
+}
 
-@router.get("", response_class=PlainTextResponse)
+
+def add_webhook_schemas(app: FastAPI) -> None:
+    """Wrap app.openapi so the schema includes WebhookPayload and the models it uses."""
+    build = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = build()
+        model_schema = WebhookPayload.model_json_schema(
+            mode="validation", ref_template=_REF_TEMPLATE
+        )
+        components = schema.setdefault("components", {}).setdefault("schemas", {})
+        components.update(model_schema.pop("$defs", {}))
+        components["WebhookPayload"] = model_schema
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
+
+
+@router.get(
+    "",
+    response_class=PlainTextResponse,
+    responses={
+        200: {"description": "The hub.challenge value, echoed back as plain text."},
+        403: {"description": "Wrong or missing verify token, or hub.mode isn't subscribe."},
+    },
+)
 async def verify_webhook(
     request: Request,
     hub_mode: Annotated[str | None, Query(alias="hub.mode")] = None,
@@ -45,7 +83,20 @@ async def verify_webhook(
     return PlainTextResponse("Forbidden", status_code=status.HTTP_403_FORBIDDEN)
 
 
-@router.post("", status_code=status.HTTP_200_OK)
+@router.post(
+    "",
+    status_code=status.HTTP_200_OK,
+    response_class=Response,
+    openapi_extra={"requestBody": _REQUEST_BODY},
+    responses={
+        200: {
+            "description": "Accepted. Also returned for malformed payloads and unknown "
+            "numbers, so Meta doesn't retry them.",
+            "content": {},
+        },
+        401: {"description": "Missing or invalid X-Hub-Signature-256.", "content": {}},
+    },
+)
 async def receive_webhook(
     request: Request,
     background_tasks: BackgroundTasks,

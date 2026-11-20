@@ -5,9 +5,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import compile_path
 
 from app.api import router
+from app.api.whatsapp import add_webhook_schemas
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.logging import RequestContextMiddleware, configure_logging
@@ -17,6 +22,8 @@ from app.services.whatsapp_webhook import (
     SettingsBusinessResolver,
     WebhookProcessor,
 )
+
+HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}
 
 
 def create_app(
@@ -44,6 +51,22 @@ def create_app(
     app.state.webhook_processor = webhook_processor or LoggingProcessor()
     app.add_middleware(RequestContextMiddleware)
     app.include_router(router)
+    add_webhook_schemas(app)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def allow_all_methods_on_405(request: Request, exc: StarletteHTTPException) -> Response:
+        """Starlette's 405 lists only the first matching route's methods in Allow. List every
+        documented method for the path instead (e.g. GET and POST on /webhooks/whatsapp)."""
+        if exc.status_code == 405:
+            methods: set[str] = set()
+            for template, operations in app.openapi().get("paths", {}).items():
+                regex, _, _ = compile_path(template)
+                if regex.match(request.url.path):
+                    methods |= {m.upper() for m in operations if m.upper() in HTTP_METHODS}
+            if methods:
+                exc.headers = {**(exc.headers or {}), "Allow": ", ".join(sorted(methods))}
+        return await http_exception_handler(request, exc)
+
     return app
 
 

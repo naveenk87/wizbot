@@ -13,7 +13,7 @@ services/api/
 │   ├── logging.py     JSON logging and the request ID middleware
 │   ├── api/           HTTP routes: /health and /webhooks/whatsapp
 │   ├── models/        SQLAlchemy models (Base has stable constraint naming)
-│   ├── schemas/       Pydantic payload schemas (WhatsApp webhook)
+│   ├── schemas/       Pydantic payload schemas (WhatsApp webhook request model)
 │   └── services/      Business logic, kept out of the routes
 ├── migrations/        Alembic (async env.py, versions/)
 ├── tests/             pytest: unit tests, api/ (HTTP + Postgres), support/ helpers, fixtures/
@@ -67,7 +67,7 @@ Settings are read from environment variables, and from a `.env` file in the dire
 How a POST is handled:
 
 1. The `X-Hub-Signature-256` header is checked against an HMAC-SHA256 of the raw request body, keyed with `WHATSAPP_APP_SECRET`, using a constant-time compare. A missing or wrong signature gets 401 and nothing is processed.
-2. The body is parsed into the Pydantic models in `app/schemas/whatsapp.py` (entry > changes > value with `metadata.phone_number_id`, `contacts`, `messages`, `statuses`). A malformed body is logged and gets 200, so Meta does not keep retrying it.
+2. The body is parsed into the Pydantic models in `app/schemas/whatsapp_webhook.py` (entry > changes > value with `metadata.phone_number_id`, `contacts`, `messages`, `statuses`). A malformed body is logged and gets 200, so Meta does not keep retrying it.
 3. Each change's `phone_number_id` is resolved to a business. Unknown numbers are logged and ignored, still with 200.
 4. Each message and status is handed to a background task, and the 200 goes back before any processing runs. Today the processor only logs each item. Storing messages (WIZ-9) and statuses and media (WIZ-10) replace it via `app.state.webhook_processor`, and WIZ-3 replaces the settings-based business lookup via `app.state.business_resolver`.
 
