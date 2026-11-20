@@ -1,6 +1,17 @@
 {% extends "base.html" %}
 {% block title %}{{ business.name }} · WizBot admin{% endblock %}
 {% block content %}
-<h1>{{ business.name }}</h1>
-<p>You're signed in. Connecting WhatsApp and managing your knowledge base will appear here.</p>
+<section class="panel panel-single">
+  <div class="biz">
+    <div class="avatar" aria-hidden="true">{{ business.name[:1] | upper }}</div>
+    <div>
+      <h1>{{ business.name }}</h1>
+      <p class="lede">You're signed in.</p>
+    </div>
+  </div>
+  <ul class="todo">
+    <li><span class="todo-title">Connect WhatsApp</span><span class="chip">Coming soon</span></li>
+    <li><span class="todo-title">Add knowledge</span><span class="chip">Coming soon</span></li>
+  </ul>
+</section>
 {% endblock %}

@@ -1,18 +1,31 @@
 {% extends "base.html" %}
 {% block title %}Create account · WizBot admin{% endblock %}
-{% block main_class %}card{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block main_class %}auth-main{% endblock %}
 {% block content %}
-<h1>Create your account</h1>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="/signup">
-  <label for="business_name">Business name</label>
-  <input id="business_name" name="business_name" type="text" autocomplete="organization" required maxlength="200" value="{{ business_name }}">
-  <label for="email">Email</label>
-  <input id="email" name="email" type="email" autocomplete="email" required value="{{ email }}">
-  <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8">
-  <p class="hint">At least 8 characters.</p>
-  <button type="submit">Create account</button>
-</form>
-<p class="muted">Already have an account? <a href="/login">Sign in</a></p>
+<section class="panel">
+  <div class="panel-form">
+    <h1>Create your account</h1>
+    <p class="lede">Set up your business in under a minute.</p>
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="/signup" class="form">
+      <div class="field">
+        <label for="business_name">Business name</label>
+        <input id="business_name" name="business_name" type="text" autocomplete="organization" required maxlength="200" value="{{ business_name }}">
+      </div>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" required value="{{ email }}">
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8" aria-describedby="pw-hint">
+        <p class="hint" id="pw-hint">At least 8 characters.</p>
+      </div>
+      <button type="submit" class="btn">Create account</button>
+    </form>
+    <p class="switch">Already have an account? <a href="/login">Sign in</a></p>
+  </div>
+  {% include "_steps.html" %}
+</section>
 {% endblock %}
