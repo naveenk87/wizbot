@@ -1,0 +1,317 @@
+"""WizBot admin app: server-rendered pages plus a small JSON API, all behind one auth guard."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from fastapi import Depends, FastAPI, Form, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from . import auth
+from .config import Settings
+from .models import AdminUser, Base
+from .security import RateLimiter
+
+log = logging.getLogger("wizbot_admin")
+
+BASE_DIR = Path(__file__).parent
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+# Reachable without a session. Everything else, including routes added later, is guarded.
+PUBLIC_PATHS = {
+    "/health",
+    "/login",
+    "/signup",
+    "/logout",
+    "/api/auth/login",
+    "/api/auth/signup",
+    "/api/auth/logout",
+}
+PUBLIC_PREFIXES = ("/static/",)
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+TOO_MANY_ATTEMPTS = "Too many sign-in attempts. Try again in a few minutes."
+
+
+class SignupBody(BaseModel):
+    business_name: str
+    email: str
+    password: str
+
+
+class LoginBody(BaseModel):
+    email: str
+    password: str
+
+
+def _is_public(path: str) -> bool:
+    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+
+
+def _safe_next(target: str | None) -> str:
+    """Only allow same-site relative redirects after log-in."""
+    if not target or not target.startswith("/") or target.startswith("//") or "\\" in target:
+        return "/"
+    return target
+
+
+def _user_json(user: AdminUser) -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "role": user.role,
+        "business": {"id": user.business.id, "name": user.business.name},
+    }
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.validate()
+    secret = settings.effective_session_secret
+
+    engine_kwargs: dict = {"pool_pre_ping": True}
+    if settings.database_url.startswith("sqlite"):
+        engine_kwargs = {"connect_args": {"check_same_thread": False}}
+        if settings.database_url in {"sqlite://", "sqlite:///:memory:"}:
+            engine_kwargs["poolclass"] = StaticPool
+    engine = create_engine(settings.database_url, **engine_kwargs)
+    # Schema is created on start-up for now; switch to Alembic migrations with the shared DB setup (WIZ-8).
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    # Per email+IP (stops guessing one account) and per IP (stops spraying many accounts).
+    account_limiter = RateLimiter(
+        settings.login_rate_limit_attempts, settings.login_rate_limit_window_seconds
+    )
+    ip_limiter = RateLimiter(
+        settings.login_rate_limit_ip_attempts, settings.login_rate_limit_window_seconds
+    )
+
+    app = FastAPI(title="WizBot admin", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.account_limiter = account_limiter
+    app.state.ip_limiter = ip_limiter
+    app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+    def _origin_ok(request: Request) -> bool:
+        """Reject cross-site form posts. Requests without Origin/Referer (API clients) pass;
+        browsers always send Origin on cross-site POSTs."""
+        source = request.headers.get("origin") or request.headers.get("referer")
+        if not source:
+            return True
+        host = urlsplit(source).netloc
+        return host == request.url.netloc or host == request.headers.get("host")
+
+    @app.middleware("http")
+    async def auth_guard(request: Request, call_next):
+        db = SessionLocal()
+        request.state.db = db
+        try:
+            if request.method in UNSAFE_METHODS and not _origin_ok(request):
+                return JSONResponse({"detail": "Cross-site request blocked."}, status_code=403)
+            token = request.cookies.get(settings.session_cookie_name)
+            user = auth.user_for_token(db, token, secret)
+            request.state.user = user
+            path = request.url.path
+            if user is None and not _is_public(path):
+                if path.startswith("/api/"):
+                    return JSONResponse({"detail": "Not authenticated."}, status_code=401)
+                query = f"?{request.url.query}" if request.url.query else ""
+                return RedirectResponse(f"/login?next={quote(path + query)}", status_code=303)
+            return await call_next(request)
+        finally:
+            db.close()
+
+    def get_db(request: Request) -> Session:
+        return request.state.db
+
+    def current_user(request: Request) -> AdminUser:
+        return request.state.user
+
+    def set_session_cookie(response: Response, token: str) -> None:
+        response.set_cookie(
+            settings.session_cookie_name,
+            token,
+            max_age=settings.session_ttl_hours * 3600,
+            httponly=True,
+            secure=settings.session_cookie_secure,
+            samesite="lax",
+            path="/",
+        )
+
+    def clear_session_cookie(response: Response) -> None:
+        response.delete_cookie(
+            settings.session_cookie_name,
+            httponly=True,
+            secure=settings.session_cookie_secure,
+            samesite="lax",
+            path="/",
+        )
+
+    def client_ip(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def check_rate_limit(request: Request, email: str) -> float | None:
+        ip = client_ip(request)
+        wait = ip_limiter.hit(ip)
+        if wait is None:
+            wait = account_limiter.hit(f"{ip}|{auth.normalize_email(email)}")
+        if wait is not None:
+            log.warning("login rate limit hit ip=%s", ip)
+        return wait
+
+    def do_login(request: Request, db: Session, email: str, password: str) -> AdminUser:
+        user = auth.authenticate(db, email, password)
+        account_limiter.reset(f"{client_ip(request)}|{auth.normalize_email(email)}")
+        log.info("login succeeded user_id=%s", user.id)
+        return user
+
+    # ----- Health -----
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
+    # ----- Pages -----
+
+    def render(request: Request, name: str, status_code: int = 200, **context):
+        return templates.TemplateResponse(
+            request, name, {"user": request.state.user, **context}, status_code=status_code
+        )
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page(request: Request, next: str = "/"):
+        if request.state.user:
+            return RedirectResponse(_safe_next(next), status_code=303)
+        return render(request, "login.html", next=_safe_next(next), email="")
+
+    @app.post("/login", response_class=HTMLResponse)
+    def login_submit(
+        request: Request,
+        email: str = Form(""),
+        password: str = Form(""),
+        next: str = Form("/"),
+        db: Session = Depends(get_db),
+    ):
+        nxt = _safe_next(next)
+        wait = check_rate_limit(request, email)
+        if wait is not None:
+            resp = render(request, "login.html", 429, error=TOO_MANY_ATTEMPTS, next=nxt, email=email)
+            resp.headers["Retry-After"] = str(int(wait))
+            return resp
+        try:
+            user = do_login(request, db, email, password)
+        except auth.AuthError as exc:
+            log.info("login failed ip=%s", client_ip(request))
+            return render(request, "login.html", exc.status_code, error=exc.message, next=nxt, email=email)
+        response = RedirectResponse(nxt, status_code=303)
+        set_session_cookie(response, auth.create_session(db, user, secret, settings.session_ttl_hours))
+        return response
+
+    @app.get("/signup", response_class=HTMLResponse)
+    def signup_page(request: Request):
+        if request.state.user:
+            return RedirectResponse("/", status_code=303)
+        return render(request, "signup.html", business_name="", email="")
+
+    @app.post("/signup", response_class=HTMLResponse)
+    def signup_submit(
+        request: Request,
+        business_name: str = Form(""),
+        email: str = Form(""),
+        password: str = Form(""),
+        db: Session = Depends(get_db),
+    ):
+        wait = ip_limiter.hit(client_ip(request))
+        if wait is not None:
+            resp = render(
+                request, "signup.html", 429, error=TOO_MANY_ATTEMPTS, business_name=business_name, email=email
+            )
+            resp.headers["Retry-After"] = str(int(wait))
+            return resp
+        try:
+            user = auth.sign_up(db, auth.SignupData(business_name, email, password))
+        except auth.AuthError as exc:
+            return render(
+                request, "signup.html", exc.status_code, error=exc.message, business_name=business_name, email=email
+            )
+        log.info("signup succeeded user_id=%s business_id=%s", user.id, user.business_id)
+        response = RedirectResponse("/", status_code=303)
+        set_session_cookie(response, auth.create_session(db, user, secret, settings.session_ttl_hours))
+        return response
+
+    @app.post("/logout")
+    def logout_submit(request: Request, db: Session = Depends(get_db)):
+        auth.end_session(db, request.cookies.get(settings.session_cookie_name), secret)
+        response = RedirectResponse("/login", status_code=303)
+        clear_session_cookie(response)
+        return response
+
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard(request: Request, user: AdminUser = Depends(current_user)):
+        return render(request, "dashboard.html", business=user.business)
+
+    # ----- JSON API -----
+
+    @app.post("/api/auth/signup", status_code=201)
+    def api_signup(body: SignupBody, request: Request, db: Session = Depends(get_db)):
+        wait = ip_limiter.hit(client_ip(request))
+        if wait is not None:
+            return JSONResponse(
+                {"detail": TOO_MANY_ATTEMPTS}, status_code=429, headers={"Retry-After": str(int(wait))}
+            )
+        try:
+            user = auth.sign_up(db, auth.SignupData(body.business_name, body.email, body.password))
+        except auth.AuthError as exc:
+            return JSONResponse({"detail": exc.message}, status_code=exc.status_code)
+        log.info("signup succeeded user_id=%s business_id=%s", user.id, user.business_id)
+        response = JSONResponse(_user_json(user), status_code=201)
+        set_session_cookie(response, auth.create_session(db, user, secret, settings.session_ttl_hours))
+        return response
+
+    @app.post("/api/auth/login")
+    def api_login(body: LoginBody, request: Request, db: Session = Depends(get_db)):
+        wait = check_rate_limit(request, body.email)
+        if wait is not None:
+            return JSONResponse(
+                {"detail": TOO_MANY_ATTEMPTS}, status_code=429, headers={"Retry-After": str(int(wait))}
+            )
+        try:
+            user = do_login(request, db, body.email, body.password)
+        except auth.AuthError as exc:
+            log.info("login failed ip=%s", client_ip(request))
+            return JSONResponse({"detail": exc.message}, status_code=exc.status_code)
+        response = JSONResponse(_user_json(user))
+        set_session_cookie(response, auth.create_session(db, user, secret, settings.session_ttl_hours))
+        return response
+
+    @app.post("/api/auth/logout", status_code=204)
+    def api_logout(request: Request, db: Session = Depends(get_db)):
+        auth.end_session(db, request.cookies.get(settings.session_cookie_name), secret)
+        response = Response(status_code=204)
+        clear_session_cookie(response)
+        return response
+
+    @app.get("/api/me")
+    def api_me(user: AdminUser = Depends(current_user)):
+        return _user_json(user)
+
+    return app
+
+
+def __getattr__(name: str):
+    # `uvicorn wizbot_admin.main:app` builds the app lazily so importing this module
+    # (for example in tests) does not need environment variables or a database.
+    if name == "app":
+        logging.basicConfig(level=logging.INFO)
+        globals()["app"] = create_app()
+        return globals()["app"]
+    raise AttributeError(name)

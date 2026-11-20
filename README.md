@@ -16,7 +16,7 @@ wizbot/
 ├── services/
 │   └── api/            FastAPI messaging service (WIZ-7)
 ├── apps/
-│   └── admin/          Admin interface (WIZ-1), placeholder for now
+│   └── admin/          Admin interface (WIZ-1): FastAPI + Jinja2, login and auth
 ├── tests/
 │   └── acceptance/     Cross-service acceptance tests (WIZ-17)
 ├── .github/
@@ -37,7 +37,7 @@ cp .env.example .env    # then fill in real values locally; .env is git-ignored
 ```
 
 - To work on the API, go to `services/api/` (setup instructions land with WIZ-8).
-- To work on the admin interface, go to `apps/admin/`.
+- To work on the admin interface, see [apps/admin/README.md](apps/admin/README.md) for setup, environment variables and tests.
 - Acceptance tests live in `tests/acceptance/`.
 
 Before opening a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md).
