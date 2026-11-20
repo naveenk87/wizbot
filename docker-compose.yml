@@ -1,0 +1,47 @@
+# Local development stack: the messaging API and Postgres.
+#   cp .env.example .env   # optional: compose reads it for the API's settings
+#   docker compose up --build
+# The API applies Alembic migrations on start and serves http://localhost:8000 (docs at /docs).
+name: wizbot
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: wizbot
+      POSTGRES_PASSWORD: wizbot
+      POSTGRES_DB: wizbot
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wizbot -d wizbot"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  api:
+    build: ./services/api
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Always point at the compose Postgres, whatever DATABASE_URL says in .env.
+      DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  postgres-data:

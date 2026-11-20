@@ -36,7 +36,7 @@ cd wizbot
 cp .env.example .env    # then fill in real values locally; .env is git-ignored
 ```
 
-- To work on the API, go to `services/api/` (setup instructions land with WIZ-8).
+- To work on the API, go to `services/api/` and see [services/api/README.md](services/api/README.md), or run `docker compose up --build` from the root.
 - To work on the admin interface, see [apps/admin/README.md](apps/admin/README.md) for setup, environment variables and tests.
 - Acceptance tests live in `tests/acceptance/`.
 
