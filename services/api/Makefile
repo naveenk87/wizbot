@@ -1,4 +1,4 @@
-.PHONY: install run lint format typecheck test migrate migration
+.PHONY: install run lint format typecheck test test-unit migrate migration
 
 install:
 	uv sync
@@ -20,6 +20,11 @@ typecheck:
 
 test:
 	uv run pytest
+
+# Unit tests only (no database or network), with coverage. Fails under the threshold in
+# pyproject.toml ([tool.coverage.report] fail_under). Writes coverage.xml for CI.
+test-unit:
+	uv run pytest -m unit tests/unit --cov --cov-report=term-missing --cov-report=xml
 
 migrate:
 	uv run alembic upgrade head
