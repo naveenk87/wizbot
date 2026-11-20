@@ -16,6 +16,7 @@ from app.api.whatsapp import add_webhook_schemas
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.logging import RequestContextMiddleware, configure_logging
+from app.services.message_store import MessageStore
 from app.services.whatsapp_webhook import (
     BusinessResolver,
     LoggingProcessor,
@@ -40,6 +41,9 @@ def create_app(
         engine = make_engine(settings.database_url)
         app.state.engine = engine
         app.state.sessionmaker = make_sessionmaker(engine)
+        if webhook_processor is None:
+            # Webhook messages are stored in the database once there is one to store them in.
+            app.state.webhook_processor = MessageStore(app.state.sessionmaker)
         yield
         await engine.dispose()
 
@@ -48,6 +52,7 @@ def create_app(
     app.state.business_resolver = business_resolver or SettingsBusinessResolver.from_settings(
         settings
     )
+    # Replaced by MessageStore when the lifespan starts, unless a processor was passed in.
     app.state.webhook_processor = webhook_processor or LoggingProcessor()
     app.add_middleware(RequestContextMiddleware)
     app.include_router(router)

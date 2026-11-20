@@ -10,11 +10,20 @@ See https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/components
 
 from __future__ import annotations
 
+import copy
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    model_validator,
+)
 
 
 def _parse_unix_seconds(value: Any) -> Any:
@@ -121,6 +130,22 @@ class Message(_Model):
     interactive: dict[str, Any] | None = None
     button: dict[str, Any] | None = None
     reaction: dict[str, Any] | None = None
+
+    _raw: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _keep_raw(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        """Keep the message object exactly as received, including fields we don't model."""
+        message = handler(data)
+        if isinstance(data, dict):
+            message._raw = copy.deepcopy(data)
+        return message
+
+    @property
+    def raw(self) -> dict[str, Any]:
+        """The message JSON as Meta sent it (or as dumped, for a model built in code)."""
+        return self._raw or self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
     @property
     def kind(self) -> MessageType:

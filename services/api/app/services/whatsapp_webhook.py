@@ -93,8 +93,8 @@ class WebhookProcessor(Protocol):
 
 
 class LoggingProcessor:
-    """Default processor: logs each item. Storing messages (WIZ-9) and statuses (WIZ-10)
-    replaces this on app.state.webhook_processor."""
+    """Logs each item. The app's default processor is app.services.message_store.MessageStore,
+    which stores messages (WIZ-9) and, until statuses are stored (WIZ-10), logs them with this."""
 
     async def process_message(self, item: InboundMessage) -> None:
         logger.info(

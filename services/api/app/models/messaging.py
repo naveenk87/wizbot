@@ -1,0 +1,170 @@
+"""Contacts, conversations and messages for each business's WhatsApp number.
+
+Every table carries business_id, and every link between them includes it: a conversation's
+(business_id, contact_id) must match a contact of the same business, and a message's
+(business_id, conversation_id) must match a conversation of the same business. So the database
+itself refuses to link one business's data to another's, whatever the code above it does.
+
+business_id is a string with no foreign key yet: businesses come from the WhatsApp number's
+settings until sign-up creates a businesses table (WIZ-2) and connecting WhatsApp (WIZ-3) stores
+each number against one.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+
+BUSINESS_ID_LENGTH = 64
+
+
+class MessageDirection(StrEnum):
+    INBOUND = "inbound"
+    OUTBOUND = "outbound"
+
+
+class StoredMessageType(StrEnum):
+    """The types we store. Anything else Meta sends is stored as UNSUPPORTED, with its raw JSON."""
+
+    TEXT = "text"
+    IMAGE = "image"
+    AUDIO = "audio"
+    VIDEO = "video"
+    DOCUMENT = "document"
+    STICKER = "sticker"
+    LOCATION = "location"
+    INTERACTIVE = "interactive"
+    REACTION = "reaction"
+    UNSUPPORTED = "unsupported"
+
+
+class MessageStatus(StrEnum):
+    """RECEIVED for inbound messages. Outbound messages move through the rest (WIZ-10, WIZ-12)."""
+
+    RECEIVED = "received"
+    SENT = "sent"
+    DELIVERED = "delivered"
+    READ = "read"
+    FAILED = "failed"
+
+
+def _enum(enum: type[StrEnum], name: str) -> Enum:
+    # A VARCHAR with a CHECK constraint rather than a native Postgres enum, so adding a value later
+    # is a plain migration. Stores the values ("text"), not the member names ("TEXT").
+    return Enum(
+        enum,
+        name=name,
+        native_enum=False,
+        create_constraint=True,
+        length=16,
+        values_callable=lambda e: [m.value for m in e],
+        validate_strings=True,
+    )
+
+
+# JSONB on Postgres; plain JSON elsewhere (the SQLite unit tests).
+RawJSON = JSON().with_variant(JSONB(), "postgresql")
+
+
+class Contact(Base):
+    """A customer who has messaged a business, one row per (business, WhatsApp number)."""
+
+    __tablename__ = "contacts"
+    __table_args__ = (
+        UniqueConstraint("business_id", "wa_id", name="uq_contacts_business_id_wa_id"),
+        # Target of the composite foreign key from conversations.
+        UniqueConstraint("business_id", "id", name="uq_contacts_business_id_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    business_id: Mapped[str] = mapped_column(String(BUSINESS_ID_LENGTH))
+    wa_id: Mapped[str] = mapped_column(String(32), comment="The customer's WhatsApp number.")
+    profile_name: Mapped[str | None] = mapped_column(String(256))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Conversation(Base):
+    """A business's conversation with one contact. There is one per contact."""
+
+    __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id", "contact_id", name="uq_conversations_business_id_contact_id"
+        ),
+        # Target of the composite foreign key from messages.
+        UniqueConstraint("business_id", "id", name="uq_conversations_business_id_id"),
+        ForeignKeyConstraint(
+            ["business_id", "contact_id"],
+            ["contacts.business_id", "contacts.id"],
+            name="fk_conversations_business_contact_contacts",
+            ondelete="CASCADE",
+        ),
+        Index("ix_conversations_business_id_last_message_at", "business_id", "last_message_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    business_id: Mapped[str] = mapped_column(String(BUSINESS_ID_LENGTH))
+    contact_id: Mapped[uuid.UUID]
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Message(Base):
+    """One WhatsApp message in a conversation, inbound or outbound."""
+
+    __tablename__ = "messages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["business_id", "conversation_id"],
+            ["conversations.business_id", "conversations.id"],
+            name="fk_messages_business_conversation_conversations",
+            ondelete="CASCADE",
+        ),
+        Index("ix_messages_conversation_id_sent_at", "conversation_id", "sent_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    business_id: Mapped[str] = mapped_column(String(BUSINESS_ID_LENGTH))
+    conversation_id: Mapped[uuid.UUID]
+    direction: Mapped[MessageDirection] = mapped_column(_enum(MessageDirection, "direction"))
+    wa_message_id: Mapped[str] = mapped_column(
+        String(256), unique=True, comment="Meta's message ID (wamid...). Repeat deliveries match."
+    )
+    type: Mapped[StoredMessageType] = mapped_column(_enum(StoredMessageType, "type"))
+    text_body: Mapped[str | None] = mapped_column(
+        Text, comment="Text body, media caption or interactive reply title, when there is one."
+    )
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(
+        RawJSON, comment="The message object exactly as Meta sent it."
+    )
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), comment="WhatsApp's timestamp for the message."
+    )
+    status: Mapped[MessageStatus] = mapped_column(_enum(MessageStatus, "status"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

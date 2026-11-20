@@ -69,7 +69,8 @@ How a POST is handled:
 1. The `X-Hub-Signature-256` header is checked against an HMAC-SHA256 of the raw request body, keyed with `WHATSAPP_APP_SECRET`, using a constant-time compare. A missing or wrong signature gets 401 and nothing is processed.
 2. The body is parsed into the Pydantic models in `app/schemas/whatsapp_webhook.py` (entry > changes > value with `metadata.phone_number_id`, `contacts`, `messages`, `statuses`). A malformed body is logged and gets 200, so Meta does not keep retrying it.
 3. Each change's `phone_number_id` is resolved to a business. Unknown numbers are logged and ignored, still with 200.
-4. Each message and status is handed to a background task, and the 200 goes back before any processing runs. Today the processor only logs each item. Storing messages (WIZ-9) and statuses and media (WIZ-10) replace it via `app.state.webhook_processor`, and WIZ-3 replaces the settings-based business lookup via `app.state.business_resolver`.
+4. Each message and status is handed to a background task, and the 200 goes back before any processing runs. The processor (`app/services/message_store.py`) stores each message: it upserts the contact, finds or creates the business's conversation with that contact, and inserts the message with its type, text, full raw JSON and WhatsApp timestamp. A repeated delivery of the same `wa_message_id` changes nothing. Statuses are only logged until WIZ-10, and WIZ-3 replaces the settings-based business lookup via `app.state.business_resolver`.
+5. Every table (`contacts`, `conversations`, `messages`) carries `business_id`, and the foreign keys include it, so the database refuses to link one business's rows to another's. Types the API doesn't store yet (contacts cards, orders, system messages, anything new) are stored as `unsupported` with their raw JSON; quick-reply `button` taps are stored as `interactive`.
 
 ### Settings
 
