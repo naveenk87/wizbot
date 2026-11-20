@@ -21,6 +21,26 @@ services:
       timeout: 2s
       retries: 30
 
+  # Disposable database for the API tests (make test-api in services/api). `docker compose up`
+  # doesn't start it: it sits behind the "test" profile. Its data lives in tmpfs, so stopping it
+  # throws everything away.
+  postgres-test:
+    image: postgres:16-alpine
+    profiles: ["test"]
+    environment:
+      POSTGRES_USER: wizbot
+      POSTGRES_PASSWORD: wizbot
+      POSTGRES_DB: wizbot_test
+    ports:
+      - "${POSTGRES_TEST_PORT:-5433}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wizbot -d wizbot_test"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
   api:
     build: ./services/api
     env_file:

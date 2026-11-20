@@ -1,0 +1,40 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "102290129340398",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550783881",
+              "phone_number_id": "106540352242922"
+            },
+            "contacts": [
+              {
+                "profile": { "name": "Test Customer" },
+                "wa_id": "447700900123"
+              }
+            ],
+            "messages": [
+              {
+                "from": "447700900123",
+                "id": "wamid.HBgMNDQ3NzAwOTAwMTIzFQIAEhggRjZFNUQ0QzNCMkExRjBFOUQ4QzdCNkE1RjRFM0QyQzEA",
+                "timestamp": "1763640060",
+                "type": "image",
+                "image": {
+                  "caption": "Is this item in stock?",
+                  "mime_type": "image/jpeg",
+                  "sha256": "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmE=",
+                  "id": "1234567890123456"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

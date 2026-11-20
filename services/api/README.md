@@ -16,7 +16,7 @@ services/api/
 │   ├── schemas/       Pydantic payload schemas (WhatsApp webhook)
 │   └── services/      Business logic, kept out of the routes
 ├── migrations/        Alembic (async env.py, versions/)
-├── tests/             pytest
+├── tests/             pytest: unit tests, api/ (HTTP + Postgres), support/ helpers, fixtures/
 ├── Dockerfile         Runs migrations, then uvicorn on port 8000
 ├── Makefile           run, lint, test, migrate, migration
 └── pyproject.toml     Dependencies plus ruff, mypy and pytest config
@@ -98,13 +98,16 @@ curl -i -H "X-Hub-Signature-256: sha256=$SIG" -H 'Content-Type: application/json
 ## Development
 
 ```bash
-make test        # pytest (uses in-memory SQLite, no Postgres needed)
+make test        # pytest (uses in-memory SQLite, no Postgres needed; API tests are skipped)
+make test-api    # API tests: real HTTP calls against a disposable, migrated Postgres (needs Docker)
 make lint        # ruff check, ruff format --check, mypy --strict
 make format      # apply ruff fixes and formatting
 make migration m="add conversations table"   # autogenerate a migration from the models
 ```
 
 New models go in `app/models/` and must be imported in `app/models/__init__.py` so autogenerate sees them.
+
+How to write an API test, use the shared fixtures and add a WhatsApp payload fixture: [tests/api/README.md](tests/api/README.md).
 
 ## Logging
 

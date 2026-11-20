@@ -17,7 +17,11 @@ class HealthResponse(BaseModel):
     database: Literal["ok", "error"]
 
 
-@router.get("/health", response_model=HealthResponse)
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    responses={503: {"model": HealthResponse, "description": "The database can't be reached"}},
+)
 async def health(request: Request, response: Response) -> HealthResponse:
     """Service and database status. Returns 503 when the database can't be reached."""
     database: Literal["ok", "error"] = "ok"
