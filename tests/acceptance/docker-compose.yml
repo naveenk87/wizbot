@@ -1,0 +1,69 @@
+# Acceptance test stack (WIZ-17). Started and stopped by `make test-acceptance`.
+# Runs as its own compose project ("wizbot-acceptance") so it never touches a dev stack.
+name: wizbot-acceptance
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: wizbot
+      POSTGRES_PASSWORD: wizbot
+      POSTGRES_DB: wizbot
+    tmpfs:
+      - /var/lib/postgresql/data   # throwaway database, fresh on every run
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wizbot -d wizbot"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  graph-mock:
+    build: ./graph_mock
+    ports:
+      - "${ACCEPTANCE_GRAPH_MOCK_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/__mock/health')"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  api:
+    # The API service and its Dockerfile land with WIZ-8. Set API_BUILD_CONTEXT to try another build.
+    build: ${API_BUILD_CONTEXT:-../../services/api}
+    environment:
+      APP_ENV: test
+      LOG_LEVEL: info
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
+      WHATSAPP_GRAPH_BASE_URL: http://graph-mock:8080
+      WHATSAPP_API_VERSION: v21.0
+      WHATSAPP_PHONE_NUMBER_ID: "100000000000001"
+      WHATSAPP_BUSINESS_ACCOUNT_ID: "200000000000001"
+      WHATSAPP_ACCESS_TOKEN: acceptance-test-token
+      WHATSAPP_APP_SECRET: acceptance-test-app-secret
+      WHATSAPP_WEBHOOK_VERIFY_TOKEN: acceptance-test-verify-token
+    ports:
+      - "${ACCEPTANCE_API_PORT:-18000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      graph-mock:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  # admin:
+  #   Uncomment once the admin app exists (WIZ-1), and set ACCEPTANCE_ADMIN_URL for the browser scenarios.
+  #   build: ../../apps/admin
+  #   environment:
+  #     API_BASE_URL: http://api:8000
+  #   ports:
+  #     - "${ACCEPTANCE_ADMIN_PORT:-13000}:3000"
+  #   depends_on:
+  #     api:
+  #       condition: service_healthy
