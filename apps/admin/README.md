@@ -5,7 +5,7 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 ## Stack
 
 - **Python 3.12+ with FastAPI**, matching the messaging API in `services/api/`.
-- **Server-rendered pages** with Jinja2 templates. No JavaScript build step.
+- **Server-rendered pages** with Jinja2 templates and one stylesheet (`wizbot_admin/static/admin.css`). No JavaScript build step. The look follows the WhatsApp Business web style (teal-green header band, light grey canvas, white panels, green pill buttons, light and dark themes) with WizBot's own speech-bubble mark, not any WhatsApp logo.
 - **SQLAlchemy 2** on **Postgres** (SQLite works for local development and tests).
 - **Argon2id** password hashing (`argon2-cffi`).
 - **Server-side sessions**: the browser gets a random token in an `HttpOnly`, `SameSite=Lax` cookie (and `Secure` outside development). Only an HMAC of the token is stored, so logging out deletes the session row and the old cookie stops working.
