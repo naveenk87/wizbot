@@ -38,7 +38,7 @@ cp .env.example .env    # then fill in real values locally; .env is git-ignored
 
 - To work on the API, go to `services/api/` (setup instructions land with WIZ-8).
 - To work on the admin interface, go to `apps/admin/`.
-- Acceptance tests live in `tests/acceptance/`.
+- Acceptance tests live in `tests/acceptance/`. Run them with `make test-acceptance` (needs Docker and Python 3.12+), see [tests/acceptance/README.md](tests/acceptance/README.md).
 
 Before opening a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
