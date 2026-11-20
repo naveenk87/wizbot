@@ -1,5 +1,7 @@
 # WizBot
 
+[![CI](https://github.com/naveenk87/wizbot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/naveenk87/wizbot/actions/workflows/ci.yml)
+
 WizBot is a WhatsApp Business chatbot platform. Businesses connect their WhatsApp Business number, load their own knowledge (documents, FAQs, web pages) into a vector database, and WizBot answers customer messages on WhatsApp using that knowledge.
 
 It has two main parts:
