@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.schemas.whatsapp import WebhookPayload
+from app.schemas.whatsapp_webhook import WebhookPayload
 from app.services.whatsapp_webhook import (
     Business,
     SettingsBusinessResolver,
@@ -328,3 +328,9 @@ def test_resolver_from_settings_without_a_number_resolves_nothing():
 
     resolver = SettingsBusinessResolver.from_settings(make_settings(whatsapp_phone_number_id=""))
     assert asyncio.run(resolver.resolve(PHONE_NUMBER_ID)) is None
+
+
+def test_405_lists_every_method_the_webhook_path_supports(webhook_client):
+    response = webhook_client.put(URL)
+    assert response.status_code == 405
+    assert response.headers["allow"] == "GET, POST"

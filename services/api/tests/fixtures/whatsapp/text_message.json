@@ -2,32 +2,47 @@
   "object": "whatsapp_business_account",
   "entry": [
     {
-      "id": "102290129340398",
+      "id": "1000000000000001",
       "changes": [
         {
-          "field": "messages",
           "value": {
             "messaging_product": "whatsapp",
             "metadata": {
-              "display_phone_number": "15550783881",
-              "phone_number_id": "106540352242922"
+              "display_phone_number": "15550000000",
+              "phone_number_id": "1000000000000002"
             },
             "contacts": [
               {
-                "profile": { "name": "Test Customer" },
-                "wa_id": "447700900123"
+                "profile": {
+                  "name": "Test User"
+                },
+                "wa_id": "447700900123",
+                "user_id": "GB.1000000000000003",
+                "country_code": "GB"
               }
             ],
             "messages": [
               {
                 "from": "447700900123",
-                "id": "wamid.HBgMNDQ3NzAwOTAwMTIzFQIAEhggQTFCMkMzRDRFNUY2QTdCOEM5RDBFMUYyQTNCNEM1RDYA",
-                "timestamp": "1763640000",
+                "from_user_id": "GB.1000000000000003",
+                "id": "wamid.TESTMESSAGEID000000000000000000000000000000000001",
+                "timestamp": "1795191888",
+                "text": {
+                  "body": "Test"
+                },
+                "from_logical_id": "1000000000000004",
                 "type": "text",
-                "text": { "body": "Hi, what are your opening hours?" }
+                "internal_1p_only_data": {
+                  "account_context": {
+                    "waac_id": "1000000000000005",
+                    "cs_id": "1000000000000002",
+                    "account_context_type": "non_paid_messaging"
+                  }
+                }
               }
             ]
-          }
+          },
+          "field": "messages"
         }
       ]
     }

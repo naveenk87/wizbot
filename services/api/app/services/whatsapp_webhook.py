@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from app.config import Settings
-from app.schemas.whatsapp import Contact, Message, Metadata, Status, WebhookPayload
+from app.schemas.whatsapp_webhook import Contact, Message, Metadata, Status, WebhookPayload
 
 logger = logging.getLogger(__name__)
 
