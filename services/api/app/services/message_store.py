@@ -1,4 +1,4 @@
-"""Stores inbound WhatsApp messages: the webhook's background processor (WIZ-9).
+"""Stores inbound WhatsApp messages, their media and our sent messages' statuses (WIZ-9, WIZ-10).
 
 Purpose:
     For each message, in one transaction: upsert the contact, find or create the conversation,
@@ -9,14 +9,27 @@ Purpose:
     upserts use INSERT ... ON CONFLICT, so two deliveries racing for the same new contact, or
     the same message, can't fail or create duplicates.
 
+    Media messages (image, audio, video, document, sticker) also get a pending media row in the
+    same transaction. Once the message is committed, the MediaDownloader fetches the file, so a
+    failed download never loses the message.
+
+    Statuses (WIZ-10) move a message's current status forward only: sent < delivered < read,
+    with failed ranked alongside read, so neither replaces the other and nothing replaces
+    either. Every status is kept in message_status_events, once per (message, status), whether
+    or not it moved the message; one that arrives after a later status has applied = false.
+
 How it is used:
-    The lifespan in app.main sets MessageStore(app.state.sessionmaker) as
-    app.state.webhook_processor, and app.services.whatsapp_webhook.run_processor calls it after
-    the webhook's 200 is sent. Tested on SQLite in tests/test_message_store.py and on Postgres
-    in tests/api/test_message_storage.py.
+    The lifespan in app.main sets MessageStore(app.state.sessionmaker, media=MediaDownloader(...))
+    as app.state.webhook_processor, and app.services.whatsapp_webhook.run_processor calls it
+    after the webhook's 200 is sent. Tested on SQLite in tests/test_message_store.py,
+    tests/test_message_status.py and tests/test_media.py, and on Postgres in
+    tests/api/test_message_storage.py and tests/api/test_status_and_media.py.
 
 Contents:
-    MessageStore: the WebhookProcessor; store(item) saves one message, False if already stored.
+    MessageStore: the WebhookProcessor; store(item) saves one message, False if already stored;
+        apply_status(item) records a status and moves the message forward.
+    STATUS_RANK, statuses_before(status): the forward-only ordering of statuses.
+    media_content(message, stored): the media object of a media message, if it has one.
     stored_type(message): the StoredMessageType to save for a webhook message.
     text_body(message): the human-readable text of a message, when it has one.
 """
@@ -24,24 +37,31 @@ Contents:
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.messaging import (
+    MEDIA_MESSAGE_TYPES,
     Contact,
     Conversation,
+    DeliveryStatus,
+    Media,
+    MediaStatus,
     Message,
     MessageDirection,
     MessageStatus,
+    MessageStatusEvent,
     StoredMessageType,
 )
+from app.schemas.whatsapp_webhook import MediaContent, MessageType
 from app.schemas.whatsapp_webhook import Message as WebhookMessage
-from app.schemas.whatsapp_webhook import MessageType
-from app.services.whatsapp_webhook import InboundMessage, LoggingProcessor, StatusUpdate
+from app.services.media import MediaDownloader
+from app.services.whatsapp_webhook import InboundMessage, StatusUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +101,30 @@ def text_body(message: WebhookMessage) -> str | None:
     return None
 
 
+# How far along each status is. A status only replaces one with a lower rank. failed shares
+# read's rank: a message that was read can't then fail, and a failed one is never delivered.
+STATUS_RANK = {
+    MessageStatus.SENT: 1,
+    MessageStatus.DELIVERED: 2,
+    MessageStatus.READ: 3,
+    MessageStatus.FAILED: 3,
+}
+
+
+def statuses_before(status: DeliveryStatus) -> list[MessageStatus]:
+    """The current statuses that `status` may replace."""
+    rank = STATUS_RANK[MessageStatus(status.value)]
+    return [s for s, r in STATUS_RANK.items() if r < rank]
+
+
+def media_content(message: WebhookMessage, stored: StoredMessageType) -> MediaContent | None:
+    """The media object of an image, audio, video, document or sticker message."""
+    if stored not in MEDIA_MESSAGE_TYPES:
+        return None
+    content = getattr(message, stored.value, None)
+    return content if isinstance(content, MediaContent) and content.id else None
+
+
 def _later(new: Any, current: Any) -> ColumnElement[Any]:
     return case((new > current, new), else_=current)
 
@@ -90,22 +134,36 @@ def _earlier(new: Any, current: Any) -> ColumnElement[Any]:
 
 
 class MessageStore:
-    """WebhookProcessor that stores inbound messages. Statuses are only logged until WIZ-10."""
+    """WebhookProcessor that stores inbound messages and their media, and applies statuses.
 
-    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    Without a media downloader, media messages still get their pending media row.
+    """
+
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        *,
+        media: MediaDownloader | None = None,
+    ) -> None:
         self.sessionmaker = sessionmaker
-        self._status_logger = LoggingProcessor()
+        self.media = media
 
     async def process_message(self, item: InboundMessage) -> None:
-        """Store the message (see store())."""
-        await self.store(item)
+        """Store the message, then download its media when it has any."""
+        message_id = await self._store(item)
+        if message_id is not None and self.media is not None:
+            await self.media.fetch_for_message(message_id)
 
     async def process_status(self, item: StatusUpdate) -> None:
-        """Log the status; storing statuses is WIZ-10."""
-        await self._status_logger.process_status(item)
+        """Record the status and move the message forward (see apply_status())."""
+        await self.apply_status(item)
 
     async def store(self, item: InboundMessage) -> bool:
         """Store one inbound message. Returns False if it was already stored."""
+        return await self._store(item) is not None
+
+    async def _store(self, item: InboundMessage) -> uuid.UUID | None:
+        """Store one inbound message; returns its id, or None if it was already stored."""
         business_id = item.business.id
         message = item.message
         log_extra = {"business_id": business_id, "wa_message_id": message.id}
@@ -155,14 +213,15 @@ class MessageStore:
                 ).returning(Conversation.id)
             )
 
-            message_id = await session.scalar(
+            message_type = stored_type(message)
+            message_id: uuid.UUID | None = await session.scalar(
                 insert(Message)
                 .values(
                     business_id=business_id,
                     conversation_id=conversation_id,
                     direction=MessageDirection.INBOUND,
                     wa_message_id=message.id,
-                    type=stored_type(message),
+                    type=message_type,
                     text_body=text_body(message),
                     raw_payload=message.raw,
                     sent_at=sent_at,
@@ -176,7 +235,21 @@ class MessageStore:
                 # Already stored: undo the contact and conversation touches too.
                 await session.rollback()
                 logger.info("whatsapp message already stored", extra=log_extra)
-                return False
+                return None
+
+            media = media_content(message, message_type)
+            if media is not None:
+                session.add(
+                    Media(
+                        business_id=business_id,
+                        message_id=message_id,
+                        wa_media_id=media.id,
+                        mime_type=media.mime_type,
+                        filename=media.filename,
+                        status=MediaStatus.PENDING,
+                        attempts=0,
+                    )
+                )
 
         logger.info(
             "whatsapp message stored",
@@ -185,6 +258,96 @@ class MessageStore:
                 "message_type": message.type,
                 "conversation_id": str(conversation_id),
             },
+        )
+        return message_id
+
+    async def apply_status(self, item: StatusUpdate) -> bool:
+        """Record one status and move the message forward if it's further along.
+
+        Returns True if the status was recorded, False if it was ignored: a repeat, a status we
+        don't know, or a message we don't have.
+        """
+        status = item.status
+        business_id = item.business.id
+        log_extra = {
+            "business_id": business_id,
+            "wa_message_id": status.id,
+            "status": status.status,
+        }
+        try:
+            new_status = DeliveryStatus(status.status)
+        except ValueError:
+            logger.warning("ignoring unknown whatsapp status", extra=log_extra)
+            return False
+        error = status.errors[0] if status.errors else None
+
+        async with self.sessionmaker() as session, session.begin():
+            message_id = await session.scalar(
+                select(Message.id).where(
+                    Message.business_id == business_id,
+                    Message.wa_message_id == status.id,
+                    Message.direction == MessageDirection.OUTBOUND,
+                )
+            )
+            if message_id is None:
+                logger.warning("ignoring status for unknown whatsapp message", extra=log_extra)
+                return False
+
+            insert = _insert_for(session)
+            event_id = await session.scalar(
+                insert(MessageStatusEvent)
+                .values(
+                    id=uuid.uuid4(),
+                    business_id=business_id,
+                    message_id=message_id,
+                    status=new_status,
+                    occurred_at=status.timestamp,
+                    applied=False,
+                    error_code=error.code if error else None,
+                    error_title=error.title if error else None,
+                    error_message=error.message if error else None,
+                    raw_payload=status.model_dump(mode="json", exclude_none=True),
+                )
+                .on_conflict_do_nothing(
+                    index_elements=[MessageStatusEvent.message_id, MessageStatusEvent.status]
+                )
+                .returning(MessageStatusEvent.id)
+            )
+            if event_id is None:
+                logger.info("ignoring repeated whatsapp status", extra=log_extra)
+                return False
+
+            values: dict[str, Any] = {"status": new_status, "status_updated_at": status.timestamp}
+            if new_status == DeliveryStatus.FAILED:
+                values |= {
+                    "error_code": error.code if error else None,
+                    "error_title": error.title if error else None,
+                }
+            # The WHERE makes the forward-only rule atomic: two statuses racing for one message
+            # can't move it backwards. A message stored as already "sent" (by the send API) takes
+            # its first "sent" status too, for the timestamp.
+            moved = await session.execute(
+                update(Message)
+                .where(
+                    Message.id == message_id,
+                    or_(
+                        Message.status.in_(statuses_before(new_status)),
+                        and_(Message.status == new_status, Message.status_updated_at.is_(None)),
+                    ),
+                )
+                .values(**values)
+            )
+            applied = bool(moved.rowcount)  # type: ignore[attr-defined]
+            if applied:
+                await session.execute(
+                    update(MessageStatusEvent)
+                    .where(MessageStatusEvent.id == event_id)
+                    .values(applied=True)
+                )
+
+        logger.info(
+            "whatsapp status recorded" if applied else "whatsapp status recorded out of order",
+            extra={**log_extra, "applied": applied},
         )
         return True
 
