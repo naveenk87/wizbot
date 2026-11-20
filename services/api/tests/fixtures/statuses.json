@@ -1,0 +1,42 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "200000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550001111",
+              "phone_number_id": "100000000000001"
+            },
+            "statuses": [
+              {
+                "id": "wamid.HBgMNDQ3NzAwOTAwMTIzFQIAERgSQjc4RTNGMjQ5QzQ3MkE4RjcA",
+                "status": "delivered",
+                "timestamp": "1763650060",
+                "recipient_id": "447700900123",
+                "conversation": {
+                  "id": "a1b2c3d4e5f6",
+                  "origin": {"type": "service"}
+                },
+                "pricing": {"billable": true, "pricing_model": "CBP", "category": "service"}
+              },
+              {
+                "id": "wamid.HBgMNDQ3NzAwOTAwMTIzFQIAERgSRkFJTEVEMDAwMDAwMDAwMDAA",
+                "status": "failed",
+                "timestamp": "1763650061",
+                "recipient_id": "447700900123",
+                "errors": [
+                  {"code": 131047, "title": "Re-engagement message", "message": "Re-engagement message"}
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

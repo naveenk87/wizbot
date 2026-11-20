@@ -11,8 +11,9 @@ services/api/
 │   ├── config.py      Settings from environment variables (pydantic-settings)
 │   ├── db.py          Async engine, session factory, get_session dependency
 │   ├── logging.py     JSON logging and the request ID middleware
-│   ├── api/           HTTP routes (health; the WhatsApp webhook lands with WIZ-4)
+│   ├── api/           HTTP routes: /health and /webhooks/whatsapp
 │   ├── models/        SQLAlchemy models (Base has stable constraint naming)
+│   ├── schemas/       Pydantic payload schemas (WhatsApp webhook)
 │   └── services/      Business logic, kept out of the routes
 ├── migrations/        Alembic (async env.py, versions/)
 ├── tests/             pytest
@@ -53,7 +54,46 @@ Settings are read from environment variables, and from a `.env` file in the dire
 | `DATABASE_URL` | local Postgres | SQLAlchemy URL. Use the `postgresql+psycopg://` driver, which works async |
 | `WHATSAPP_GRAPH_BASE_URL` | `https://graph.facebook.com` | Graph API base, overridden by the acceptance tests' mock |
 | `WHATSAPP_API_VERSION` | `v21.0` | Graph API version |
-| `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | empty | WhatsApp Cloud API credentials, used by the webhook and reply tasks |
+| `WHATSAPP_APP_SECRET` | empty | Meta app secret, used to check `X-Hub-Signature-256` on every webhook POST. Empty means every POST gets 401 |
+| `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | empty | Token you choose and enter in Meta when registering the webhook. Empty means verification always gets 403 |
+| `WHATSAPP_PHONE_NUMBER_ID` | empty | The phone number whose deliveries are accepted. Others are logged and ignored |
+| `WHATSAPP_BUSINESS_ID` | `default` | Business that number belongs to, until WIZ-3 stores numbers per business |
+| `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ACCESS_TOKEN` | empty | Used for sending replies (WIZ-12) |
+
+## WhatsApp webhook
+
+`GET /webhooks/whatsapp` answers Meta's verification handshake, and `POST /webhooks/whatsapp` receives message and status deliveries from the WhatsApp Cloud API.
+
+How a POST is handled:
+
+1. The `X-Hub-Signature-256` header is checked against an HMAC-SHA256 of the raw request body, keyed with `WHATSAPP_APP_SECRET`, using a constant-time compare. A missing or wrong signature gets 401 and nothing is processed.
+2. The body is parsed into the Pydantic models in `app/schemas/whatsapp.py` (entry > changes > value with `metadata.phone_number_id`, `contacts`, `messages`, `statuses`). A malformed body is logged and gets 200, so Meta does not keep retrying it.
+3. Each change's `phone_number_id` is resolved to a business. Unknown numbers are logged and ignored, still with 200.
+4. Each message and status is handed to a background task, and the 200 goes back before any processing runs. Today the processor only logs each item. Storing messages (WIZ-9) and statuses and media (WIZ-10) replace it via `app.state.webhook_processor`, and WIZ-3 replaces the settings-based business lookup via `app.state.business_resolver`.
+
+### Settings
+
+- **`WHATSAPP_WEBHOOK_VERIFY_TOKEN`**: any random string you make up, for example `openssl rand -hex 32`. You type the same value into Meta when you register the webhook.
+- **`WHATSAPP_APP_SECRET`**: in the [Meta developer dashboard](https://developers.facebook.com/apps/), open your app, then **App settings > Basic > App secret > Show**. Keep it out of git: set it in `.env` or your deployment's secrets.
+- **`WHATSAPP_PHONE_NUMBER_ID`**: under **WhatsApp > API Setup**, the "Phone number ID" (not the phone number itself).
+
+### Register the webhook with Meta
+
+1. Deploy the API somewhere Meta can reach over HTTPS. For local testing, expose it with a tunnel such as `cloudflared tunnel --url http://localhost:8000` or `ngrok http 8000`.
+2. Start the API with `WHATSAPP_WEBHOOK_VERIFY_TOKEN` and `WHATSAPP_APP_SECRET` set.
+3. In the Meta developer dashboard, open your app, then **WhatsApp > Configuration > Webhook > Edit**.
+4. Set **Callback URL** to `https://<your-host>/webhooks/whatsapp` and **Verify token** to your `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, then click **Verify and save**. Meta sends the GET handshake, and the API echoes the challenge back.
+5. Under **Webhook fields**, click **Subscribe** next to `messages`. That one field carries both incoming messages and delivery statuses.
+6. Send a WhatsApp message to your business number. The API logs `whatsapp webhook accepted` and `whatsapp message received`.
+
+To try it without Meta, sign a sample payload yourself:
+
+```bash
+BODY=$(cat tests/fixtures/text_message.json)
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WHATSAPP_APP_SECRET" | awk '{print $2}')
+curl -i -H "X-Hub-Signature-256: sha256=$SIG" -H 'Content-Type: application/json' \
+  --data-binary "$BODY" localhost:8000/webhooks/whatsapp
+```
 
 ## Development
 
