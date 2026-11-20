@@ -1,0 +1,32 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "200000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550001111",
+              "phone_number_id": "100000000000001"
+            },
+            "contacts": [
+              {"profile": {"name": "Priya Customer"}, "wa_id": "447700900123"}
+            ],
+            "messages": [
+              {
+                "from": "447700900123",
+                "id": "wamid.HBgMNDQ3NzAwOTAwMTIzFQIAEhgUM0EwRjY5QkM1RTk1QjQ5RkI3RjAA",
+                "timestamp": "1763650000",
+                "type": "text",
+                "text": {"body": "Hi, are you open on Sunday?"}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

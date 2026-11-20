@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     whatsapp_access_token: str = ""
     whatsapp_app_secret: str = ""
     whatsapp_webhook_verify_token: str = ""
+    # Business that WHATSAPP_PHONE_NUMBER_ID belongs to, until WIZ-3 stores numbers per business.
+    whatsapp_business_id: str = "default"
 
 
 @lru_cache
