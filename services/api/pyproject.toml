@@ -20,6 +20,13 @@ dev = [
     "aiosqlite>=0.20",
     "ruff>=0.6",
     "mypy>=1.11",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-mock>=3.17.0",
+    "factory-boy>=3.3.3",
+    "respx>=0.23.1",
+    "pytest-socket>=0.8.1",
+    "time-machine>=3.6.0",
 ]
 
 [tool.uv]
@@ -27,7 +34,25 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: fast, isolated tests with no database or network (tests/unit, marked automatically)",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = false
+exclude_also = ["if TYPE_CHECKING:"]
+
+[tool.coverage.xml]
+output = "coverage.xml"
 
 [tool.ruff]
 line-length = 100
