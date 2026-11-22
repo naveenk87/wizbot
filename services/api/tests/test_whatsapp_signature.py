@@ -1,3 +1,18 @@
+"""Unit tests for app.services.whatsapp_signature.
+
+Purpose:
+    Checks webhook signatures are made in Meta's format and only validate for the right body,
+    secret and header.
+
+How it is used:
+    Run with `make test`. No fixtures needed.
+
+Contents:
+    Signatures look like "sha256=<64 hex chars>" and validate for the body they were made for.
+    A changed body, another secret, a missing header or a missing "sha256=" prefix is rejected,
+    and an empty app secret never validates.
+"""
+
 from app.services.whatsapp_signature import compute_signature, is_valid_signature
 
 BODY = b'{"object":"whatsapp_business_account"}'

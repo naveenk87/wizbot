@@ -1,6 +1,21 @@
 """Storing inbound WhatsApp messages (WIZ-9), on SQLite migrated with the real Alembic migrations.
 
-Postgres runs the same checks over HTTP in tests/api/test_message_storage.py.
+Purpose:
+    Unit tests for app.services.message_store. Postgres runs the same checks over HTTP in
+    tests/api/test_message_storage.py.
+
+How it is used:
+    Run with `make test`. `database_url` migrates a fresh SQLite file per test, `sessionmaker`
+    turns on SQLite's foreign key checks, and deliver() routes a payload fixture as the webhook
+    does and stores each message.
+
+Contents:
+    A new number creates a contact, conversation and message; later messages reuse them and
+    move last_message_at forward. Each type is stored with its type and full raw payload,
+    including fields the model ignores. A repeated delivery stores one message. The same
+    number messaging two businesses stays separate, and the database refuses links across
+    businesses. A message without a contact block still stores, and the app stores messages
+    by default. Helpers: deliver(), rows() and as_utc().
 """
 
 from datetime import UTC, datetime
@@ -31,6 +46,7 @@ CUSTOMER = "447700900123"
 
 @pytest.fixture
 def database_url(tmp_path):
+    """A fresh SQLite file migrated to head."""
     url = f"sqlite+aiosqlite:///{tmp_path / 'store.db'}"
     cfg = Config("alembic.ini")
     cfg.attributes["configure_logger"] = False
@@ -41,6 +57,7 @@ def database_url(tmp_path):
 
 @pytest.fixture
 async def sessionmaker(database_url):
+    """A session factory on `database_url`, with foreign key checks on."""
     engine = create_async_engine(database_url)
 
     @event.listens_for(engine.sync_engine, "connect")
@@ -54,6 +71,7 @@ async def sessionmaker(database_url):
 
 @pytest.fixture
 def store(sessionmaker):
+    """A MessageStore on the test database."""
     return MessageStore(sessionmaker)
 
 
@@ -65,11 +83,13 @@ async def deliver(store, name, *, number=SHOP_NUMBER, **overrides):
 
 
 async def rows(sessionmaker, model):
+    """Every row of `model`, read in a new session."""
     async with sessionmaker() as session:
         return list((await session.scalars(select(model))).all())
 
 
 def as_utc(value: datetime) -> datetime:
+    """`value` as an aware UTC datetime."""
     # SQLite hands timestamps back without a timezone; they were stored as UTC.
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 

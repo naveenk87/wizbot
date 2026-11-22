@@ -1,4 +1,21 @@
-"""WizBot admin app: server-rendered pages plus a small JSON API, all behind one auth guard."""
+"""WizBot admin app: server-rendered pages plus a small JSON API, all behind one auth guard.
+
+Purpose:
+    The FastAPI app where a business signs up, signs in and (later) manages WhatsApp and its
+    knowledge base. One middleware guards every route except PUBLIC_PATHS, blocks cross-site
+    form posts, and opens a database session per request.
+
+How it is used:
+    Run with `uvicorn wizbot_admin.main:app` (see apps/admin/README.md and the Dockerfile);
+    `app` is built lazily on first access. Tests call create_app(settings) directly.
+
+Contents:
+    create_app(settings): build the app; its routes are /health, /login, /signup, /logout,
+    / (dashboard), /api/auth/signup, /api/auth/login, /api/auth/logout and /api/me.
+    SignupBody, LoginBody: JSON bodies of the sign-up and log-in API.
+    PUBLIC_PATHS, PUBLIC_PREFIXES: what is reachable without a session.
+    app: the module-level app, created from the environment on first access.
+"""
 
 from __future__ import annotations
 
@@ -41,12 +58,16 @@ TOO_MANY_ATTEMPTS = "Too many sign-in attempts. Try again in a few minutes."
 
 
 class SignupBody(BaseModel):
+    """JSON body of POST /api/auth/signup."""
+
     business_name: str
     email: str
     password: str
 
 
 class LoginBody(BaseModel):
+    """JSON body of POST /api/auth/login."""
+
     email: str
     password: str
 
@@ -72,6 +93,7 @@ def _user_json(user: AdminUser) -> dict:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the admin app: database, rate limiters, auth guard, pages and JSON API."""
     settings = settings or Settings.from_env()
     settings.validate()
     secret = settings.effective_session_secret
@@ -308,6 +330,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def __getattr__(name: str):
+    """Build `app` from the environment the first time it is accessed."""
     # `uvicorn wizbot_admin.main:app` builds the app lazily so importing this module
     # (for example in tests) does not need environment variables or a database.
     if name == "app":

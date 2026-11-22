@@ -1,3 +1,21 @@
+"""Shared pytest fixtures and settings for the API's tests.
+
+Purpose:
+    Builds a test app on an in-memory SQLite database, and marks the Postgres-backed tests in
+    tests/api so they only run when a test database is configured.
+
+How it is used:
+    pytest loads it automatically. Tests take the `settings`, `app` and `client` fixtures, or
+    call make_settings(**overrides) for an app with other settings. tests/api/conftest.py
+    overrides `settings` to point the app at Postgres.
+
+Contents:
+    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite).
+    pytest_collection_modifyitems(...): mark tests/api as `api`; skip them without
+    TEST_DATABASE_URL.
+    settings, app, client: fixtures for the Settings, the app, and a TestClient running it.
+"""
+
 import os
 from pathlib import Path
 
@@ -11,6 +29,7 @@ API_TESTS_DIR = Path(__file__).resolve().parent / "api"
 
 
 def make_settings(**overrides) -> Settings:
+    """Settings for tests: APP_ENV=test and in-memory SQLite, plus any overrides."""
     base = dict(app_env="test", database_url="sqlite+aiosqlite://")
     base.update(overrides)
     return Settings(**base)
@@ -28,15 +47,18 @@ def pytest_collection_modifyitems(config, items):
 
 @pytest.fixture
 def settings() -> Settings:
+    """Default test settings (see make_settings)."""
     return make_settings()
 
 
 @pytest.fixture
 def app(settings):
+    """The app built from `settings`."""
     return create_app(settings)
 
 
 @pytest.fixture
 def client(app):
+    """A TestClient for `app`, with its lifespan (database engine) running."""
     with TestClient(app) as c:
         yield c

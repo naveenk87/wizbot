@@ -1,3 +1,19 @@
+"""Shared pytest fixtures for the admin app's tests.
+
+Purpose:
+    Builds an admin app on an in-memory SQLite database with a test session secret.
+
+How it is used:
+    pytest loads it automatically; run the tests from apps/admin with `pytest`.
+    tests/test_auth.py imports PASSWORD and make_settings from here.
+
+Contents:
+    PASSWORD: a valid password for test accounts.
+    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite).
+    app, client: the app, and a TestClient that doesn't follow redirects.
+    signup: a function that signs up through the JSON API.
+"""
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,6 +24,7 @@ PASSWORD = "correct horse battery"
 
 
 def make_settings(**overrides) -> Settings:
+    """Settings for tests: APP_ENV=test, in-memory SQLite and a test secret, plus overrides."""
     base = dict(
         app_env="test",
         database_url="sqlite://",
@@ -22,17 +39,20 @@ def make_settings(**overrides) -> Settings:
 
 @pytest.fixture
 def app():
+    """An admin app with test settings."""
     return create_app(make_settings())
 
 
 @pytest.fixture
 def client(app):
+    """A TestClient for `app` that doesn't follow redirects."""
     with TestClient(app, follow_redirects=False) as c:
         yield c
 
 
 @pytest.fixture
 def signup(client):
+    """A function that signs up through POST /api/auth/signup and returns the response."""
     def _signup(email="owner@example.com", password=PASSWORD, business_name="Acme Bakery"):
         return client.post(
             "/api/auth/signup",

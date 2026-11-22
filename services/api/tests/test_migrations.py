@@ -1,3 +1,16 @@
+"""Unit test for the Alembic migrations.
+
+Purpose:
+    Catches a migration that can't be applied or can't be undone.
+
+How it is used:
+    Run with `make test` from services/api (it reads alembic.ini there). Uses a throwaway SQLite
+    file; tests/api runs the migrations on Postgres.
+
+Contents:
+    `alembic upgrade head` and then `downgrade base` both run on an empty database.
+"""
+
 from alembic import command
 from alembic.config import Config
 

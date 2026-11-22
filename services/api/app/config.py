@@ -1,4 +1,18 @@
-"""Settings, read from environment variables (see the repository's .env.example)."""
+"""Settings, read from environment variables (see the repository's .env.example).
+
+Purpose:
+    One typed place for every setting the API reads: environment, logging, server, database and
+    WhatsApp Cloud API credentials.
+
+How it is used:
+    app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
+    otherwise get_settings() reads the environment and a local .env file once.
+    migrations/env.py falls back to get_settings().database_url.
+
+Contents:
+    Settings: the pydantic-settings model; each field maps to an upper-case environment variable.
+    get_settings(): the cached Settings for this process.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +22,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """Every API setting, read from the upper-case environment variable of the same name."""
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_env: str = "development"
@@ -30,4 +46,5 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    """Read Settings from the environment once, then return the cached instance."""
     return Settings()

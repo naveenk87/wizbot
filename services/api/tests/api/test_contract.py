@@ -5,6 +5,12 @@ body schema, no server errors).
 New routes are covered automatically once they're in the schema. If a route can legitimately
 return a status it doesn't document yet, document it with `responses=` on the route rather than
 loosening the checks here.
+
+How it is used:
+    Run with `make test-api`. Uses the openapi_schema fixture from tests/api/conftest.py.
+
+Contents:
+    test_endpoints_match_openapi_schema: up to 25 generated cases per operation.
 """
 
 import schemathesis

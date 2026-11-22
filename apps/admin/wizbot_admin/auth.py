@@ -1,4 +1,24 @@
-"""Sign-up, log-in, log-out and session lookup."""
+"""Sign-up, log-in, log-out and session lookup.
+
+Purpose:
+    The account rules for the admin app (WIZ-2): validate sign-ups, create a business with its
+    first owner, check passwords, and issue, look up and end server-side sessions.
+
+How it is used:
+    wizbot_admin.main calls these from its page and JSON routes and its auth guard middleware,
+    passing a SQLAlchemy Session and the session secret. Tested in tests/test_auth.py.
+
+Contents:
+    AuthError: a user-facing error with an HTTP status code.
+    SignupData: the sign-up fields.
+    normalize_email(email): trim and lower-case an email address.
+    validate_signup(data): check and clean sign-up input, or raise AuthError.
+    sign_up(db, data): create the business and its owner account.
+    authenticate(db, email, password): the user for correct credentials, or AuthError (401).
+    create_session(db, user, secret, ttl_hours): store a session and return its cookie token.
+    user_for_token(db, token, secret): the signed-in user for a cookie token, or None.
+    end_session(db, token, secret): delete the session behind a cookie token.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +45,8 @@ INVALID_CREDENTIALS = "Invalid email or password."
 
 
 class AuthError(Exception):
+    """A sign-up or log-in error to show the user, with the HTTP status to return."""
+
     def __init__(self, message: str, status_code: int = 400):
         super().__init__(message)
         self.message = message
@@ -33,12 +55,15 @@ class AuthError(Exception):
 
 @dataclass
 class SignupData:
+    """The fields of a sign-up request."""
+
     business_name: str
     email: str
     password: str
 
 
 def normalize_email(email: str) -> str:
+    """Trim and lower-case an email address, so lookups match however it was typed."""
     return (email or "").strip().lower()
 
 
@@ -48,6 +73,7 @@ def _aware(value: datetime) -> datetime:
 
 
 def validate_signup(data: SignupData) -> SignupData:
+    """Return cleaned sign-up data, or raise AuthError naming the first problem."""
     name = (data.business_name or "").strip()
     email = normalize_email(data.email)
     password = data.password or ""
@@ -65,6 +91,7 @@ def validate_signup(data: SignupData) -> SignupData:
 
 
 def sign_up(db: Session, data: SignupData) -> AdminUser:
+    """Create the business and its owner. Raises AuthError (409) if the email is taken."""
     data = validate_signup(data)
     if db.scalar(select(AdminUser.id).where(AdminUser.email == data.email)):
         raise AuthError("An account with this email already exists. Sign in instead.", 409)
@@ -92,6 +119,7 @@ def authenticate(db: Session, email: str, password: str) -> AdminUser:
 
 
 def create_session(db: Session, user: AdminUser, secret: str, ttl_hours: int) -> str:
+    """Store a new session for `user` and return the token to put in the cookie."""
     token = new_session_token()
     db.add(
         AdminSession(
@@ -105,6 +133,7 @@ def create_session(db: Session, user: AdminUser, secret: str, ttl_hours: int) ->
 
 
 def user_for_token(db: Session, token: str | None, secret: str) -> AdminUser | None:
+    """The user signed in with `token`, or None. Deletes the session if it has expired."""
     if not token:
         return None
     session = db.scalar(
@@ -120,6 +149,7 @@ def user_for_token(db: Session, token: str | None, secret: str) -> AdminUser | N
 
 
 def end_session(db: Session, token: str | None, secret: str) -> None:
+    """Delete the session for `token`, so the cookie stops working."""
     if not token:
         return
     db.execute(
