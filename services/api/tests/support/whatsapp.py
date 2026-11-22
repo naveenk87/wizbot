@@ -4,6 +4,16 @@ Payloads live in tests/fixtures/whatsapp/<name>.json. Load one, adjust it, then 
 
     payload = load_payload("text_message", text="Do you deliver?", wa_id="447700900999")
     response = await api_client.post("/webhooks/whatsapp", **signed_webhook(payload))
+
+How it is used:
+    Imported by the webhook and storage tests in tests/ and tests/api/.
+
+Contents:
+    TEST_APP_SECRET: the app secret the API test app is configured with.
+    payload_names(): every fixture name.
+    load_payload(name, ...): a fresh copy of a fixture, with common fields replaced.
+    change_value(payload): the entry[0].changes[0].value object.
+    encode(payload), signed_webhook(payload): the exact body bytes, and httpx post() kwargs.
 """
 
 from __future__ import annotations
@@ -80,6 +90,7 @@ def load_payload(
 
 
 def encode(payload: dict[str, Any]) -> bytes:
+    """Compact JSON bytes for `payload`, as signed and sent."""
     return json.dumps(payload, separators=(",", ":")).encode()
 
 

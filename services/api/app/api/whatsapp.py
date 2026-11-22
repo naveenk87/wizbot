@@ -1,4 +1,22 @@
-"""WhatsApp Cloud API webhook: Meta's verify handshake (GET) and signed deliveries (POST)."""
+"""WhatsApp Cloud API webhook: Meta's verify handshake (GET) and signed deliveries (POST).
+
+Purpose:
+    The HTTP endpoint Meta calls at /webhooks/whatsapp. It stays thin: the checks and routing
+    live in app.services.whatsapp_webhook, and the real work runs in a background processor
+    after the 200 has been sent.
+
+How it is used:
+    Mounted through app.api.router. app.main.create_app calls add_webhook_schemas() and puts the
+    business resolver and webhook processor on app.state, which the POST handler reads. Needs
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN (GET) and WHATSAPP_APP_SECRET (POST). Tested in
+    tests/test_whatsapp_webhook.py and tests/api/test_message_storage.py.
+
+Contents:
+    router: the APIRouter, prefix /webhooks/whatsapp.
+    add_webhook_schemas(app): add WebhookPayload and the models it uses to the OpenAPI schema.
+    verify_webhook(...): GET handshake; echoes hub.challenge when the verify token matches.
+    receive_webhook(...): POST; checks the signature, parses, routes and queues the delivery.
+"""
 
 from __future__ import annotations
 

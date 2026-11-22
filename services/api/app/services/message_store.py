@@ -1,13 +1,24 @@
 """Stores inbound WhatsApp messages: the webhook's background processor (WIZ-9).
 
-For each message, in one transaction: upsert the contact, find or create the conversation, and
-insert the message. The insert skips a wa_message_id that is already stored, and then the whole
-transaction is rolled back, so a repeated delivery changes nothing at all. Every read and write is
-keyed by the business the webhook resolved, and the composite foreign keys in app.models.messaging
-stop a row from pointing at another business's data.
+Purpose:
+    For each message, in one transaction: upsert the contact, find or create the conversation,
+    and insert the message. The insert skips a wa_message_id that is already stored, and then
+    the whole transaction is rolled back, so a repeated delivery changes nothing at all. Every
+    read and write is keyed by the business the webhook resolved, and the composite foreign
+    keys in app.models.messaging stop a row from pointing at another business's data. The
+    upserts use INSERT ... ON CONFLICT, so two deliveries racing for the same new contact, or
+    the same message, can't fail or create duplicates.
 
-The upserts use INSERT ... ON CONFLICT, so two deliveries racing for the same new contact, or the
-same message, can't fail or create duplicates.
+How it is used:
+    The lifespan in app.main sets MessageStore(app.state.sessionmaker) as
+    app.state.webhook_processor, and app.services.whatsapp_webhook.run_processor calls it after
+    the webhook's 200 is sent. Tested on SQLite in tests/test_message_store.py and on Postgres
+    in tests/api/test_message_storage.py.
+
+Contents:
+    MessageStore: the WebhookProcessor; store(item) saves one message, False if already stored.
+    stored_type(message): the StoredMessageType to save for a webhook message.
+    text_body(message): the human-readable text of a message, when it has one.
 """
 
 from __future__ import annotations
@@ -86,9 +97,11 @@ class MessageStore:
         self._status_logger = LoggingProcessor()
 
     async def process_message(self, item: InboundMessage) -> None:
+        """Store the message (see store())."""
         await self.store(item)
 
     async def process_status(self, item: StatusUpdate) -> None:
+        """Log the status; storing statuses is WIZ-10."""
         await self._status_logger.process_status(item)
 
     async def store(self, item: InboundMessage) -> bool:

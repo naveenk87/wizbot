@@ -1,4 +1,19 @@
-"""WIZ-9 on Postgres: signed webhook deliveries are stored, once, under the right business."""
+"""WIZ-9 on Postgres: signed webhook deliveries are stored, once, under the right business.
+
+Purpose:
+    End-to-end checks of POST /webhooks/whatsapp and app.services.message_store on the real
+    database, including the constraints SQLite can't fully show.
+
+How it is used:
+    Run with `make test-api`. `settings` maps SHOP_NUMBER to business "shop"; payloads come
+    from tests.support.whatsapp.
+
+Contents:
+    Text, image, location, interactive and unknown-type messages are stored with the right
+    type, raw payload and links. Repeated and concurrent deliveries store one message. Two
+    businesses never share contacts or conversations, and Postgres refuses a conversation that
+    points at another business's contact. count(db_session, model): helper row count.
+"""
 
 import asyncio
 
@@ -21,6 +36,7 @@ CUSTOMER = "447700900123"
 
 @pytest.fixture
 def settings(test_database_url):
+    """Test settings with SHOP_NUMBER configured as business "shop"."""
     return make_settings(
         database_url=test_database_url,
         whatsapp_app_secret=TEST_APP_SECRET,
@@ -30,6 +46,7 @@ def settings(test_database_url):
 
 
 async def count(db_session, model) -> int:
+    """Number of rows in `model`'s table."""
     return await db_session.scalar(select(func.count()).select_from(model))
 
 

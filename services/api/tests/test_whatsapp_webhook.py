@@ -1,3 +1,24 @@
+"""Unit tests for the WhatsApp webhook endpoint and its routing (WIZ-4).
+
+Purpose:
+    Covers GET /webhooks/whatsapp (Meta's verify handshake) and POST (signed deliveries), using
+    the JSON payloads in tests/fixtures and a processor that records what it is given.
+
+How it is used:
+    Run with `make test`. `webhook_client` is an app with test secrets, one known
+    phone_number_id and the `processor` fixture (a RecordingProcessor) in place of MessageStore.
+
+Contents:
+    Handshake: the challenge is echoed only for the right mode and token; otherwise 403.
+    Signatures: a missing or wrong signature, another secret, or a signature over re-serialised
+    JSON gets 401 and nothing is processed; with no app secret every delivery is rejected.
+    Routing: messages and statuses reach the processor with their business and contact,
+    across entries and changes; unknown numbers, other objects and other fields are ignored.
+    Robustness: the 200 is sent before processing, one failing item doesn't stop the rest,
+    and malformed payloads get 200 and a log line. A 405 lists GET and POST in Allow.
+    Helpers: fixture(name), sign(body), post(client, payload) and RecordingProcessor.
+"""
+
 import copy
 import hashlib
 import hmac
@@ -26,32 +47,40 @@ URL = "/webhooks/whatsapp"
 
 
 def fixture(name: str) -> dict:
+    """Load tests/fixtures/<name>.json."""
     return json.loads((FIXTURES / f"{name}.json").read_text())
 
 
 def sign(body: bytes, secret: str = APP_SECRET) -> str:
+    """The X-Hub-Signature-256 value Meta would send for `body`."""
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
 class RecordingProcessor:
+    """WebhookProcessor that keeps every item it is given, for assertions."""
+
     def __init__(self):
         self.messages = []
         self.statuses = []
 
     async def process_message(self, item):
+        """Record the message."""
         self.messages.append(item)
 
     async def process_status(self, item):
+        """Record the status."""
         self.statuses.append(item)
 
 
 @pytest.fixture
 def processor():
+    """A fresh RecordingProcessor."""
     return RecordingProcessor()
 
 
 @pytest.fixture
 def webhook_client(processor):
+    """A TestClient for an app with test secrets, one known number and `processor`."""
     settings = make_settings(
         whatsapp_app_secret=APP_SECRET,
         whatsapp_webhook_verify_token=VERIFY_TOKEN,
@@ -63,6 +92,7 @@ def webhook_client(processor):
 
 
 def post(client, payload, *, signature=None, raw: bytes | None = None):
+    """POST `payload` (or `raw` bytes) to the webhook, signed unless `signature` says otherwise."""
     body = raw if raw is not None else json.dumps(payload).encode()
     headers = {"Content-Type": "application/json"}
     signature = sign(body) if signature is None else signature

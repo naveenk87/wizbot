@@ -1,4 +1,20 @@
-"""WIZ-19: the webhook request model, checked against Naveen's real (anonymised) Meta sample."""
+"""WIZ-19: the webhook request model, checked against Naveen's real (anonymised) Meta sample.
+
+Purpose:
+    Checks app.schemas.whatsapp_webhook parses what Meta really sends, tolerates fields it
+    doesn't model, and rejects payloads missing what routing needs.
+
+How it is used:
+    Run with `make test`. Payloads come from tests/fixtures through tests.support.whatsapp.
+
+Contents:
+    The real sample parses with every field and is accepted end to end by the endpoint.
+    Timestamps become UTC datetimes and keep their raw value; unknown fields are ignored and
+    unknown message types fall back to kind UNKNOWN; optional fields can be left out.
+    A missing entry, a bad timestamp, or `from_` in place of `from` fails validation.
+    Every payload fixture parses, and the models are published in the OpenAPI schema.
+    parse(payload): helper that validates a dict as a WebhookPayload.
+"""
 
 import copy
 from datetime import UTC, datetime
@@ -11,6 +27,7 @@ from tests.support.whatsapp import change_value, load_payload, payload_names
 
 
 def parse(payload) -> WebhookPayload:
+    """Validate `payload` as a WebhookPayload."""
     return WebhookPayload.model_validate(payload)
 
 

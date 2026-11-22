@@ -1,6 +1,20 @@
 """Fixtures for API tests: real HTTP calls into the app, backed by the Postgres test database.
 
-Run with `make test-api`. See tests/api/README.md.
+Purpose:
+    Gives every test in tests/api an app wired to the Postgres test database, empty tables, and
+    clients to call it with.
+
+How it is used:
+    Run with `make test-api` (CI's api check does the same). See tests/api/README.md.
+
+Contents:
+    test_database_url: TEST_DATABASE_URL, reset and migrated to head once per session.
+    clean_database: autouse; empties every table before each test.
+    settings: overrides the unit-test settings to use the test database and TEST_APP_SECRET.
+    api_client, auth_client: httpx.AsyncClient calling the app in-process (auth_client adds
+    the test credentials).
+    openapi_schema: the app's schema loaded by Schemathesis, for tests/api/test_contract.py.
+    db_session: a session for arranging and checking data.
 """
 
 import os

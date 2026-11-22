@@ -1,13 +1,23 @@
 """Contacts, conversations and messages for each business's WhatsApp number.
 
-Every table carries business_id, and every link between them includes it: a conversation's
-(business_id, contact_id) must match a contact of the same business, and a message's
-(business_id, conversation_id) must match a conversation of the same business. So the database
-itself refuses to link one business's data to another's, whatever the code above it does.
+Purpose:
+    Every table carries business_id, and every link between them includes it: a conversation's
+    (business_id, contact_id) must match a contact of the same business, and a message's
+    (business_id, conversation_id) must match a conversation of the same business. So the
+    database itself refuses to link one business's data to another's, whatever the code above
+    it does. business_id is a string with no foreign key yet: businesses come from the WhatsApp
+    number's settings until sign-up creates a businesses table (WIZ-2) and connecting WhatsApp
+    (WIZ-3) stores each number against one.
 
-business_id is a string with no foreign key yet: businesses come from the WhatsApp number's
-settings until sign-up creates a businesses table (WIZ-2) and connecting WhatsApp (WIZ-3) stores
-each number against one.
+How it is used:
+    Written by app.services.message_store and re-exported from app.models. Migration 0002 in
+    migrations/versions creates these tables; change the two together.
+
+Contents:
+    MessageDirection, StoredMessageType, MessageStatus: enums stored as checked VARCHAR columns.
+    Contact: a customer, one row per (business, WhatsApp number).
+    Conversation: a business's conversation with one contact.
+    Message: one inbound or outbound message, with Meta's raw JSON.
 """
 
 from __future__ import annotations
@@ -37,6 +47,8 @@ BUSINESS_ID_LENGTH = 64
 
 
 class MessageDirection(StrEnum):
+    """Whether a message came from the customer (INBOUND) or was sent by us (OUTBOUND)."""
+
     INBOUND = "inbound"
     OUTBOUND = "outbound"
 

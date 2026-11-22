@@ -1,4 +1,18 @@
-"""FastAPI application factory. Run with `make run` or `uvicorn app.main:app`."""
+"""FastAPI application factory. Run with `make run` or `uvicorn app.main:app`.
+
+Purpose:
+    Builds the WizBot API app: settings, JSON logging, routes, the database engine, and the
+    webhook's business resolver and background processor.
+
+How it is used:
+    uvicorn serves the module-level `app` (see the Makefile and Dockerfile). Tests call
+    create_app() with their own Settings and, optionally, a fake business_resolver or
+    webhook_processor (see tests/conftest.py and tests/test_whatsapp_webhook.py).
+
+Contents:
+    create_app(settings, *, business_resolver, webhook_processor): build and wire the app.
+    app: the app built from environment settings, for uvicorn.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +47,11 @@ def create_app(
     business_resolver: BusinessResolver | None = None,
     webhook_processor: WebhookProcessor | None = None,
 ) -> FastAPI:
+    """Build the API app.
+
+    With no arguments everything comes from the environment. Tests pass their own Settings, and
+    can replace the business resolver or the webhook processor (MessageStore by default).
+    """
     settings = settings or get_settings()
     configure_logging(settings.log_level)
 

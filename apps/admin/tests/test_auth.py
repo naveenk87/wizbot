@@ -1,3 +1,21 @@
+"""Tests for admin sign-up, log-in, log-out and sessions (WIZ-2).
+
+Purpose:
+    Checks the account and session rules in wizbot_admin through the pages and the JSON API.
+
+How it is used:
+    Run with `pytest` from apps/admin; uses the fixtures in tests/conftest.py.
+
+Contents:
+    Sign-up creates a linked business and owner and signs in, by API or form; duplicate
+    emails and bad input are rejected. Cookies are HttpOnly and SameSite, Secure outside
+    development, and production needs a session secret. Log-in works by API and form, only
+    redirects on-site, and gives the same error for a wrong email or password. Log-out and
+    expiry invalidate the session; protected routes need one (401 or redirect); cross-site
+    posts are blocked. Passwords are Argon2id-hashed and never logged. Log-in is rate limited
+    per account and per IP, and /health is public. db(app): a session on the app's database.
+"""
+
 import logging
 
 from fastapi.testclient import TestClient
@@ -13,6 +31,7 @@ COOKIE = "wizbot_session"
 
 
 def db(app) -> Session:
+    """A session on the app's database, for checking stored rows."""
     return Session(app.state.engine)
 
 

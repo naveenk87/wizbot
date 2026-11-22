@@ -1,4 +1,19 @@
-"""Password hashing, session tokens and login rate limiting."""
+"""Password hashing, session tokens and login rate limiting.
+
+Purpose:
+    The security primitives behind admin sign-in: Argon2id password hashes, random session
+    tokens stored only as an HMAC, and a sliding-window rate limiter.
+
+How it is used:
+    wizbot_admin.auth hashes and checks passwords and tokens; wizbot_admin.main.create_app
+    makes the per-account and per-IP RateLimiter instances. Tested in tests/test_auth.py.
+
+Contents:
+    hash_password(password), verify_password(password_hash, password), needs_rehash(hash):
+    Argon2id hashing; verify_password takes as long for an unknown user as for a wrong password.
+    new_session_token(), hash_session_token(token, secret): cookie tokens and their stored HMAC.
+    RateLimiter: in-memory sliding-window limiter with hit(key) and reset(key).
+"""
 
 from __future__ import annotations
 
@@ -18,10 +33,12 @@ _DUMMY_HASH = _hasher.hash(secrets.token_urlsafe(16))
 
 
 def hash_password(password: str) -> str:
+    """Hash a password with Argon2id."""
     return _hasher.hash(password)
 
 
 def verify_password(password_hash: str | None, password: str) -> bool:
+    """True if `password` matches. With no hash, checks a dummy one so timing gives nothing away."""
     try:
         return _hasher.verify(password_hash or _DUMMY_HASH, password) and password_hash is not None
     except (VerifyMismatchError, VerificationError, InvalidHashError):
@@ -29,14 +46,17 @@ def verify_password(password_hash: str | None, password: str) -> bool:
 
 
 def needs_rehash(password_hash: str) -> bool:
+    """True if the hash was made with older Argon2 parameters."""
     return _hasher.check_needs_rehash(password_hash)
 
 
 def new_session_token() -> str:
+    """A new random session token for the cookie."""
     return secrets.token_urlsafe(32)
 
 
 def hash_session_token(token: str, secret: str) -> str:
+    """The HMAC-SHA256 of a session token, which is what the database stores."""
     return hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest()
 
 
@@ -67,5 +87,6 @@ class RateLimiter:
             return None
 
     def reset(self, key: str) -> None:
+        """Forget the attempts recorded for `key`."""
         with self._lock:
             self._hits.pop(key, None)

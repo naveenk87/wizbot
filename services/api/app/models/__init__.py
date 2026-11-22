@@ -1,4 +1,7 @@
-"""SQLAlchemy models. Import every model module here so Alembic autogenerate sees it."""
+"""SQLAlchemy models. Import every model module here so Alembic autogenerate sees it.
+
+Re-exports Base and the messaging models, so callers can write `from app.models import Message`.
+"""
 
 from app.models.base import Base
 from app.models.messaging import (
