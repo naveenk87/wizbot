@@ -45,6 +45,12 @@ jobs:
         run: uv run ruff format --check .
       - name: mypy
         run: uv run mypy
+      - name: App imports with runtime dependencies only
+        # The Docker image installs without the dev group; catch a runtime import that only a
+        # dev dependency provides (httpx was one).
+        run: |
+          uv sync --frozen --no-dev
+          uv run --no-sync python -c "import app.main"
 
   unit:
     name: unit
