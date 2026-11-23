@@ -1,0 +1,40 @@
+# Terraform checks for infra/ (WIZ-23): format, validate and a plan against mocked AWS providers.
+# Needs no AWS credentials and never touches AWS.
+name: Infra
+
+on:
+  pull_request:
+    paths: ["infra/**", ".github/workflows/infra.yml"]
+  push:
+    branches: [main]
+    paths: ["infra/**", ".github/workflows/infra.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    name: terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.13"
+          terraform_wrapper: false
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+      - name: validate bootstrap
+        working-directory: infra/bootstrap
+        run: terraform init -backend=false -input=false && terraform validate
+      - name: validate aws
+        working-directory: infra/aws
+        run: terraform init -backend=false -input=false && terraform validate
+      - name: terraform test (mocked AWS)
+        working-directory: infra/aws
+        run: terraform test

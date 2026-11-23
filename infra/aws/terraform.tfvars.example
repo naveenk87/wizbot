@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+environment = "production"
+region      = "eu-west-2"
+
+# A Route 53 public hosted zone you already own. The stack adds api.<domain> and admin.<domain>.
+domain_name = "example.com"
+
+# Where alarm emails go. Confirm the subscription email AWS sends.
+alarm_email = "ops@example.com"
+
+github_repository = "naveenk87/wizbot"
+
+# Small and cheap to start. Raise these when traffic grows.
+db_instance_class = "db.t4g.micro"
+db_multi_az       = false
+api_desired_count = 1

@@ -1,0 +1,132 @@
+# WizBot on AWS (WIZ-23)
+
+Terraform for running WizBot in `eu-west-2` (London), plus the GitHub Actions workflow that deploys it.
+Nothing here is applied automatically: you run `terraform apply` yourself, and the deploy workflow only ships new images.
+
+## What it builds
+
+```
+                 Route 53: api.<domain>, admin.<domain>
+                                   │
+                  Application Load Balancer (HTTPS, ACM certificate)
+                  HTTP → HTTPS redirect, routing by host name
+                     │                               │
+        ┌────────────┴───────────┐       ┌───────────┴────────────┐
+        │ ECS Fargate: api :8000 │       │ ECS Fargate: admin :3000│   private subnets
+        └──────┬─────────┬───────┘       └───────────┬────────────┘
+               │         │                           │
+               │   S3 media bucket                   │
+               │                                     │
+        ┌──────┴─────────────────────────────────────┴──┐
+        │ RDS Postgres 16 (private, encrypted, backups) │
+        └───────────────────────────────────────────────┘
+   Outbound to Meta's Graph API through one NAT gateway.
+   Secrets in Secrets Manager. Logs and alarms in CloudWatch.
+```
+
+| File | What it holds |
+|---|---|
+| `bootstrap/` | The S3 bucket for Terraform state. Run once per account. |
+| `aws/network.tf` | VPC, two public and two private subnets, NAT gateway, S3 endpoint, security groups |
+| `aws/database.tf` | RDS Postgres, with a generated password |
+| `aws/ecr.tf` | Image repositories `wizbot/api` and `wizbot/admin` |
+| `aws/secrets.tf` | `DATABASE_URL`, the admin `SESSION_SECRET`, and the WhatsApp credentials |
+| `aws/alb.tf` | Load balancer, ACM certificate, DNS records |
+| `aws/ecs.tf` | Cluster, task definitions and the two services |
+| `aws/iam.tf`, `aws/github_oidc.tf` | Task roles, and the role GitHub Actions assumes through OIDC |
+| `aws/media.tf` | Private S3 bucket for inbound WhatsApp media (WIZ-10) |
+| `aws/monitoring.tf` | SNS topic and alarms for 5xx errors, unhealthy targets, latency, tasks and the database |
+| `aws/tests/` | `terraform test` with mocked AWS, run by the Infra workflow |
+
+### Choices that differ from a generic setup
+
+- **ECS Fargate, not App Runner.** The webhook answers Meta at once and stores the message in a background task afterwards. App Runner throttles CPU between requests, which would stall that work.
+- **The admin app runs as a container, not on S3 and CloudFront.** It is server-rendered FastAPI (Jinja2 templates and sessions), not a static site.
+- **Migrations run as a one-off task in the deploy workflow,** not when the API starts (`RUN_MIGRATIONS=false`), so two API tasks never run them at once.
+- **One NAT gateway.** This saves about $35 a month over one per zone. If that zone goes down, outbound calls to Meta stop until it recovers.
+- **Keep the admin app at one task** until its login rate limiter moves out of memory.
+
+Rough cost at the defaults: about $90 to $110 a month. The NAT gateway, load balancer and RDS `db.t4g.micro` make up most of it.
+
+## First-time setup
+
+You need the AWS CLI signed in to the target account with admin rights, Terraform 1.10 or later, and an existing Route 53 public hosted zone for your domain.
+
+1. **State bucket**
+   ```bash
+   cd infra/bootstrap
+   terraform init && terraform apply
+   ```
+   Note the `state_bucket` output.
+
+2. **Configure the main stack**
+   ```bash
+   cd ../aws
+   cp backend.hcl.example backend.hcl            # set bucket to the state_bucket output
+   cp terraform.tfvars.example terraform.tfvars  # set domain_name and alarm_email
+   terraform init -backend-config=backend.hcl
+   terraform providers lock -platform=linux_amd64 -platform=darwin_arm64 -platform=darwin_amd64
+   ```
+   Commit the `.terraform.lock.hcl` that this creates.
+
+3. **Apply**
+   ```bash
+   terraform plan -out=tfplan
+   terraform apply tfplan
+   ```
+   This takes about 15 minutes, mostly for RDS and the certificate. The ECS services can't start yet because the image repositories are still empty. Step 6 fixes that.
+   If the account already has a GitHub OIDC provider, set `create_github_oidc_provider = false`.
+
+4. **WhatsApp credentials.** Terraform creates the secret with `CHANGE_ME` placeholders and never overwrites it afterwards. Put the real values in. The verify token is any random string you choose, and you enter the same string in Meta's dashboard in step 7.
+   ```bash
+   aws secretsmanager put-secret-value --region eu-west-2 \
+     --secret-id "$(terraform output -raw whatsapp_secret_name)" \
+     --secret-string '{
+       "app_secret": "<Meta app secret>",
+       "verify_token": "<random string you choose>",
+       "access_token": "<WhatsApp system user access token>",
+       "phone_number_id": "<phone number ID>",
+       "business_account_id": "<WhatsApp business account ID>"
+     }'
+   ```
+   Tasks read secrets when they start, so a change takes effect on the next deploy.
+
+5. **GitHub repository variables.** Run `terraform output github_variables`, then add each key and value under **Settings › Secrets and variables › Actions › Variables**. These are variables, not secrets: none of them is sensitive.
+   Also create an environment named `production` under **Settings › Environments**. Add yourself as a required reviewer if you want to approve each deploy.
+
+6. **First deploy.** Run the **Deploy** workflow from the Actions tab, or merge to main. It builds both images, runs `alembic upgrade head`, then rolls out the API and admin app. Check that it worked:
+   ```bash
+   curl https://api.<domain>/health     # {"status":"ok","service":"wizbot-api","database":"ok"}
+   ```
+
+7. **Register the webhook with Meta.** In the Meta app dashboard, go to **WhatsApp › Configuration › Webhook** and set:
+   - Callback URL: the `webhook_callback_url` output, `https://api.<domain>/webhooks/whatsapp`
+   - Verify token: the `verify_token` you stored in step 4
+
+   Meta calls `GET /webhooks/whatsapp` with `hub.challenge`, and the API echoes it back once the token matches. Then subscribe to the `messages` field. Signed `POST` deliveries are checked against `app_secret`.
+
+8. **Confirm the alarm email** that AWS SNS sends to `alarm_email`.
+
+## Day to day
+
+- **Code changes:** merge to main. When CI passes, the Deploy workflow ships the commit.
+- **Infrastructure changes:** edit the Terraform, run `terraform plan` and `terraform apply`. The services ignore task-definition changes made by Terraform, so run the Deploy workflow afterwards to roll out new CPU, memory or environment settings.
+- **Rotating WhatsApp credentials:** run `put-secret-value` as in step 4, then run the Deploy workflow.
+- **A shell in a running task:**
+  `aws ecs execute-command --cluster wizbot-production --task <task id> --container api --interactive --command sh`
+- **Logs:** CloudWatch log groups `/ecs/wizbot-production/api` and `/ecs/wizbot-production/admin`.
+
+## Security notes
+
+- The deploy role can push images, register task definitions, run the migration task and update the two services. It can't change infrastructure or read secrets. It trusts only workflows on `main` and jobs in the `production` environment of `naveenk87/wizbot`.
+- The database password is generated by Terraform, so it is also kept in the state file. The state bucket is private, encrypted, versioned and HTTPS-only. Limit who can read it.
+- Before going live, make the GitHub repository private and protect `main`, so only reviewed code reaches the deploy workflow.
+- For production use, consider `db_multi_az = true` and a second NAT gateway.
+
+## Checks
+
+The **Infra** workflow runs on pull requests that touch `infra/`. It runs `terraform fmt -check`, `terraform validate` on both stacks, and `terraform test`, which plans the whole stack against mocked AWS providers. It needs no credentials. To run it locally:
+
+```bash
+cd infra/aws && terraform init -backend=false && terraform test
+```

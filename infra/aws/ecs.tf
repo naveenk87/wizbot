@@ -1,0 +1,247 @@
+# WIZ-23: ECS Fargate cluster running the API and the admin app in the private subnets.
+#
+# Fargate rather than App Runner: the webhook answers Meta straight away and stores the message in
+# a FastAPI background task afterwards, which needs CPU between requests.
+#
+# Terraform owns the task definitions' shape (CPU, memory, environment, secrets). The deploy
+# workflow registers a new revision with a new image tag and rolls it out, so the services ignore
+# task_definition changes here. After changing a task definition in Terraform, run the deploy
+# workflow (or `aws ecs update-service --force-new-deployment` with the new revision) to roll it out.
+#
+# Migrations don't run on API start-up (RUN_MIGRATIONS=false), so two API tasks never race on
+# them. The deploy workflow runs `alembic upgrade head` as a one-off task before each rollout.
+
+resource "aws_ecs_cluster" "main" {
+  name = local.name
+
+  setting {
+    name  = "containerInsights"
+    value = "enabled"
+  }
+}
+
+resource "aws_ecs_cluster_capacity_providers" "main" {
+  cluster_name       = aws_ecs_cluster.main.name
+  capacity_providers = ["FARGATE"]
+
+  default_capacity_provider_strategy {
+    capacity_provider = "FARGATE"
+    weight            = 1
+  }
+}
+
+resource "aws_cloudwatch_log_group" "app" {
+  for_each          = local.images
+  name              = "/ecs/${local.name}/${each.key}"
+  retention_in_days = var.log_retention_days
+}
+
+locals {
+  api_environment = {
+    APP_ENV        = var.environment
+    LOG_LEVEL      = var.log_level
+    API_HOST       = "0.0.0.0"
+    API_PORT       = "8000"
+    RUN_MIGRATIONS = "false"
+    # Only the load balancer can reach the tasks, so trust its X-Forwarded-* headers.
+    FORWARDED_ALLOW_IPS   = "*"
+    WHATSAPP_API_VERSION  = var.whatsapp_api_version
+    WHATSAPP_BUSINESS_ID  = var.whatsapp_business_id
+    MEDIA_STORAGE_BACKEND = "s3"
+    MEDIA_S3_BUCKET       = aws_s3_bucket.media.bucket
+    MEDIA_S3_REGION       = var.region
+  }
+
+  api_secrets = merge(
+    { DATABASE_URL = aws_secretsmanager_secret.database_url.arn },
+    { for key, env in local.whatsapp_secret_keys : env => "${aws_secretsmanager_secret.whatsapp.arn}:${key}::" },
+  )
+
+  admin_environment = {
+    APP_ENV               = var.environment
+    LOG_LEVEL             = var.log_level
+    ADMIN_BASE_URL        = "https://${local.admin_fqdn}"
+    SESSION_COOKIE_SECURE = "true"
+    FORWARDED_ALLOW_IPS   = "*"
+  }
+
+  admin_secrets = {
+    DATABASE_URL   = aws_secretsmanager_secret.database_url.arn
+    SESSION_SECRET = aws_secretsmanager_secret.session_secret.arn
+  }
+}
+
+resource "aws_ecs_task_definition" "api" {
+  family                   = "${local.name}-api"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.api_cpu
+  memory                   = var.api_memory
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.api_task.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "X86_64"
+  }
+
+  container_definitions = jsonencode([{
+    name         = "api"
+    image        = "${aws_ecr_repository.app["api"].repository_url}:${var.image_tag}"
+    essential    = true
+    portMappings = [{ containerPort = 8000, protocol = "tcp" }]
+    environment  = [for k, v in local.api_environment : { name = k, value = v }]
+    secrets      = [for k, v in local.api_secrets : { name = k, valueFrom = v }]
+    healthCheck = {
+      command     = ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval    = 15
+      timeout     = 5
+      retries     = 3
+      startPeriod = 20
+    }
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.app["api"].name
+        awslogs-region        = var.region
+        awslogs-stream-prefix = "api"
+      }
+    }
+  }])
+}
+
+resource "aws_ecs_task_definition" "admin" {
+  family                   = "${local.name}-admin"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.admin_cpu
+  memory                   = var.admin_memory
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.admin_task.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "X86_64"
+  }
+
+  container_definitions = jsonencode([{
+    name         = "admin"
+    image        = "${aws_ecr_repository.app["admin"].repository_url}:${var.image_tag}"
+    essential    = true
+    portMappings = [{ containerPort = 3000, protocol = "tcp" }]
+    environment  = [for k, v in local.admin_environment : { name = k, value = v }]
+    secrets      = [for k, v in local.admin_secrets : { name = k, valueFrom = v }]
+    healthCheck = {
+      command     = ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
+      interval    = 15
+      timeout     = 5
+      retries     = 3
+      startPeriod = 20
+    }
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.app["admin"].name
+        awslogs-region        = var.region
+        awslogs-stream-prefix = "admin"
+      }
+    }
+  }])
+}
+
+resource "aws_ecs_service" "api" {
+  name                              = "api"
+  cluster                           = aws_ecs_cluster.main.id
+  task_definition                   = aws_ecs_task_definition.api.arn
+  desired_count                     = var.api_desired_count
+  launch_type                       = "FARGATE"
+  health_check_grace_period_seconds = 60
+  enable_execute_command            = true
+  propagate_tags                    = "SERVICE"
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.tasks.id]
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.api.arn
+    container_name   = "api"
+    container_port   = 8000
+  }
+
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
+
+  depends_on = [aws_lb_listener_rule.api]
+}
+
+resource "aws_ecs_service" "admin" {
+  name                              = "admin"
+  cluster                           = aws_ecs_cluster.main.id
+  task_definition                   = aws_ecs_task_definition.admin.arn
+  desired_count                     = var.admin_desired_count
+  launch_type                       = "FARGATE"
+  health_check_grace_period_seconds = 60
+  enable_execute_command            = true
+  propagate_tags                    = "SERVICE"
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.tasks.id]
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.admin.arn
+    container_name   = "admin"
+    container_port   = 3000
+  }
+
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
+
+  depends_on = [aws_lb_listener_rule.admin]
+}
+
+# `aws ecs execute-command` for a shell in a running task (for example to run psql or alembic).
+data "aws_iam_policy_document" "ecs_exec" {
+  statement {
+    actions = [
+      "ssmmessages:CreateControlChannel",
+      "ssmmessages:CreateDataChannel",
+      "ssmmessages:OpenControlChannel",
+      "ssmmessages:OpenDataChannel",
+    ]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "ecs_exec" {
+  for_each = {
+    api   = aws_iam_role.api_task.id
+    admin = aws_iam_role.admin_task.id
+  }
+  name   = "ecs-exec"
+  role   = each.value
+  policy = data.aws_iam_policy_document.ecs_exec.json
+}
