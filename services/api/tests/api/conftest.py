@@ -51,7 +51,11 @@ def clean_database(test_database_url: str) -> None:
 @pytest.fixture
 def settings(test_database_url: str) -> Settings:
     """Overrides the unit-test settings: the app talks to the test database."""
-    return make_settings(database_url=test_database_url, whatsapp_app_secret=TEST_APP_SECRET)
+    return make_settings(
+        database_url=test_database_url,
+        whatsapp_app_secret=TEST_APP_SECRET,
+        webhook_log_enabled=True,
+    )
 
 
 @pytest.fixture

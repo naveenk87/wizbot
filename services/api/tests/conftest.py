@@ -10,7 +10,7 @@ How it is used:
     overrides `settings` to point the app at Postgres.
 
 Contents:
-    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite).
+    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite, no webhook log).
     pytest_collection_modifyitems(...): mark tests/api as `api`; skip them without
     TEST_DATABASE_URL.
     settings, app, client: fixtures for the Settings, the app, and a TestClient running it.
@@ -30,7 +30,9 @@ API_TESTS_DIR = Path(__file__).resolve().parent / "api"
 
 def make_settings(**overrides) -> Settings:
     """Settings for tests: APP_ENV=test and in-memory SQLite, plus any overrides."""
-    base = dict(app_env="test", database_url="sqlite+aiosqlite://")
+    # The webhook call log is off here because the in-memory database has no tables; the tests
+    # that cover it, and the Postgres API tests, turn it on.
+    base = dict(app_env="test", database_url="sqlite+aiosqlite://", webhook_log_enabled=False)
     base.update(overrides)
     return Settings(**base)
 

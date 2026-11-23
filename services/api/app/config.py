@@ -1,8 +1,8 @@
 """Settings, read from environment variables (see the repository's .env.example).
 
 Purpose:
-    One typed place for every setting the API reads: environment, logging, server, database and
-    WhatsApp Cloud API credentials.
+    One typed place for every setting the API reads: environment, logging, server, database,
+    WhatsApp Cloud API credentials and the webhook call log.
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     whatsapp_webhook_verify_token: str = ""
     # Business that WHATSAPP_PHONE_NUMBER_ID belongs to, until WIZ-3 stores numbers per business.
     whatsapp_business_id: str = "default"
+
+    # Webhook call log (WIZ-24): every request to /webhooks/whatsapp is stored for the admin's
+    # Webhook log page, then deleted after the retention period. 0 days keeps rows forever.
+    webhook_log_enabled: bool = True
+    webhook_log_retention_days: int = 30
+    webhook_log_purge_interval_seconds: int = 3600
+    # Bodies longer than this are stored cut short (and without the parsed JSON).
+    webhook_log_max_body_bytes: int = 256 * 1024
 
 
 @lru_cache
