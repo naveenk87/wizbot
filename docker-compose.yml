@@ -1,7 +1,8 @@
-# Local development stack: the messaging API and Postgres.
+# Local development stack: the messaging API, the admin back office and Postgres.
 #   cp .env.example .env   # optional: compose reads it for the API's settings
 #   docker compose up --build
 # The API applies Alembic migrations on start and serves http://localhost:8000 (docs at /docs).
+# The admin serves http://localhost:3000; the Webhook log is at /webhook-log after you sign up.
 name: wizbot
 
 services:
@@ -58,6 +59,31 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  # Admin back office (apps/admin) on http://localhost:3000, including the Webhook log page
+  # (/webhook-log). It shares the API's database: the webhook log lives there, and the admin
+  # creates its own tables on start. It waits for the API, which applies the migrations.
+  admin:
+    build: ./apps/admin
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
+      ADMIN_DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
+      WEBHOOK_LOG_DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
+    ports:
+      - "${ADMIN_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
       interval: 5s
       timeout: 3s
       retries: 20

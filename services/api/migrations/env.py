@@ -35,6 +35,13 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
 target_metadata = Base.metadata
 
 
+def include_name(name: str | None, type_: str, parent_names: object) -> bool:
+    """Compare only the API's own tables. The admin app shares the database in docker compose
+    and creates its tables (businesses, admin_users, admin_sessions) itself, so autogenerate
+    and `alembic check` must not try to drop them."""
+    return type_ != "table" or name in target_metadata.tables
+
+
 def database_url() -> str:
     """The database to migrate."""
     # An explicit -x url=... or sqlalchemy.url wins (used by tests); otherwise DATABASE_URL.
@@ -49,6 +56,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=database_url(),
         target_metadata=target_metadata,
+        include_name=include_name,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -58,7 +66,9 @@ def run_migrations_offline() -> None:
 
 def do_run_migrations(connection: Connection) -> None:
     """Run the migrations on an open sync connection (called through run_sync)."""
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection, target_metadata=target_metadata, include_name=include_name
+    )
     with context.begin_transaction():
         context.run_migrations()
 
