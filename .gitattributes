@@ -1,0 +1,13 @@
+# Keep LF line endings for files that run inside Linux containers, even on Windows checkouts
+# with core.autocrlf=true. CRLF breaks shell scripts ("set: Illegal option -").
+* text=auto
+*.sh text eol=lf
+Dockerfile text eol=lf
+Makefile text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.mako text eol=lf
+*.lock text eol=lf
