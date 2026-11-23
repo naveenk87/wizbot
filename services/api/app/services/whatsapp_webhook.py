@@ -17,7 +17,8 @@ Contents:
     InboundMessage, StatusUpdate, RoutedDelivery: one delivery split into per-business items.
     WebhookProcessor, LoggingProcessor: the background work for each item, and a logging default.
     route_payload(payload, resolver): split a delivery into messages and statuses.
-    run_processor(processor, routed): process each item, so one failure doesn't stop the rest.
+    run_processor(processor, routed): process each item, so one failure doesn't stop the rest;
+    returns the failures.
 """
 
 from __future__ import annotations
@@ -126,7 +127,7 @@ class WebhookProcessor(Protocol):
 
 class LoggingProcessor:
     """Logs each item. The app's default processor is app.services.message_store.MessageStore,
-    which stores messages (WIZ-9) and, until statuses are stored (WIZ-10), logs them with this."""
+    which stores messages and media and applies statuses (WIZ-9, WIZ-10)."""
 
     async def process_message(self, item: InboundMessage) -> None:
         """Log the message's business, number, ID and type."""
@@ -203,19 +204,27 @@ async def route_payload(payload: WebhookPayload, resolver: BusinessResolver) -> 
     return routed
 
 
-async def run_processor(processor: WebhookProcessor, routed: RoutedDelivery) -> None:
-    """Process each item, so one failure doesn't drop the rest of the delivery."""
+async def run_processor(processor: WebhookProcessor, routed: RoutedDelivery) -> list[str]:
+    """Process each item, so one failure doesn't drop the rest of the delivery.
+
+    Returns one line per item that failed (empty when everything was processed), which the
+    webhook call log stores.
+    """
+    errors: list[str] = []
     for message in routed.messages:
         try:
             await processor.process_message(message)
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "failed to process whatsapp message", extra={"wa_message_id": message.message.id}
             )
+            errors.append(f"message {message.message.id}: {type(exc).__name__}: {exc}")
     for status in routed.statuses:
         try:
             await processor.process_status(status)
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "failed to process whatsapp status", extra={"wa_message_id": status.status.id}
             )
+            errors.append(f"status {status.status.id}: {type(exc).__name__}: {exc}")
+    return errors

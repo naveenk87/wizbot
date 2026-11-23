@@ -5,9 +5,9 @@ Purpose:
     tests/api/test_message_storage.py.
 
 How it is used:
-    Run with `make test`. `database_url` migrates a fresh SQLite file per test, `sessionmaker`
-    turns on SQLite's foreign key checks, and deliver() routes a payload fixture as the webhook
-    does and stores each message.
+    Run with `make test`. The `database_url` and `sessionmaker` fixtures in tests/conftest.py
+    give each test a fresh SQLite file with foreign key checks on, and deliver() routes a
+    payload fixture as the webhook does and stores each message.
 
 Contents:
     A new number creates a contact, conversation and message; later messages reuse them and
@@ -15,18 +15,15 @@ Contents:
     including fields the model ignores. A repeated delivery stores one message. The same
     number messaging two businesses stays separate, and the database refuses links across
     businesses. A message without a contact block still stores, and the app stores messages
-    by default. Helpers: deliver(), rows() and as_utc().
+    by default. Helper: deliver(); rows() and as_utc() come from tests/support/sqlite.py.
 """
 
 from datetime import UTC, datetime
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, insert, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.main import create_app
 from app.models import Contact, Conversation, Message, StoredMessageType
@@ -34,6 +31,7 @@ from app.schemas.whatsapp_webhook import WebhookPayload
 from app.services.message_store import MessageStore
 from app.services.whatsapp_webhook import Business, SettingsBusinessResolver, route_payload
 from tests.conftest import make_settings
+from tests.support.sqlite import as_utc, rows
 from tests.support.whatsapp import change_value, load_payload, signed_webhook
 
 SHOP_NUMBER = "1000000000000010"
@@ -42,31 +40,6 @@ RESOLVER = SettingsBusinessResolver(
     numbers={SHOP_NUMBER: Business(id="shop"), CAFE_NUMBER: Business(id="cafe")}
 )
 CUSTOMER = "447700900123"
-
-
-@pytest.fixture
-def database_url(tmp_path):
-    """A fresh SQLite file migrated to head."""
-    url = f"sqlite+aiosqlite:///{tmp_path / 'store.db'}"
-    cfg = Config("alembic.ini")
-    cfg.attributes["configure_logger"] = False
-    cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "head")
-    return url
-
-
-@pytest.fixture
-async def sessionmaker(database_url):
-    """A session factory on `database_url`, with foreign key checks on."""
-    engine = create_async_engine(database_url)
-
-    @event.listens_for(engine.sync_engine, "connect")
-    def enforce_foreign_keys(dbapi_connection, _record):
-        # SQLite only checks foreign keys when asked to; Postgres always does.
-        dbapi_connection.execute("PRAGMA foreign_keys=ON")
-
-    yield async_sessionmaker(engine, expire_on_commit=False)
-    await engine.dispose()
 
 
 @pytest.fixture
@@ -80,18 +53,6 @@ async def deliver(store, name, *, number=SHOP_NUMBER, **overrides):
     payload = load_payload(name, phone_number_id=number, **overrides)
     routed = await route_payload(WebhookPayload.model_validate(payload), RESOLVER)
     return [await store.store(item) for item in routed.messages]
-
-
-async def rows(sessionmaker, model):
-    """Every row of `model`, read in a new session."""
-    async with sessionmaker() as session:
-        return list((await session.scalars(select(model))).all())
-
-
-def as_utc(value: datetime) -> datetime:
-    """`value` as an aware UTC datetime."""
-    # SQLite hands timestamps back without a timezone; they were stored as UTC.
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 async def test_text_from_a_new_number_creates_contact_conversation_and_message(store, sessionmaker):

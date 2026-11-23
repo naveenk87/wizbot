@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_webhook_macros.html" import when, parties, result_chip, code_chip %}
+{% block title %}Webhook call · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+<section class="panel panel-single">
+  <p class="crumbs"><a href="/webhook-log{{ ('?' ~ (back | urlencode)) if back }}">← Webhook log</a></p>
+  {% if not event %}
+  <h1>Not found</h1>
+  <p class="lede">There's no webhook call with that id. It may have passed the retention period.</p>
+  {% else %}
+  <h1>{{ event.method }} {{ event.event_type }}</h1>
+  <p class="lede">{{ when(event.received_at) }} UTC</p>
+  <dl class="facts">
+    <dt>Response</dt><dd>{{ code_chip(event.response_code) }}</dd>
+    <dt>Signature</dt><dd>{{ result_chip(event.signature_result) }}</dd>
+    <dt>Processing</dt><dd>{{ result_chip(event.processing_result) }}</dd>
+    {% if event.processing_error %}<dt>Detail</dt><dd><pre class="inline">{{ event.processing_error }}</pre></dd>{% endif %}
+    <dt>From → to</dt><dd class="mono">{{ parties(event) }}</dd>
+    {% if event.phone_number_id %}<dt>Phone number id</dt><dd class="mono">{{ event.phone_number_id }}</dd>{% endif %}
+    {% if event.wamid %}<dt>wamid</dt><dd class="mono break">{{ event.wamid }}</dd>{% endif %}
+    {% if event.business_id %}<dt>Business</dt><dd class="mono">{{ event.business_id }}</dd>{% endif %}
+    <dt>Body size</dt><dd>{{ event.body_bytes }} bytes{% if event.body_truncated %} (stored cut short){% endif %}</dd>
+    <dt>Id</dt><dd class="mono">{{ event.id }}</dd>
+  </dl>
+
+  {% if event.query_params %}
+  <h2>Query parameters</h2>
+  <pre class="json">{{ event.query_params | pretty_json }}</pre>
+  {% endif %}
+
+  {% if event.body is not none %}
+  <h2>Body (formatted)</h2>
+  <pre class="json">{{ event.body | pretty_json }}</pre>
+  {% endif %}
+
+  {% if event.raw_body is not none %}
+  <details {{ 'open' if event.body is none }}>
+    <summary>Exact body received</summary>
+    <pre class="json">{{ event.raw_body }}</pre>
+  </details>
+  {% elif event.method == "POST" %}
+  <p class="muted">The body was empty.</p>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

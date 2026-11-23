@@ -1,0 +1,24 @@
+{# Shared bits of the Webhook log pages (WIZ-24). #}
+{% macro when(value) -%}
+{{ value[:10] }} {{ value[11:19] }}
+{%- endmacro %}
+
+{% macro parties(e) -%}
+{%- if e.event_type == "message" -%}
+{{ e.contact_number or "?" }} → {{ e.display_phone_number or e.phone_number_id or "?" }}
+{%- elif e.event_type == "status" -%}
+{{ e.display_phone_number or e.phone_number_id or "?" }} → {{ e.contact_number or "?" }}
+{%- elif e.display_phone_number or e.phone_number_id -%}
+{{ e.display_phone_number or e.phone_number_id }}
+{%- else -%}
+<span class="muted">–</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro result_chip(value) -%}
+<span class="chip chip-{{ value }}">{{ value | replace("_", " ") }}</span>
+{%- endmacro %}
+
+{% macro code_chip(code) -%}
+<span class="code {{ 'code-ok' if code < 400 else 'code-bad' }}">{{ code }}</span>
+{%- endmacro %}

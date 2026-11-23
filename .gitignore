@@ -53,3 +53,5 @@ crash.log
 *.auto.tfvars
 terraform.tfvars
 backend.hcl
+# Downloaded WhatsApp media (MEDIA_STORAGE_BACKEND=local)
+services/api/var/
