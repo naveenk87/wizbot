@@ -1,8 +1,20 @@
 """Structured JSON logging with a per-request ID.
 
-Every log line is one JSON object. The request middleware sets a request ID (taken from an
-incoming X-Request-ID header, or generated) that is added to every line logged while that request
-is handled, and echoed back in the X-Request-ID response header.
+Purpose:
+    Every log line is one JSON object. The request middleware sets a request ID (taken from an
+    incoming X-Request-ID header, or generated) that is added to every line logged while that
+    request is handled, and echoed back in the X-Request-ID response header.
+
+How it is used:
+    app.main.create_app calls configure_logging(settings.log_level) and adds
+    RequestContextMiddleware. Fields passed with `logger.info(..., extra={...})` become JSON
+    keys. Tested in tests/test_logging.py.
+
+Contents:
+    REQUEST_ID_HEADER, request_id_var: the header name and the context variable holding the ID.
+    JsonFormatter: formats a LogRecord as one JSON line.
+    configure_logging(level): send all logs, uvicorn's included, to stdout as JSON.
+    RequestContextMiddleware: sets the request ID and logs one line per HTTP request.
 """
 
 from __future__ import annotations
@@ -26,7 +38,10 @@ _RESERVED = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime", "co
 
 
 class JsonFormatter(logging.Formatter):
+    """Format a record as one JSON line, with the request ID and any `extra=` fields."""
+
     def format(self, record: logging.LogRecord) -> str:
+        """Return the record as a JSON string."""
         payload: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname.lower(),
@@ -45,6 +60,7 @@ class JsonFormatter(logging.Formatter):
 
 
 def configure_logging(level: str = "info") -> None:
+    """Log to stdout as JSON at `level`, and drop uvicorn's duplicate access log."""
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
@@ -65,6 +81,7 @@ class RequestContextMiddleware:
         self.logger = logging.getLogger("wizbot.request")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Handle one ASGI call: for HTTP, set the request ID, echo it and log the request."""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return

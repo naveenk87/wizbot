@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% from "_webhook_macros.html" import when, parties, result_chip, code_chip %}
+{% block title %}Webhook log · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+<section class="panel panel-single">
+  <p class="crumbs"><a href="/">Dashboard</a></p>
+  <h1>Webhook log</h1>
+  {% if denied %}
+  <p class="lede">Your account can't see the webhook log. Ask whoever runs WizBot to add your email to <code>WEBHOOK_LOG_ADMIN_EMAILS</code>.</p>
+  {% else %}
+  <p class="lede">Every call WhatsApp made to our webhook, newest first. Times are UTC. Calls are kept for 30 days by default.</p>
+
+  <form class="filters" method="get" action="/webhook-log">
+    <label>From<input type="date" name="from" value="{{ filters.date_from or '' }}"></label>
+    <label>To<input type="date" name="to" value="{{ filters.date_to or '' }}"></label>
+    <label>Type
+      <select name="type">
+        <option value="">Any</option>
+        {% for t in event_types %}<option value="{{ t }}" {{ 'selected' if filters.event_type == t }}>{{ t }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Signature
+      <select name="signature">
+        <option value="">Any</option>
+        {% for s in signature_results %}<option value="{{ s }}" {{ 'selected' if filters.signature == s }}>{{ s | replace("_", " ") }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Response
+      <input type="number" name="status_code" min="100" max="599" placeholder="200" value="{{ filters.status_code or '' }}">
+    </label>
+    <label class="grow">Search
+      <input type="search" name="q" placeholder="wamid or phone number" value="{{ filters.q or '' }}">
+    </label>
+    <div class="filter-actions">
+      <button type="submit" class="btn btn-small">Filter</button>
+      <a href="/webhook-log">Clear</a>
+    </div>
+  </form>
+
+  {% for error in filters.errors %}<p class="alert">{{ error }}</p>{% endfor %}
+
+  {% if unavailable %}
+  <p class="alert">The webhook log is unavailable right now. Check that the API's database is reachable and migrated.</p>
+  {% elif not result["items"] %}
+  <p class="empty">No webhook calls match these filters.</p>
+  {% else %}
+  <p class="count">{{ result.total }} call{{ '' if result.total == 1 else 's' }}</p>
+  <div class="table-wrap">
+    <table class="log">
+      <thead>
+        <tr><th>Time (UTC)</th><th>Type</th><th>From → to</th><th>Status</th><th>Signature</th><th>Code</th></tr>
+      </thead>
+      <tbody>
+        {% for e in result["items"] %}
+        {% set href = "/webhook-log/" ~ e.id ~ ("?" ~ (filters.query() | urlencode) if filters.query() else "") %}
+        <tr data-href="{{ href }}">
+          <td class="nowrap"><a href="{{ href }}">{{ when(e.received_at) }}</a></td>
+          <td>{{ e.event_type }}{% if e.method == "GET" %} <span class="muted">GET</span>{% endif %}</td>
+          <td class="mono">{{ parties(e) }}</td>
+          <td>{{ result_chip(e.processing_result) }}</td>
+          <td>{{ result_chip(e.signature_result) }}</td>
+          <td>{{ code_chip(e.response_code) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if result.pages > 1 %}
+  <nav class="pager" aria-label="Pages">
+    {% if result.page > 1 %}<a href="/webhook-log?{{ filters.query(page=result.page - 1) | urlencode }}">← Newer</a>{% else %}<span></span>{% endif %}
+    <span class="muted">Page {{ result.page }} of {{ result.pages }}</span>
+    {% if result.page < result.pages %}<a href="/webhook-log?{{ filters.query(page=result.page + 1) | urlencode }}">Older →</a>{% else %}<span></span>{% endif %}
+  </nav>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+</section>
+<script>
+  // Clicking anywhere on a row opens it; the time link does the same without JavaScript.
+  document.querySelectorAll("tr[data-href]").forEach(function (row) {
+    row.addEventListener("click", function (event) {
+      if (event.target.closest("a")) return;
+      window.location = row.dataset.href;
+    });
+  });
+</script>
+{% endblock %}

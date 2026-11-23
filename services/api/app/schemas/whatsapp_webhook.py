@@ -1,11 +1,27 @@
 """Request model for the WhatsApp Cloud API webhook (POST /webhooks/whatsapp).
 
-Shape: payload > entry[] > changes[] > value, where value carries metadata.phone_number_id plus
-any of contacts[], messages[] and statuses[]. Only the fields we route on are required. Newer or
-undocumented fields Meta sends (user_id, country_code, from_user_id, from_logical_id) are
-optional, and anything we don't model (such as internal_1p_only_data) is ignored rather than
-rejected, so a change on Meta's side doesn't make deliveries fail validation.
-See https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/components
+Purpose:
+    Shape: payload > entry[] > changes[] > value, where value carries metadata.phone_number_id
+    plus any of contacts[], messages[] and statuses[]. Only the fields we route on are required.
+    Newer or undocumented fields Meta sends (user_id, country_code, from_user_id,
+    from_logical_id) are optional, and anything we don't model (such as internal_1p_only_data)
+    is ignored rather than rejected, so a change on Meta's side doesn't make deliveries fail
+    validation. See https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/components
+
+How it is used:
+    app.api.whatsapp validates the raw body with WebhookPayload.model_validate() after the
+    signature check, and publishes these models in the OpenAPI schema.
+    app.services.whatsapp_webhook routes the result; app.services.message_store stores
+    Message.raw. Tested in tests/test_whatsapp_webhook_model.py.
+
+Contents:
+    WebhookPayload > Entry > Change > ChangeValue: the delivery envelope.
+    Metadata, Contact, Profile: the business number and the customer.
+    Message (with TextContent, MediaContent, MessageContext): one customer message; `raw`
+    keeps its JSON exactly as sent and `kind` maps `type` onto MessageType.
+    Status, StatusError: the delivery status of a message we sent.
+    MessageType: the message types we know, with UNKNOWN as the fallback.
+    UnixTimestamp: a datetime field type that accepts Meta's Unix-seconds strings.
 """
 
 from __future__ import annotations
@@ -91,7 +107,7 @@ class TextContent(_Model):
 
 
 class MediaContent(_Model):
-    """Image, audio, video, document or sticker. Download handling is WIZ-10."""
+    """Image, audio, video, document or sticker. app.services.media downloads the file."""
 
     id: str | None = None
     mime_type: str | None = None
@@ -177,7 +193,7 @@ class StatusError(_Model):
 
 
 class Status(_Model):
-    """Delivery status of a message we sent. Detailed status models are WIZ-10."""
+    """Delivery status of a message we sent. app.services.message_store applies it."""
 
     id: str
     status: str = Field(description="sent, delivered, read or failed.")

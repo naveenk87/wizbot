@@ -1,10 +1,19 @@
 """Contacts, conversations and messages (WIZ-9).
 
-Every table carries business_id, and the foreign keys include it, so a conversation can only
-point at a contact of the same business and a message only at a conversation of the same
-business. messages.wa_message_id is unique, so a repeated webhook delivery can't store a message
-twice. Enum columns are VARCHAR with CHECK constraints rather than native Postgres enums, so
-adding a value later is a plain constraint change.
+Purpose:
+    Every table carries business_id, and the foreign keys include it, so a conversation can only
+    point at a contact of the same business and a message only at a conversation of the same
+    business. messages.wa_message_id is unique, so a repeated webhook delivery can't store a
+    message twice. Enum columns are VARCHAR with CHECK constraints rather than native Postgres
+    enums, so adding a value later is a plain constraint change.
+
+How it is used:
+    Applied by `alembic upgrade head` after 0001. It mirrors app.models.messaging; change the
+    two together.
+
+Contents:
+    upgrade(): create contacts, conversations and messages with their keys and indexes.
+    downgrade(): drop them in reverse order.
 
 Revision ID: 0002
 Revises: 0001
@@ -51,6 +60,7 @@ def _timestamps() -> list[sa.Column]:
 
 
 def upgrade() -> None:
+    """Create the contacts, conversations and messages tables."""
     op.create_table(
         "contacts",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -138,6 +148,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Drop the messages, conversations and contacts tables."""
     op.drop_index("ix_messages_conversation_id_sent_at", table_name="messages")
     op.drop_table("messages")
     op.drop_index("ix_conversations_business_id_last_message_at", table_name="conversations")

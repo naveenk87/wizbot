@@ -1,13 +1,30 @@
-"""Settings, read from environment variables (see the repository's .env.example)."""
+"""Settings, read from environment variables (see the repository's .env.example).
+
+Purpose:
+    One typed place for every setting the API reads: environment, logging, server, database,
+    WhatsApp Cloud API credentials and the webhook call log.
+
+How it is used:
+    app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
+    otherwise get_settings() reads the environment and a local .env file once.
+    migrations/env.py falls back to get_settings().database_url.
+
+Contents:
+    Settings: the pydantic-settings model; each field maps to an upper-case environment variable.
+    get_settings(): the cached Settings for this process.
+"""
 
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """Every API setting, read from the upper-case environment variable of the same name."""
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_env: str = "development"
@@ -27,7 +44,32 @@ class Settings(BaseSettings):
     # Business that WHATSAPP_PHONE_NUMBER_ID belongs to, until WIZ-3 stores numbers per business.
     whatsapp_business_id: str = "default"
 
+    # Webhook call log (WIZ-24): every request to /webhooks/whatsapp is stored for the admin's
+    # Webhook log page, then deleted after the retention period. 0 days keeps rows forever.
+    webhook_log_enabled: bool = True
+    webhook_log_retention_days: int = 30
+    webhook_log_purge_interval_seconds: int = 3600
+    # Bodies longer than this are stored cut short (and without the parsed JSON).
+    webhook_log_max_body_bytes: int = 256 * 1024
+
+    # Media from inbound messages (WIZ-10): downloaded from the Graph API and kept in local files
+    # (development) or an S3-compatible bucket. S3 credentials come from boto3's usual sources,
+    # such as AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY or an instance role.
+    media_storage_backend: Literal["local", "s3"] = "local"
+    media_local_dir: str = "var/media"
+    media_s3_bucket: str = ""
+    media_s3_prefix: str = "whatsapp-media/"
+    media_s3_region: str = ""
+    # For S3-compatible stores such as MinIO or R2. Empty means AWS S3.
+    media_s3_endpoint_url: str = ""
+    media_download_attempts: int = 3
+    media_download_backoff_seconds: float = 1.0
+    media_download_timeout_seconds: float = 30.0
+    # WhatsApp's own limit is 100 MB (documents); anything bigger is refused.
+    media_max_bytes: int = 100 * 1024 * 1024
+
 
 @lru_cache
 def get_settings() -> Settings:
+    """Read Settings from the environment once, then return the cached instance."""
     return Settings()

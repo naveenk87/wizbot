@@ -1,4 +1,23 @@
-"""WizBot admin app: server-rendered pages plus a small JSON API, all behind one auth guard."""
+"""WizBot admin app: server-rendered pages plus a small JSON API, all behind one auth guard.
+
+Purpose:
+    The FastAPI app where a business signs up, signs in, reads the log of WhatsApp webhook
+    calls, and (later) manages WhatsApp and its knowledge base. One middleware guards every route except PUBLIC_PATHS, blocks cross-site
+    form posts, and opens a database session per request.
+
+How it is used:
+    Run with `uvicorn wizbot_admin.main:app` (see apps/admin/README.md and the Dockerfile);
+    `app` is built lazily on first access. Tests call create_app(settings) directly.
+
+Contents:
+    create_app(settings): build the app; its routes are /health, /login, /signup, /logout,
+    / (dashboard), /webhook-log and /webhook-log/{id} (WIZ-24), /api/auth/signup,
+    /api/auth/login, /api/auth/logout, /api/me, /api/webhook-events and
+    /api/webhook-events/{id}.
+    SignupBody, LoginBody: JSON bodies of the sign-up and log-in API.
+    PUBLIC_PATHS, PUBLIC_PREFIXES: what is reachable without a session.
+    app: the module-level app, created from the environment on first access.
+"""
 
 from __future__ import annotations
 
@@ -19,11 +38,20 @@ from . import auth
 from .config import Settings
 from .models import AdminUser, Base
 from .security import RateLimiter
+from .webhook_log import (
+    EVENT_TYPES,
+    SIGNATURE_RESULTS,
+    WebhookLogReader,
+    WebhookLogUnavailable,
+    parse_filters,
+    pretty_json,
+)
 
 log = logging.getLogger("wizbot_admin")
 
 BASE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+templates.env.filters["pretty_json"] = pretty_json
 
 # Reachable without a session. Everything else, including routes added later, is guarded.
 PUBLIC_PATHS = {
@@ -41,12 +69,16 @@ TOO_MANY_ATTEMPTS = "Too many sign-in attempts. Try again in a few minutes."
 
 
 class SignupBody(BaseModel):
+    """JSON body of POST /api/auth/signup."""
+
     business_name: str
     email: str
     password: str
 
 
 class LoginBody(BaseModel):
+    """JSON body of POST /api/auth/login."""
+
     email: str
     password: str
 
@@ -71,20 +103,31 @@ def _user_json(user: AdminUser) -> dict:
     }
 
 
+def _make_engine(url: str):
+    """A sync engine; SQLite in memory shares one connection so tests see one database."""
+    engine_kwargs: dict = {"pool_pre_ping": True}
+    if url.startswith("sqlite"):
+        engine_kwargs = {"connect_args": {"check_same_thread": False}}
+        if url in {"sqlite://", "sqlite:///:memory:"}:
+            engine_kwargs["poolclass"] = StaticPool
+    return create_engine(url, **engine_kwargs)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the admin app: database, rate limiters, auth guard, pages and JSON API."""
     settings = settings or Settings.from_env()
     settings.validate()
     secret = settings.effective_session_secret
 
-    engine_kwargs: dict = {"pool_pre_ping": True}
-    if settings.database_url.startswith("sqlite"):
-        engine_kwargs = {"connect_args": {"check_same_thread": False}}
-        if settings.database_url in {"sqlite://", "sqlite:///:memory:"}:
-            engine_kwargs["poolclass"] = StaticPool
-    engine = create_engine(settings.database_url, **engine_kwargs)
+    engine = _make_engine(settings.database_url)
     # Schema is created on start-up for now; switch to Alembic migrations with the shared DB setup (WIZ-8).
     Base.metadata.create_all(engine)
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    # The webhook call log lives in the API's database, which is usually this one too.
+    log_url = settings.effective_webhook_log_database_url
+    log_engine = engine if log_url == settings.database_url else _make_engine(log_url)
+    webhook_log = WebhookLogReader(log_engine)
 
     # Per email+IP (stops guessing one account) and per IP (stops spraying many accounts).
     account_limiter = RateLimiter(
@@ -97,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="WizBot admin", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.engine = engine
+    app.state.webhook_log = webhook_log
     app.state.account_limiter = account_limiter
     app.state.ip_limiter = ip_limiter
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
@@ -257,7 +301,79 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request, user: AdminUser = Depends(current_user)):
-        return render(request, "dashboard.html", business=user.business)
+        return render(
+            request,
+            "dashboard.html",
+            business=user.business,
+            can_view_webhook_log=may_view_log(user),
+        )
+
+    # ----- Webhook log (WIZ-24) -----
+
+    def may_view_log(user: AdminUser) -> bool:
+        return settings.can_view_webhook_log(user.email)
+
+    @app.get("/webhook-log", response_class=HTMLResponse)
+    def webhook_log_page(request: Request, user: AdminUser = Depends(current_user)):
+        if not may_view_log(user):
+            return render(request, "webhook_log.html", 403, denied=True)
+        filters = parse_filters(request.query_params)
+        try:
+            result = webhook_log.page(filters)
+        except WebhookLogUnavailable:
+            log.exception("webhook log unavailable")
+            return render(request, "webhook_log.html", 503, unavailable=True, filters=filters,
+                          event_types=EVENT_TYPES, signature_results=SIGNATURE_RESULTS)
+        return render(
+            request,
+            "webhook_log.html",
+            filters=filters,
+            result=result,
+            event_types=EVENT_TYPES,
+            signature_results=SIGNATURE_RESULTS,
+        )
+
+    @app.get("/webhook-log/{event_id}", response_class=HTMLResponse)
+    def webhook_event_page(request: Request, event_id: str, user: AdminUser = Depends(current_user)):
+        if not may_view_log(user):
+            return render(request, "webhook_log.html", 403, denied=True)
+        try:
+            event = webhook_log.get(event_id)
+        except WebhookLogUnavailable:
+            log.exception("webhook log unavailable")
+            return render(request, "webhook_log.html", 503, unavailable=True, filters=parse_filters({}),
+                          event_types=EVENT_TYPES, signature_results=SIGNATURE_RESULTS)
+        if event is None:
+            return render(request, "webhook_event.html", 404, event=None)
+        # The list's filters ride along in the query string, so "Back" returns to the same page.
+        back = parse_filters(request.query_params).query()
+        return render(request, "webhook_event.html", event=event, back=back)
+
+    @app.get("/api/webhook-events")
+    def api_webhook_events(request: Request, user: AdminUser = Depends(current_user)):
+        if not may_view_log(user):
+            return JSONResponse({"detail": "Not allowed to view the webhook log."}, status_code=403)
+        filters = parse_filters(request.query_params)
+        if filters.errors:
+            return JSONResponse({"detail": filters.errors}, status_code=422)
+        try:
+            return webhook_log.page(filters)
+        except WebhookLogUnavailable:
+            log.exception("webhook log unavailable")
+            return JSONResponse({"detail": "The webhook log is unavailable."}, status_code=503)
+
+    @app.get("/api/webhook-events/{event_id}")
+    def api_webhook_event(event_id: str, user: AdminUser = Depends(current_user)):
+        if not may_view_log(user):
+            return JSONResponse({"detail": "Not allowed to view the webhook log."}, status_code=403)
+        try:
+            event = webhook_log.get(event_id)
+        except WebhookLogUnavailable:
+            log.exception("webhook log unavailable")
+            return JSONResponse({"detail": "The webhook log is unavailable."}, status_code=503)
+        if event is None:
+            return JSONResponse({"detail": "No such webhook event."}, status_code=404)
+        return event
 
     # ----- JSON API -----
 
@@ -308,6 +424,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def __getattr__(name: str):
+    """Build `app` from the environment the first time it is accessed."""
     # `uvicorn wizbot_admin.main:app` builds the app lazily so importing this module
     # (for example in tests) does not need environment variables or a database.
     if name == "app":

@@ -1,3 +1,17 @@
+"""Unit tests for app.logging: request IDs and the JSON log format.
+
+Purpose:
+    Checks the X-Request-ID header is echoed or generated, and that JsonFormatter writes the
+    message, level, request ID and `extra=` fields.
+
+How it is used:
+    Run with `make test`; uses the `client` fixture from tests/conftest.py.
+
+Contents:
+    An incoming X-Request-ID is echoed back; without one, each response gets a new ID.
+    JsonFormatter output has the formatted message, level, request ID and extra fields.
+"""
+
 import json
 import logging
 

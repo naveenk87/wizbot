@@ -22,7 +22,17 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `POST /api/auth/login` | JSON log-in |
 | `POST /api/auth/logout` | JSON log-out, returns `204` |
 | `GET /api/me` | The signed-in user and their business |
+| `GET /webhook-log` | Webhook log: every call WhatsApp made to the API's webhook (WIZ-24) |
+| `GET /webhook-log/{id}` | One call: response, signature, processing result, formatted and exact body |
+| `GET /api/webhook-events` | JSON list, newest first. Filters: `from`, `to` (dates, UTC, inclusive), `type`, `signature`, `status_code`, `q` (wamid or number, partial), `page`, `page_size` (max 200) |
+| `GET /api/webhook-events/{id}` | One call in full, including `raw_body` and `body` |
 | `GET /health` | Health check |
+
+### Webhook log
+
+The API (`services/api`) writes one `webhook_events` row for every request to `/webhooks/whatsapp`, and deletes rows after `WEBHOOK_LOG_RETENTION_DAYS` (30 by default). The admin only reads that table, from `WEBHOOK_LOG_DATABASE_URL`, falling back to `DATABASE_URL` and then its own database.
+
+Until connecting WhatsApp (WIZ-3) ties each number to one business, the log isn't scoped by business. So only the emails in `WEBHOOK_LOG_ADMIN_EMAILS` can see it. When that list is empty, every signed-in admin can see it in development and test, and nobody can elsewhere.
 
 ### Auth guard
 

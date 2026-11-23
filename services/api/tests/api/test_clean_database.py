@@ -1,4 +1,15 @@
-"""Each API test starts with empty tables, even when an earlier test left rows behind."""
+"""Each API test starts with empty tables, even when an earlier test left rows behind.
+
+Purpose:
+    Proves the autouse clean_database fixture in tests/api/conftest.py works: rows and
+    sequences from one test never leak into the next.
+
+How it is used:
+    Run with `make test-api`. scratch_table creates a throwaway table for this module only.
+
+Contents:
+    The same test runs twice; each run finds the table empty and gets id 1 for its insert.
+"""
 
 import psycopg
 import pytest
@@ -11,6 +22,7 @@ pytestmark = pytest.mark.usefixtures("scratch_table")
 
 @pytest.fixture(scope="module")
 def scratch_table(test_database_url):
+    """Create a scratch table for this module, and drop it afterwards."""
     with psycopg.connect(libpq_url(test_database_url), autocommit=True) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS scratch (id serial PRIMARY KEY, note text)")
     yield

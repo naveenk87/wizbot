@@ -1,3 +1,20 @@
+"""Health check endpoint (GET /health).
+
+Purpose:
+    Reports whether the service is up and its database reachable, for load balancers, Docker
+    health checks and uptime monitors.
+
+How it is used:
+    Mounted through app.api.router. The endpoint opens a connection on app.state.engine (set by
+    the lifespan in app.main) and runs SELECT 1. Covered by tests/test_health.py (SQLite) and
+    tests/api/test_health.py (Postgres).
+
+Contents:
+    router: the APIRouter for this module.
+    HealthResponse: the response body (status, service, database).
+    health(request, response): 200 when the database answers, 503 and "degraded" when not.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -12,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 
 class HealthResponse(BaseModel):
+    """Body of GET /health: overall status, service name and database status."""
+
     status: Literal["ok", "degraded"]
     service: str
     database: Literal["ok", "error"]

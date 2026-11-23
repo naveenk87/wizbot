@@ -3,7 +3,14 @@
 The real webhook route arrives with WIZ-4. Until then these tests post to a probe route that this
 module mounts on the test app, which checks the signature the same way the real route will (with
 app.services.whatsapp_signature). When WIZ-4 lands, point WEBHOOK_PATH at the real route, drop the
-probe, and keep the tests.
+probe, and keep the tests. (WIZ-4 has since landed as app.api.whatsapp; the probe is still here.)
+
+How it is used:
+    Run with `make test-api`. The `app` fixture here adds the probe router to the shared app.
+
+Contents:
+    A signed text message is accepted and its message types echoed back; every payload fixture
+    posts with a valid signature; a signature made with the wrong secret gets 401.
 """
 
 from typing import Any
@@ -21,6 +28,7 @@ probe = APIRouter()
 
 @probe.post(WEBHOOK_PATH, include_in_schema=False)
 async def receive(request: Request) -> dict[str, Any]:
+    """Probe route: check the signature, then echo the message types and statuses."""
     body = await request.body()
     secret = request.app.state.settings.whatsapp_app_secret
     if not is_valid_signature(body, request.headers.get(SIGNATURE_HEADER), secret):
@@ -34,6 +42,7 @@ async def receive(request: Request) -> dict[str, Any]:
 
 @pytest.fixture
 def app(app: FastAPI) -> FastAPI:
+    """The shared test app with the probe route mounted."""
     app.include_router(probe)
     return app
 

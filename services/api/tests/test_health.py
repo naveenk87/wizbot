@@ -1,3 +1,16 @@
+"""Unit tests for GET /health and the API docs.
+
+Purpose:
+    Checks the health endpoint reports the database correctly and the OpenAPI docs are served.
+
+How it is used:
+    Run with `make test`; uses the SQLite `client` fixture from tests/conftest.py.
+
+Contents:
+    /health returns 200 with database "ok" on a working database, and 503 with "error" when
+    the database can't be opened. /docs is served and /openapi.json lists /health.
+"""
+
 from fastapi.testclient import TestClient
 
 from app.main import create_app

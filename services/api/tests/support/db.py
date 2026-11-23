@@ -2,6 +2,16 @@
 
 These run synchronously over psycopg, outside any event loop, because Alembic's env.py runs its
 own asyncio loop.
+
+How it is used:
+    tests/api/conftest.py calls check_reachable() and reset_and_migrate() once per session and
+    truncate_all_tables() before each test. tests/api/test_clean_database.py uses libpq_url().
+
+Contents:
+    libpq_url(database_url): the SQLAlchemy URL as a plain postgresql:// URL for psycopg.
+    check_reachable(database_url): fail fast, with a hint, when the database is down.
+    reset_and_migrate(database_url): drop the public schema, then `alembic upgrade head`.
+    truncate_all_tables(database_url): empty every table but alembic_version.
 """
 
 from __future__ import annotations
@@ -21,6 +31,7 @@ def libpq_url(database_url: str) -> str:
 
 
 def check_reachable(database_url: str) -> None:
+    """Raise a RuntimeError saying how to start the database if it can't be reached."""
     try:
         with psycopg.connect(libpq_url(database_url), connect_timeout=5):
             pass
