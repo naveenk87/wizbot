@@ -111,15 +111,19 @@ class WebhookEvent(Base):
     phone_number_id: Mapped[str | None] = mapped_column(String(64))
     display_phone_number: Mapped[str | None] = mapped_column(String(32))
     # The customer's number: the sender of a message, or the recipient of a status.
-    contact_number: Mapped[str | None] = mapped_column(String(32))
+    contact_number: Mapped[str | None] = mapped_column(
+        String(32), comment="Message sender or status recipient."
+    )
     # The first message or status id in the call.
-    wamid: Mapped[str | None] = mapped_column(String(256))
+    wamid: Mapped[str | None] = mapped_column(String(256), comment="First message or status id.")
     # GET only: the query parameters, with hub.verify_token replaced by "[redacted]".
-    query_params: Mapped[dict[str, Any] | None] = mapped_column(BodyJSON)
+    query_params: Mapped[dict[str, Any] | None] = mapped_column(
+        BodyJSON, comment="GET only; verify token redacted."
+    )
     # The body exactly as received (UTF-8, undecodable bytes replaced), cut at
     # WEBHOOK_LOG_MAX_BODY_BYTES; body_truncated says when it was cut.
-    raw_body: Mapped[str | None] = mapped_column(Text)
+    raw_body: Mapped[str | None] = mapped_column(Text, comment="The body exactly as received.")
     # The parsed body, when it was valid JSON and not truncated.
-    body: Mapped[Any | None] = mapped_column(BodyJSON)
+    body: Mapped[Any | None] = mapped_column(BodyJSON, comment="The parsed body, when valid JSON.")
     body_bytes: Mapped[int] = mapped_column(Integer, default=0)
     body_truncated: Mapped[bool] = mapped_column(Boolean, default=False)
