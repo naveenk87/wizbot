@@ -43,3 +43,13 @@ Thumbs.db
 
 # Local SQLite databases
 *.db
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+*.auto.tfvars
+terraform.tfvars
+backend.hcl
