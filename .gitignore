@@ -43,3 +43,6 @@ Thumbs.db
 
 # Local SQLite databases
 *.db
+
+# Downloaded WhatsApp media (MEDIA_STORAGE_BACKEND=local)
+services/api/var/

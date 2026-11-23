@@ -17,6 +17,7 @@ Contents:
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -50,6 +51,22 @@ class Settings(BaseSettings):
     webhook_log_purge_interval_seconds: int = 3600
     # Bodies longer than this are stored cut short (and without the parsed JSON).
     webhook_log_max_body_bytes: int = 256 * 1024
+
+    # Media from inbound messages (WIZ-10): downloaded from the Graph API and kept in local files
+    # (development) or an S3-compatible bucket. S3 credentials come from boto3's usual sources,
+    # such as AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY or an instance role.
+    media_storage_backend: Literal["local", "s3"] = "local"
+    media_local_dir: str = "var/media"
+    media_s3_bucket: str = ""
+    media_s3_prefix: str = "whatsapp-media/"
+    media_s3_region: str = ""
+    # For S3-compatible stores such as MinIO or R2. Empty means AWS S3.
+    media_s3_endpoint_url: str = ""
+    media_download_attempts: int = 3
+    media_download_backoff_seconds: float = 1.0
+    media_download_timeout_seconds: float = 30.0
+    # WhatsApp's own limit is 100 MB (documents); anything bigger is refused.
+    media_max_bytes: int = 100 * 1024 * 1024
 
 
 @lru_cache

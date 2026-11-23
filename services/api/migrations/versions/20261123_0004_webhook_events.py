@@ -7,7 +7,7 @@ Purpose:
 
 How it is used:
     Applied by `alembic upgrade head`. It mirrors app.models.webhook_log; change the two
-    together. If WIZ-10's 0003 lands on main first, set down_revision to "0003".
+    together. WIZ-10's migration (0005) builds on this one; 0003 is unused.
 
 Contents:
     upgrade(): create webhook_events and its indexes.

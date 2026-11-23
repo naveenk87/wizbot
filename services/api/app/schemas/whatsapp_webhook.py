@@ -107,7 +107,7 @@ class TextContent(_Model):
 
 
 class MediaContent(_Model):
-    """Image, audio, video, document or sticker. Download handling is WIZ-10."""
+    """Image, audio, video, document or sticker. app.services.media downloads the file."""
 
     id: str | None = None
     mime_type: str | None = None
@@ -193,7 +193,7 @@ class StatusError(_Model):
 
 
 class Status(_Model):
-    """Delivery status of a message we sent. Detailed status models are WIZ-10."""
+    """Delivery status of a message we sent. app.services.message_store applies it."""
 
     id: str
     status: str = Field(description="sent, delivered, read or failed.")
