@@ -1,8 +1,9 @@
 """FastAPI application factory. Run with `make run` or `uvicorn app.main:app`.
 
 Purpose:
-    Builds the WizBot API app: settings, JSON logging, routes, the database engine, and the
-    webhook's business resolver and background processor.
+    Builds the WizBot API app: settings, JSON logging, routes, the database engine, the
+    webhook's business resolver and background processor, and the webhook call log with its
+    hourly purge of expired rows.
 
 How it is used:
     uvicorn serves the module-level `app` (see the Makefile and Dockerfile). Tests call
@@ -16,6 +17,8 @@ Contents:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -31,6 +34,7 @@ from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.logging import RequestContextMiddleware, configure_logging
 from app.services.message_store import MessageStore
+from app.services.webhook_log import WebhookLog, purge_loop
 from app.services.whatsapp_webhook import (
     BusinessResolver,
     LoggingProcessor,
@@ -63,7 +67,23 @@ def create_app(
         if webhook_processor is None:
             # Webhook messages are stored in the database once there is one to store them in.
             app.state.webhook_processor = MessageStore(app.state.sessionmaker)
+        purge_task: asyncio.Task[None] | None = None
+        if settings.webhook_log_enabled:
+            webhook_log = WebhookLog(
+                app.state.sessionmaker,
+                retention_days=settings.webhook_log_retention_days,
+                max_body_bytes=settings.webhook_log_max_body_bytes,
+            )
+            app.state.webhook_log = webhook_log
+            if settings.webhook_log_retention_days > 0:
+                purge_task = asyncio.create_task(
+                    purge_loop(webhook_log, settings.webhook_log_purge_interval_seconds)
+                )
         yield
+        if purge_task is not None:
+            purge_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await purge_task
         await engine.dispose()
 
     app = FastAPI(title="WizBot API", version="0.1.0", lifespan=lifespan)
@@ -73,6 +93,9 @@ def create_app(
     )
     # Replaced by MessageStore when the lifespan starts, unless a processor was passed in.
     app.state.webhook_processor = webhook_processor or LoggingProcessor()
+    # Disabled until the lifespan has a database to write to (and stays so when
+    # WEBHOOK_LOG_ENABLED is false).
+    app.state.webhook_log = WebhookLog(None)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(router)
     add_webhook_schemas(app)

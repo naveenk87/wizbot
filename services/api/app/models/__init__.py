@@ -12,6 +12,12 @@ from app.models.messaging import (
     MessageStatus,
     StoredMessageType,
 )
+from app.models.webhook_log import (
+    ProcessingResult,
+    SignatureResult,
+    WebhookEvent,
+    WebhookEventType,
+)
 
 __all__ = [
     "Base",
@@ -20,5 +26,9 @@ __all__ = [
     "Message",
     "MessageDirection",
     "MessageStatus",
+    "ProcessingResult",
+    "SignatureResult",
     "StoredMessageType",
+    "WebhookEvent",
+    "WebhookEventType",
 ]
