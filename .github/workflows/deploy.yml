@@ -1,0 +1,177 @@
+# Deploy WizBot to AWS (WIZ-23). Runs after CI passes on main, or by hand from the Actions tab.
+#
+# Authenticates with GitHub OIDC: no AWS keys are stored in GitHub. The role and every name below
+# come from repository variables (Settings > Secrets and variables > Actions > Variables), which
+# `terraform output github_variables` in infra/aws prints. Until AWS_DEPLOY_ROLE_ARN is set the
+# workflow skips, so main stays green before AWS is set up.
+#
+# Steps: build and push both images to ECR (tagged with the commit SHA and latest), run
+# `alembic upgrade head` as a one-off ECS task with the new API image, then roll out the API.
+# The admin app rolls out in parallel; it creates its own tables on start-up.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer one waits rather than cancelling a rollout half way.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # GitHub OIDC token for aws-actions/configure-aws-credentials
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-2' }}
+  # workflow_run builds the commit CI tested; a manual run builds the branch it was started on.
+  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  build:
+    name: build ${{ matrix.image }}
+    if: >-
+      vars.AWS_DEPLOY_ROLE_ARN != '' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    strategy:
+      matrix:
+        include:
+          - image: api
+            context: services/api
+            repository: ${{ vars.ECR_API_REPOSITORY }}
+          - image: admin
+            context: apps/admin
+            repository: ${{ vars.ECR_ADMIN_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:${{ env.DEPLOY_SHA }}
+            ${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:latest
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  api:
+    name: migrate and deploy api
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ vars.API_URL }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Register a task definition with the new image
+        id: taskdef
+        env:
+          FAMILY: ${{ vars.API_TASK_FAMILY }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_API_REPOSITORY }}:${{ env.DEPLOY_SHA }}
+        run: |
+          # Start from the latest revision (the shape Terraform manages) and swap only the image.
+          aws ecs describe-task-definition --task-definition "$FAMILY" --query taskDefinition \
+            | jq --arg image "$IMAGE" '
+                .containerDefinitions[0].image = $image
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                      .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)' \
+            > taskdef.json
+          arn=$(aws ecs register-task-definition --cli-input-json file://taskdef.json \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "arn=$arn" >> "$GITHUB_OUTPUT"
+          echo "Registered $arn"
+      - name: Run database migrations
+        env:
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          SERVICE: ${{ vars.API_SERVICE }}
+          TASK_DEFINITION: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          # Same subnets and security group as the API service.
+          network=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" \
+            --query 'services[0].networkConfiguration' --output json)
+          task=$(aws ecs run-task --cluster "$CLUSTER" --launch-type FARGATE \
+            --task-definition "$TASK_DEFINITION" \
+            --network-configuration "$network" \
+            --started-by "github-${GITHUB_RUN_ID}" \
+            --overrides '{"containerOverrides":[{"name":"api","command":["alembic","upgrade","head"]}]}' \
+            --query 'tasks[0].taskArn' --output text)
+          echo "Migration task: $task"
+          aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$task"
+          result=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" \
+            --query 'tasks[0].{exit:containers[0].exitCode,reason:stoppedReason}' --output json)
+          echo "$result"
+          exit_code=$(echo "$result" | jq -r '.exit')
+          if [ "$exit_code" != "0" ]; then
+            echo "::error title=Migrations failed::alembic upgrade head exited with $exit_code. See the api log group in CloudWatch (stream prefix api)."
+            exit 1
+          fi
+      - name: Roll out the API
+        env:
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          SERVICE: ${{ vars.API_SERVICE }}
+          TASK_DEFINITION: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" \
+            --task-definition "$TASK_DEFINITION" --query 'service.deployments[0].id' --output text
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          echo "API is running $TASK_DEFINITION" >> "$GITHUB_STEP_SUMMARY"
+
+  admin:
+    name: deploy admin
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ vars.ADMIN_URL }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Register a task definition and roll it out
+        env:
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          SERVICE: ${{ vars.ADMIN_SERVICE }}
+          FAMILY: ${{ vars.ADMIN_TASK_FAMILY }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_ADMIN_REPOSITORY }}:${{ env.DEPLOY_SHA }}
+        run: |
+          aws ecs describe-task-definition --task-definition "$FAMILY" --query taskDefinition \
+            | jq --arg image "$IMAGE" '
+                .containerDefinitions[0].image = $image
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                      .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)' \
+            > taskdef.json
+          arn=$(aws ecs register-task-definition --cli-input-json file://taskdef.json \
+            --query taskDefinition.taskDefinitionArn --output text)
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" \
+            --task-definition "$arn" --query 'service.deployments[0].id' --output text
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          echo "Admin is running $arn" >> "$GITHUB_STEP_SUMMARY"

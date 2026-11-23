@@ -1,0 +1,164 @@
+# WIZ-23: plan the stack against mocked AWS providers, so CI can check it without credentials.
+# Run with `terraform init -backend=false && terraform test` in infra/aws.
+
+mock_provider "aws" {
+  mock_data "aws_availability_zones" {
+    defaults = {
+      names = ["eu-west-2a", "eu-west-2b", "eu-west-2c"]
+    }
+  }
+
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_route53_zone" {
+    defaults = {
+      zone_id = "Z0000000000000000000"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+
+  mock_resource "aws_iam_openid_connect_provider" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+    }
+  }
+
+  mock_resource "aws_s3_bucket" {
+    defaults = {
+      arn = "arn:aws:s3:::wizbot-production-media-123456789012"
+    }
+  }
+
+  mock_resource "aws_ecr_repository" {
+    defaults = {
+      arn            = "arn:aws:ecr:eu-west-2:123456789012:repository/wizbot/app"
+      repository_url = "123456789012.dkr.ecr.eu-west-2.amazonaws.com/wizbot/app"
+    }
+  }
+
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:role/wizbot-production-role"
+    }
+  }
+
+  mock_resource "aws_secretsmanager_secret" {
+    defaults = {
+      arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:wizbot-production/secret-AbCdEf"
+    }
+  }
+
+  mock_resource "aws_ecs_task_definition" {
+    defaults = {
+      arn = "arn:aws:ecs:eu-west-2:123456789012:task-definition/wizbot-production-api:1"
+    }
+  }
+
+  mock_resource "aws_acm_certificate" {
+    defaults = {
+      arn = "arn:aws:acm:eu-west-2:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+      domain_validation_options = [
+        for d in ["api.example.com", "admin.example.com"] : {
+          domain_name           = d
+          resource_record_name  = "_x.${d}."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_y.acm-validations.aws."
+        }
+      ]
+    }
+  }
+
+  mock_resource "aws_acm_certificate_validation" {
+    defaults = {
+      certificate_arn = "arn:aws:acm:eu-west-2:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    }
+  }
+
+  mock_resource "aws_sns_topic" {
+    defaults = {
+      arn = "arn:aws:sns:eu-west-2:123456789012:wizbot-production-alarms"
+    }
+  }
+
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = {
+      arn = "arn:aws:logs:eu-west-2:123456789012:log-group:/ecs/wizbot-production/app"
+    }
+  }
+
+  mock_resource "aws_lb" {
+    defaults = {
+      arn        = "arn:aws:elasticloadbalancing:eu-west-2:123456789012:loadbalancer/app/wizbot-production/0123456789abcdef"
+      arn_suffix = "app/wizbot-production/0123456789abcdef"
+    }
+  }
+
+  mock_resource "aws_lb_target_group" {
+    defaults = {
+      arn        = "arn:aws:elasticloadbalancing:eu-west-2:123456789012:targetgroup/wizbot-production/0123456789abcdef"
+      arn_suffix = "targetgroup/wizbot-production/0123456789abcdef"
+    }
+  }
+
+  mock_resource "aws_lb_listener" {
+    defaults = {
+      arn = "arn:aws:elasticloadbalancing:eu-west-2:123456789012:listener/app/wizbot-production/0123456789abcdef/0123456789abcdef"
+    }
+  }
+
+  mock_resource "aws_ecs_cluster" {
+    defaults = {
+      arn = "arn:aws:ecs:eu-west-2:123456789012:cluster/wizbot-production"
+    }
+  }
+}
+
+mock_provider "random" {}
+
+variables {
+  domain_name = "example.com"
+  alarm_email = "ops@example.com"
+}
+
+run "plan" {
+  command = apply # mocked providers: nothing is created in AWS
+
+  assert {
+    condition     = output.webhook_callback_url == "https://api.example.com/webhooks/whatsapp"
+    error_message = "The webhook callback should be https://api.<domain>/webhooks/whatsapp."
+  }
+
+  assert {
+    condition     = aws_db_instance.main.publicly_accessible == false && aws_db_instance.main.storage_encrypted
+    error_message = "The database must be private and encrypted."
+  }
+
+  assert {
+    condition     = length(aws_subnet.private) == 2 && aws_db_subnet_group.main.subnet_ids == toset(aws_subnet.private[*].id)
+    error_message = "The database should sit in the two private subnets."
+  }
+
+  assert {
+    condition     = aws_lb_listener.https.protocol == "HTTPS" && aws_lb_listener.http.default_action[0].type == "redirect"
+    error_message = "HTTPS must be served and HTTP redirected."
+  }
+
+  assert {
+    condition     = local.api_environment.RUN_MIGRATIONS == "false"
+    error_message = "Migrations run from the deploy workflow, not on API start-up."
+  }
+
+  assert {
+    condition     = contains(keys(local.api_secrets), "WHATSAPP_APP_SECRET") && contains(keys(local.api_secrets), "DATABASE_URL")
+    error_message = "The API must get its credentials from Secrets Manager."
+  }
+}

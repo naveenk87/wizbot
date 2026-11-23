@@ -1,0 +1,6 @@
+# Copy to backend.hcl (git-ignored) and run: terraform init -backend-config=backend.hcl
+bucket       = "wizbot-tfstate-123456789012" # output of infra/bootstrap
+key          = "wizbot/production/terraform.tfstate"
+region       = "eu-west-2"
+encrypt      = true
+use_lockfile = true

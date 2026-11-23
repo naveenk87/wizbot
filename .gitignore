@@ -44,5 +44,14 @@ Thumbs.db
 # Local SQLite databases
 *.db
 
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+*.auto.tfvars
+terraform.tfvars
+backend.hcl
 # Downloaded WhatsApp media (MEDIA_STORAGE_BACKEND=local)
 services/api/var/

@@ -21,8 +21,9 @@ wizbot/
 │   └── admin/          Admin interface (WIZ-1): FastAPI + Jinja2, login and auth
 ├── tests/
 │   └── acceptance/     Cross-service acceptance tests (WIZ-17)
+├── infra/              Terraform for AWS (WIZ-23), see infra/README.md
 ├── .github/
-│   ├── workflows/      GitHub Actions CI (WIZ-18)
+│   ├── workflows/      GitHub Actions CI (WIZ-18) and deploy (WIZ-23)
 │   ├── ISSUE_TEMPLATE/ Bug and feature templates
 │   └── pull_request_template.md
 ├── .env.example        Every environment variable, with placeholder values

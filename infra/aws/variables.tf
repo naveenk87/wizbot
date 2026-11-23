@@ -1,0 +1,172 @@
+# WIZ-23: inputs for the WizBot AWS stack. Defaults suit a small first production deploy.
+
+variable "environment" {
+  description = "Environment name, used in resource names and as APP_ENV."
+  type        = string
+  default     = "production"
+}
+
+variable "region" {
+  description = "AWS region."
+  type        = string
+  default     = "eu-west-2"
+}
+
+variable "domain_name" {
+  description = "Existing Route 53 public hosted zone, such as example.com."
+  type        = string
+}
+
+variable "api_subdomain" {
+  description = "Subdomain for the messaging API. Meta calls https://<this>.<domain>/webhooks/whatsapp."
+  type        = string
+  default     = "api"
+}
+
+variable "admin_subdomain" {
+  description = "Subdomain for the admin interface."
+  type        = string
+  default     = "admin"
+}
+
+variable "vpc_cidr" {
+  description = "CIDR block for the VPC."
+  type        = string
+  default     = "10.40.0.0/16"
+}
+
+variable "github_repository" {
+  description = "owner/name of the GitHub repository allowed to deploy through OIDC."
+  type        = string
+  default     = "naveenk87/wizbot"
+}
+
+variable "github_deploy_branch" {
+  description = "Branch whose workflows may assume the deploy role."
+  type        = string
+  default     = "main"
+}
+
+variable "create_github_oidc_provider" {
+  description = "Create the GitHub OIDC identity provider. Set false if the account already has one."
+  type        = bool
+  default     = true
+}
+
+variable "alarm_email" {
+  description = "Email address for CloudWatch alarm notifications. Empty skips the subscription."
+  type        = string
+  default     = ""
+}
+
+# --- Database ---
+
+variable "db_instance_class" {
+  description = "RDS instance class."
+  type        = string
+  default     = "db.t4g.micro"
+}
+
+variable "db_engine_version" {
+  description = "Postgres major version, matching docker-compose.yml."
+  type        = string
+  default     = "16"
+}
+
+variable "db_allocated_storage" {
+  description = "Initial storage in GB."
+  type        = number
+  default     = 20
+}
+
+variable "db_max_allocated_storage" {
+  description = "Storage autoscaling ceiling in GB."
+  type        = number
+  default     = 100
+}
+
+variable "db_multi_az" {
+  description = "Run a standby in a second availability zone."
+  type        = bool
+  default     = false
+}
+
+variable "db_backup_retention_days" {
+  description = "Days of automated backups to keep."
+  type        = number
+  default     = 7
+}
+
+variable "db_deletion_protection" {
+  description = "Block deleting the database. Turn off only to tear the stack down on purpose."
+  type        = bool
+  default     = true
+}
+
+# --- Services ---
+
+variable "image_tag" {
+  description = "Image tag Terraform puts in the task definitions. The deploy workflow rolls out new tags itself."
+  type        = string
+  default     = "latest"
+}
+
+variable "api_cpu" {
+  description = "Fargate CPU units for one API task."
+  type        = number
+  default     = 512
+}
+
+variable "api_memory" {
+  description = "Fargate memory (MiB) for one API task."
+  type        = number
+  default     = 1024
+}
+
+variable "api_desired_count" {
+  description = "Number of API tasks."
+  type        = number
+  default     = 1
+}
+
+variable "admin_cpu" {
+  description = "Fargate CPU units for the admin task."
+  type        = number
+  default     = 256
+}
+
+variable "admin_memory" {
+  description = "Fargate memory (MiB) for the admin task."
+  type        = number
+  default     = 512
+}
+
+variable "admin_desired_count" {
+  description = "Number of admin tasks. Keep at 1 while the login rate limiter is in memory."
+  type        = number
+  default     = 1
+}
+
+variable "log_level" {
+  description = "LOG_LEVEL for both services."
+  type        = string
+  default     = "info"
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch log retention."
+  type        = number
+  default     = 30
+}
+
+variable "whatsapp_api_version" {
+  description = "WHATSAPP_API_VERSION for the API."
+  type        = string
+  default     = "v21.0"
+}
+
+variable "whatsapp_business_id" {
+  description = "WHATSAPP_BUSINESS_ID, until WIZ-3 stores numbers per business."
+  type        = string
+  default     = "default"
+}
