@@ -1,4 +1,4 @@
-# CI for WizBot (WIZ-18). Four separate checks: lint, unit, api and acceptance.
+# CI for WizBot (WIZ-18). Separate checks: lint, unit, api, admin (WIZ-24) and acceptance.
 # Needs no secrets: the only token used is the built-in GITHUB_TOKEN.
 name: CI
 
@@ -140,6 +140,25 @@ jobs:
         # Setting TEST_DATABASE_URL makes the target use the service container
         # instead of starting the compose postgres-test service.
         run: make test-api TEST_DATABASE_URL=postgresql+psycopg://wizbot:wizbot@localhost:5432/wizbot_test
+
+  admin:
+    name: admin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: apps/admin/requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: pytest
+        run: python -m pytest
 
   acceptance:
     name: acceptance
