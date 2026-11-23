@@ -14,6 +14,9 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY alembic.ini docker-entrypoint.sh ./
+# A Windows checkout can give the script CRLF line endings, which sh rejects
+# ("set: Illegal option -"). Strip them so the image works from any checkout.
+RUN sed -i 's/\r$//' docker-entrypoint.sh
 COPY migrations ./migrations
 COPY app ./app
 
