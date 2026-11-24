@@ -33,6 +33,40 @@ resource "aws_secretsmanager_secret_version" "session_secret" {
   secret_string = random_password.session_secret.result
 }
 
+# The service key the admin backend sends to the API's /v1 routes (WIZ-11), and the secret that
+# signs links to locally stored media. Generated here; rotate by tainting the random_password.
+resource "random_password" "api_service_key" {
+  length  = 48
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "api_service_key" {
+  name                    = "${local.name}/api-service-key"
+  description             = "API_SERVICE_KEYS for the WizBot API (the admin sends it as API_SERVICE_KEY)"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "api_service_key" {
+  secret_id     = aws_secretsmanager_secret.api_service_key.id
+  secret_string = random_password.api_service_key.result
+}
+
+resource "random_password" "media_url_secret" {
+  length  = 48
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "media_url_secret" {
+  name                    = "${local.name}/media-url-secret"
+  description             = "MEDIA_URL_SECRET for the WizBot API's signed media links"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "media_url_secret" {
+  secret_id     = aws_secretsmanager_secret.media_url_secret.id
+  secret_string = random_password.media_url_secret.result
+}
+
 locals {
   # Keys of the whatsapp secret, and the API environment variable each one becomes.
   whatsapp_secret_keys = {

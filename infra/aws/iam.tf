@@ -35,6 +35,8 @@ data "aws_iam_policy_document" "execution_secrets" {
       aws_secretsmanager_secret.database_url.arn,
       aws_secretsmanager_secret.session_secret.arn,
       aws_secretsmanager_secret.whatsapp.arn,
+      aws_secretsmanager_secret.api_service_key.arn,
+      aws_secretsmanager_secret.media_url_secret.arn,
     ]
   }
 }

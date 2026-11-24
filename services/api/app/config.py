@@ -2,7 +2,8 @@
 
 Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
-    WhatsApp Cloud API credentials and the webhook call log.
+    WhatsApp Cloud API credentials, the webhook call log,
+    media storage and the conversations API's service keys.
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -32,6 +33,11 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     database_url: str = "postgresql+psycopg://wizbot:change-me@localhost:5432/wizbot"
+
+    # Conversations API (WIZ-11). Internal callers (the admin backend, the chatbot) send
+    # `Authorization: Bearer <key>` with one of these comma-separated keys, plus `X-Business-Id`.
+    # Empty means every /v1 request is refused with 401.
+    api_service_keys: str = ""
 
     # WhatsApp Business (Meta Cloud API). Used by the webhook and reply tasks.
     whatsapp_graph_base_url: str = "https://graph.facebook.com"
@@ -67,6 +73,16 @@ class Settings(BaseSettings):
     media_download_timeout_seconds: float = 30.0
     # WhatsApp's own limit is 100 MB (documents); anything bigger is refused.
     media_max_bytes: int = 100 * 1024 * 1024
+    # Signed media links from GET /v1/media/{id} (WIZ-11). The secret signs links to locally
+    # stored files; empty uses a random secret per process, so links stop working on restart and
+    # don't work across instances. S3 links are presigned by S3 instead.
+    media_url_secret: str = ""
+    media_url_ttl_seconds: int = 300
+
+    @property
+    def service_keys(self) -> list[str]:
+        """API_SERVICE_KEYS as a list, without blanks."""
+        return [key.strip() for key in self.api_service_keys.split(",") if key.strip()]
 
 
 @lru_cache

@@ -11,7 +11,7 @@ services/api/
 │   ├── config.py      Settings from environment variables (pydantic-settings)
 │   ├── db.py          Async engine, session factory, get_session dependency
 │   ├── logging.py     JSON logging and the request ID middleware
-│   ├── api/           HTTP routes: /health and /webhooks/whatsapp
+│   ├── api/           HTTP routes: /health, /webhooks/whatsapp, /v1 conversations and media
 │   ├── models/        SQLAlchemy models (Base has stable constraint naming)
 │   ├── schemas/       Pydantic payload schemas (WhatsApp webhook request model)
 │   └── services/      Business logic, kept out of the routes
@@ -87,6 +87,21 @@ Image, audio, video, document and sticker messages get a `media` row (`pending`)
 - **`WHATSAPP_WEBHOOK_VERIFY_TOKEN`**: any random string you make up, for example `openssl rand -hex 32`. You type the same value into Meta when you register the webhook.
 - **`WHATSAPP_APP_SECRET`**: in the [Meta developer dashboard](https://developers.facebook.com/apps/), open your app, then **App settings > Basic > App secret > Show**. Keep it out of git: set it in `.env` or your deployment's secrets.
 - **`WHATSAPP_PHONE_NUMBER_ID`**: under **WhatsApp > API Setup**, the "Phone number ID" (not the phone number itself).
+
+## Conversations API (/v1)
+
+Read-only routes for the admin interface and the chatbot, grouped under the `conversations` and `media` tags in `/docs`:
+
+| Route | Returns |
+| --- | --- |
+| `GET /v1/conversations?limit=&cursor=&q=` | The business's conversations, newest last message first: contact (`wa_id`, `name`) and a preview of the latest message. `q` matches the number or name. |
+| `GET /v1/conversations/{id}` | One conversation, same shape. |
+| `GET /v1/conversations/{id}/messages?limit=&cursor=&order=asc\|desc` | Messages with direction, type, text, timestamps, status, delivery error and media summary. `asc` (default) is oldest first; `desc` gives a chat's latest page, then older ones. |
+| `GET /v1/media/{id}` | A short-lived URL for a stored file (`MEDIA_URL_TTL_SECONDS`, default 300). S3 files get a presigned S3 URL; local files get a signed `/v1/media/{id}/content` link. `409` while the file isn't downloaded. |
+
+**Auth.** Callers send a key from `API_SERVICE_KEYS` as `Authorization: Bearer <key>` and the business they act for as `X-Business-Id`; missing or wrong values are `401`. The admin backend checks its own sign-in session, then calls the API server side. Every query is scoped to that business, so another business's conversation or media is a `404`.
+
+**Pagination.** `limit` is 1 to 200 (default 50). Each page has `next_cursor`; pass it back as `cursor` until it is `null`. Cursors are keyset positions on (timestamp, id), so pages never overlap, and a cursor only works for the list and order that produced it (`400` otherwise).
 
 ### Register the webhook with Meta
 
