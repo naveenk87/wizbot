@@ -52,6 +52,8 @@ services:
       DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
       API_HOST: 0.0.0.0
       API_PORT: "8000"
+      # Accept the admin's service key for the conversations API (WIZ-11, used by WIZ-27 Chats).
+      API_SERVICE_KEYS: ${API_SERVICE_KEY:-dev-admin-service-key}
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
