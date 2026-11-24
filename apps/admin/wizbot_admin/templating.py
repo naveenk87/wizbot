@@ -1,0 +1,48 @@
+"""Jinja2 templates for the admin pages, and the one helper every page renders through.
+
+Purpose:
+    Holds the single Jinja2Templates instance with the filters the templates use (pretty JSON
+    for the webhook log, names, times and labels for Chats), so routers share one setup.
+
+How it is used:
+    Routers call render(request, "page.html", status_code, **context); the signed-in user
+    (request.state.user, set by the auth guard) is always in the context as `user`.
+
+Contents:
+    BASE_DIR: the wizbot_admin package folder (templates/ and static/ live here).
+    templates: the shared Jinja2Templates instance.
+    render(request, name, status_code, **context): a TemplateResponse with `user` filled in.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import Request
+from fastapi.templating import Jinja2Templates
+
+from . import chats
+from .webhook_log import pretty_json
+
+BASE_DIR = Path(__file__).parent
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+templates.env.filters["pretty_json"] = pretty_json
+for _name in (
+    "display_name",
+    "initial",
+    "type_label",
+    "preview",
+    "status_label",
+    "short_time",
+    "list_time",
+    "iso",
+    "format_number",
+):
+    templates.env.filters[_name] = getattr(chats, _name)
+
+
+def render(request: Request, name: str, status_code: int = 200, **context):
+    """Render template `name` with the signed-in user plus `context`."""
+    return templates.TemplateResponse(
+        request, name, {"user": request.state.user, **context}, status_code=status_code
+    )
