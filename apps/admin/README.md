@@ -32,6 +32,25 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `GET /api/webhook-events/{id}` | One call in full, including `raw_body` and `body` |
 | `GET /health` | Health check |
 
+### Code layout
+
+`wizbot_admin/main.py` only builds the app (WIZ-30): it sets `app.state` (settings, the messaging API client, the database engine and session factory, the webhook log reader and the rate limiters), adds the auth guard, mounts `static/` and includes the routers. Each feature has its own router, and handlers read shared objects from `request.app.state`.
+
+| Module | What's in it |
+| --- | --- |
+| `routers/auth.py` | `/login`, `/signup`, `/logout` pages and `/api/auth/*`, `/api/me` |
+| `routers/dashboard.py` | `/` and `/health` |
+| `routers/chats.py` | Every `/chats` route. `/chats/_rows` and `/chats/media/{id}` stay above `/chats/{conversation_id}` so they match first |
+| `routers/webhook_log.py` | `/webhook-log` pages and `/api/webhook-events` |
+| `routers/__init__.py` | `ROUTERS`, the order they are included in |
+| `middleware.py` | The auth guard, `PUBLIC_PATHS` and the cross-site form-post check |
+| `deps.py` | `get_db` and `current_user` dependencies |
+| `sessions.py` | Session cookie, log-in rate limits and the log-in step |
+| `templating.py` | The Jinja2 templates, their filters and `render()` |
+| `auth.py`, `chats.py`, `webhook_log.py`, `conversations.py` | Domain helpers the routers use (unchanged) |
+
+A new page gets its own module in `routers/`, added to `ROUTERS`. `tests/test_routes.py` pins the full route list, so update it in the same change when a route is added or renamed.
+
 ### Webhook log
 
 The API (`services/api`) writes one `webhook_events` row for every request to `/webhooks/whatsapp`, and deletes rows after `WEBHOOK_LOG_RETENTION_DAYS` (30 by default). The admin only reads that table, from `WEBHOOK_LOG_DATABASE_URL`, falling back to `DATABASE_URL` and then its own database.
@@ -50,7 +69,7 @@ The page works without JavaScript; `static/chats.js` adds loading more on scroll
 
 ### Auth guard
 
-One middleware in `wizbot_admin/main.py` guards **every** route except the public ones listed in `PUBLIC_PATHS`. New pages and API routes are protected by default:
+One middleware in `wizbot_admin/middleware.py` guards **every** route except the public ones listed in `PUBLIC_PATHS`. New pages and API routes are protected by default:
 
 - `/api/...` without a valid session returns `401`.
 - Any other page redirects to `/login?next=<page>`, and after sign-in the user returns to that page (same-site paths only).
