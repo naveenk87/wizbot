@@ -21,7 +21,8 @@ Contents:
     MediaDownloadError: a failed attempt, with whether a retry could help.
     AccessTokenProvider, SettingsAccessTokenProvider: the business's Graph API token.
     MediaInfo, DownloadedMedia, GraphMediaClient: the two Graph API calls.
-    MediaStorage, LocalMediaStorage, S3MediaStorage, storage_from_settings(): where files go.
+    MediaStorage, LocalMediaStorage, S3MediaStorage, storage_from_settings(): where files go;
+    LocalMediaStorage.path_for and S3MediaStorage.presigned_url serve them back (WIZ-11).
     media_key(media, mime_type, now): the storage key, business/yyyy/mm/<id><ext>.
     MediaDownloader: downloads a media row's file with retries and records the outcome.
 """
@@ -222,10 +223,15 @@ class LocalMediaStorage:
         await asyncio.to_thread(self._write, key, content)
         return key
 
-    def _write(self, key: str, content: bytes) -> None:
-        path = (self.root / key).resolve()
+    def path_for(self, storage_path: str) -> Path:
+        """The file a storage path names. Raises ValueError if it would leave the folder."""
+        path = (self.root / storage_path).resolve()
         if not path.is_relative_to(self.root):
-            raise ValueError(f"media key escapes the storage folder: {key!r}")
+            raise ValueError(f"media path escapes the storage folder: {storage_path!r}")
+        return path
+
+    def _write(self, key: str, content: bytes) -> None:
+        path = self.path_for(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         # Write to a temporary file and rename it, so a crash never leaves half a file in place.
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".partial-")
@@ -255,6 +261,23 @@ class S3MediaStorage:
             self.client.put_object, Bucket=self.bucket, Key=object_key, Body=content, **extra
         )
         return f"s3://{self.bucket}/{object_key}"
+
+    async def presigned_url(
+        self, storage_path: str, expires_in: int, *, filename: str | None = None
+    ) -> str:
+        """A presigned GET URL for a stored s3://bucket/key path, valid for expires_in seconds."""
+        prefix = f"s3://{self.bucket}/"
+        if not storage_path.startswith(prefix):
+            raise ValueError(f"media path is not in bucket {self.bucket!r}: {storage_path!r}")
+        params: dict[str, Any] = {"Bucket": self.bucket, "Key": storage_path[len(prefix) :]}
+        if filename:
+            params["ResponseContentDisposition"] = f"inline; filename*=UTF-8''{quote(filename)}"
+        return await asyncio.to_thread(
+            self.client.generate_presigned_url,
+            "get_object",
+            Params=params,
+            ExpiresIn=expires_in,
+        )
 
 
 def storage_from_settings(settings: Settings) -> MediaStorage:

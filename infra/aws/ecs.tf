@@ -53,7 +53,11 @@ locals {
   }
 
   api_secrets = merge(
-    { DATABASE_URL = aws_secretsmanager_secret.database_url.arn },
+    {
+      DATABASE_URL     = aws_secretsmanager_secret.database_url.arn
+      API_SERVICE_KEYS = aws_secretsmanager_secret.api_service_key.arn
+      MEDIA_URL_SECRET = aws_secretsmanager_secret.media_url_secret.arn
+    },
     { for key, env in local.whatsapp_secret_keys : env => "${aws_secretsmanager_secret.whatsapp.arn}:${key}::" },
   )
 
@@ -66,8 +70,9 @@ locals {
   }
 
   admin_secrets = {
-    DATABASE_URL   = aws_secretsmanager_secret.database_url.arn
-    SESSION_SECRET = aws_secretsmanager_secret.session_secret.arn
+    DATABASE_URL    = aws_secretsmanager_secret.database_url.arn
+    SESSION_SECRET  = aws_secretsmanager_secret.session_secret.arn
+    API_SERVICE_KEY = aws_secretsmanager_secret.api_service_key.arn
   }
 }
 

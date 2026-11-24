@@ -10,7 +10,8 @@ How it is used:
     overrides `settings` to point the app at Postgres.
 
 Contents:
-    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite, no webhook log).
+    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite, no webhook log,
+    TEST_API_TOKEN as the service key).
     pytest_collection_modifyitems(...): mark tests/api as `api`; skip them without
     TEST_DATABASE_URL.
     settings, app, client: fixtures for the Settings, the app, and a TestClient running it.
@@ -28,6 +29,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
 from app.main import create_app
+from tests.support.auth import TEST_API_TOKEN
 
 API_TESTS_DIR = Path(__file__).resolve().parent / "api"
 
@@ -36,7 +38,13 @@ def make_settings(**overrides) -> Settings:
     """Settings for tests: APP_ENV=test and in-memory SQLite, plus any overrides."""
     # The webhook call log is off here because the in-memory database has no tables; the tests
     # that cover it, and the Postgres API tests, turn it on.
-    base = dict(app_env="test", database_url="sqlite+aiosqlite://", webhook_log_enabled=False)
+    base = dict(
+        app_env="test",
+        database_url="sqlite+aiosqlite://",
+        webhook_log_enabled=False,
+        api_service_keys=TEST_API_TOKEN,
+        media_url_secret="test-media-url-secret",
+    )
     base.update(overrides)
     return Settings(**base)
 
