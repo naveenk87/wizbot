@@ -2,7 +2,7 @@
 #   cp .env.example .env   # optional: compose reads it for the API's settings
 #   docker compose up --build
 # The API applies Alembic migrations on start and serves http://localhost:8000 (docs at /docs).
-# The admin serves http://localhost:3000; the Webhook log is at /webhook-log after you sign up.
+# The admin serves http://localhost:3000; Chats are at /chats and the Webhook log at /webhook-log after you sign up.
 name: wizbot
 
 services:
@@ -77,6 +77,9 @@ services:
       DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
       ADMIN_DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
       WEBHOOK_LOG_DATABASE_URL: postgresql+psycopg://wizbot:wizbot@postgres:5432/wizbot
+      # Chats page (WIZ-27) reads conversations from the API with a service key the API accepts.
+      API_BASE_URL: http://api:8000
+      API_SERVICE_KEY: ${API_SERVICE_KEY:-dev-admin-service-key}
     ports:
       - "${ADMIN_PORT:-3000}:3000"
     depends_on:

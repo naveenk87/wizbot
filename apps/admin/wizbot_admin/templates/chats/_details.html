@@ -1,0 +1,18 @@
+{#- The user details panel (WIZ-27): a component of its own so more sections can be added.
+    For now it shows only the name and phone number; add new sections inside .details-sections. -#}
+<header class="pane-head">
+  <a class="icon-btn details-close" href="#" aria-label="Close details">&times;</a>
+  <h2 class="pane-title">Contact info</h2>
+</header>
+<div class="details-body">
+  <div class="details-id">
+    <span class="avatar avatar-lg" aria-hidden="true">{{ conversation.contact | initial }}</span>
+    <dl class="details-facts">
+      <dt>Name</dt>
+      <dd class="details-name">{{ conversation.contact.name or 'Not shared' }}</dd>
+      <dt>Phone number</dt>
+      <dd class="details-number">{{ conversation.contact.wa_id | format_number }}</dd>
+    </dl>
+  </div>
+  <div class="details-sections"></div>
+</div>
