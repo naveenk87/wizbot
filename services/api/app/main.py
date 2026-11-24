@@ -2,8 +2,8 @@
 
 Purpose:
     Builds the WizBot API app: settings, JSON logging, routes, the database engine, the
-    webhook's business resolver and background processor, and the webhook call log with its
-    hourly purge of expired rows.
+    webhook's business resolver and background processor, the webhook call log with its
+    hourly purge of expired rows, and the signed media links of the conversations API.
 
 How it is used:
     uvicorn serves the module-level `app` (see the Makefile and Dockerfile). Tests call
@@ -40,6 +40,7 @@ from app.services.media import (
     SettingsAccessTokenProvider,
     storage_from_settings,
 )
+from app.services.media_links import media_links_from_settings
 from app.services.message_store import MessageStore
 from app.services.webhook_log import WebhookLog, purge_loop
 from app.services.whatsapp_webhook import (
@@ -77,6 +78,8 @@ def create_app(
         app.state.engine = engine
         app.state.sessionmaker = make_sessionmaker(engine)
         http = make_http_client(settings)
+        storage = storage_from_settings(settings)
+        app.state.media_links = media_links_from_settings(settings, storage)
         if webhook_processor is None:
             # Webhook messages are stored in the database once there is one to store them in.
             media = MediaDownloader(
@@ -87,7 +90,7 @@ def create_app(
                     api_version=settings.whatsapp_api_version,
                     max_bytes=settings.media_max_bytes,
                 ),
-                storage=storage_from_settings(settings),
+                storage=storage,
                 tokens=SettingsAccessTokenProvider(settings.whatsapp_access_token),
                 attempts=settings.media_download_attempts,
                 backoff_seconds=settings.media_download_backoff_seconds,
