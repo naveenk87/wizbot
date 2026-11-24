@@ -1,0 +1,37 @@
+{#- One page of a conversation, oldest to newest (WIZ-27). Used by page.html and returned alone
+    by /chats/{id}/_older. The first item is a sentinel for loading older messages. -#}
+{%- if messages.next_cursor %}
+<li class="more more-older" data-more="/chats/{{ conversation_id }}/_older?cursor={{ messages.next_cursor | urlencode }}">
+  <button type="button" class="btn-link">Load older messages</button>
+</li>
+{%- endif %}
+{%- for m in messages.items %}
+{%- set out = m.direction == 'outbound' %}
+<li class="msg {{ 'msg-out' if out else 'msg-in' }}" data-id="{{ m.id }}">
+  <div class="bubble">
+    {%- set label = m | type_label %}
+    {%- if label %}
+    <p class="msg-media">
+      <span class="msg-type">{{ label }}</span>
+      {%- if m.media %}
+        {%- if m.media.status == 'stored' %} · <a href="/chats/media/{{ m.media.id }}" target="_blank" rel="noopener">Open</a>
+        {%- elif m.media.status == 'pending' %} · <span class="muted">Downloading</span>
+        {%- else %} · <span class="muted">File unavailable</span>
+        {%- endif %}
+      {%- endif %}
+    </p>
+    {%- endif %}
+    {%- if m.text %}<p class="msg-text">{{ m.text }}</p>{% endif %}
+    <p class="msg-meta">
+      <time datetime="{{ m.sent_at | iso }}" data-format="message">{{ m.sent_at | short_time }}</time>
+      {%- set status = m | status_label %}
+      {%- if status %}
+      <span class="msg-status status-{{ m.status }}" title="{{ status }}">{{ status }}</span>
+      {%- endif %}
+    </p>
+    {%- if out and m.status == 'failed' and m.error %}
+    <p class="msg-error">{{ m.error.title or 'Not delivered' }}{% if m.error.code %} ({{ m.error.code }}){% endif %}</p>
+    {%- endif %}
+  </div>
+</li>
+{%- endfor %}

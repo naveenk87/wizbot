@@ -22,6 +22,10 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `POST /api/auth/login` | JSON log-in |
 | `POST /api/auth/logout` | JSON log-out, returns `204` |
 | `GET /api/me` | The signed-in user and their business |
+| `GET /chats` | Chats (WIZ-27): every WhatsApp user, newest activity first, with search (`q`) |
+| `GET /chats/{conversation_id}` | One user's chat: users list, their messages and their contact info |
+| `GET /chats/_rows`, `GET /chats/{id}/_older` | HTML fragments the page loads on scroll (more users, older messages) |
+| `GET /chats/media/{media_id}` | Opens a message's image, audio, video or document |
 | `GET /webhook-log` | Webhook log: every call WhatsApp made to the API's webhook (WIZ-24) |
 | `GET /webhook-log/{id}` | One call: response, signature, processing result, formatted and exact body |
 | `GET /api/webhook-events` | JSON list, newest first. Filters: `from`, `to` (dates, UTC, inclusive), `type`, `signature`, `status_code`, `q` (wamid or number, partial), `page`, `page_size` (max 200) |
@@ -33,6 +37,16 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 The API (`services/api`) writes one `webhook_events` row for every request to `/webhooks/whatsapp`, and deletes rows after `WEBHOOK_LOG_RETENTION_DAYS` (30 by default). The admin only reads that table, from `WEBHOOK_LOG_DATABASE_URL`, falling back to `DATABASE_URL` and then its own database.
 
 Until connecting WhatsApp (WIZ-3) ties each number to one business, the log isn't scoped by business. So only the emails in `WEBHOOK_LOG_ADMIN_EMAILS` can see it. When that list is empty, every signed-in admin can see it in development and test, and nobody can elsewhere.
+
+### Chats
+
+Three panels: users on the left, the selected user's messages in the middle, and their contact info (name and number for now) on the right. The selected chat is in the URL, so it can be linked and survives a refresh. On narrow screens each panel is its own view with a back button, and the contact info opens from the conversation header.
+
+The admin doesn't read the message tables. It checks its own session, then calls the messaging API's conversation endpoints (WIZ-11) server side with `Authorization: Bearer <API_SERVICE_KEY>` and `X-Business-Id`, so each admin only sees their own business's chats; another business's chat shows "Chat not found". Media is opened through the admin too: it redirects to a signed S3 URL, or streams the file from the API when media is stored locally.
+
+Until connecting WhatsApp (WIZ-3) stores each number against a business, `CHATS_BUSINESS_MAP` says which API business id each admin business reads. In development and test, a business that isn't in the map reads `CHATS_FALLBACK_BUSINESS_ID` (the API's `WHATSAPP_BUSINESS_ID`, `default`); elsewhere it sees "Chats appear here once WhatsApp is connected".
+
+The page works without JavaScript; `static/chats.js` adds loading more on scroll and shows times in the viewer's time zone. The contact info panel is its own template (`templates/chats/_details.html`) with an empty `.details-sections` block for the sections that come later.
 
 ### Auth guard
 
@@ -67,6 +81,10 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `LOGIN_RATE_LIMIT_ATTEMPTS` | No | `5` | Log-in attempts per email and IP per window |
 | `LOGIN_RATE_LIMIT_IP_ATTEMPTS` | No | `30` | Log-in and sign-up attempts per IP per window |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | No | `300` | Rate-limit window |
+| `API_BASE_URL` | No | `http://localhost:8000` | The messaging API the Chats page reads from |
+| `API_SERVICE_KEY` | Yes for Chats | empty | One of the API's `API_SERVICE_KEYS` |
+| `CHATS_BUSINESS_MAP` | No | empty | `admin-business-id=api-business-id,...` until WIZ-3 |
+| `CHATS_FALLBACK_BUSINESS_ID` | No | `WHATSAPP_BUSINESS_ID`, else `default` | API business for unmapped businesses, development and test only |
 
 The app refuses to start outside development and test without a `SESSION_SECRET` of 32+ characters.
 
@@ -96,4 +114,4 @@ cd apps/admin
 pytest
 ```
 
-The tests use an in-memory SQLite database and cover sign-up, log-in success and failure, log-out (including replaying the old cookie), protected routes, password hashing and rate limiting.
+The tests use an in-memory SQLite database, and a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page. They cover sign-up, log-in success and failure, log-out (including replaying the old cookie), protected routes, password hashing and rate limiting.

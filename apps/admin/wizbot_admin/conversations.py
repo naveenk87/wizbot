@@ -1,0 +1,161 @@
+"""Client for the messaging API's conversation endpoints, used by the Chats page (WIZ-27).
+
+Purpose:
+    The messaging API (services/api, WIZ-11) owns contacts, conversations, messages and media.
+    The admin never reads those tables itself: it checks its own session, then calls the API
+    server side with a service key (Authorization: Bearer) and the business to scope to
+    (X-Business-Id). The API answers 404 for another business's conversation or media, so a
+    signed-in admin can only ever see their own business's chats.
+
+How it is used:
+    wizbot_admin.main builds one ConversationsClient from Settings (api_base_url,
+    api_service_key) and keeps it on app.state.conversations. Tests pass their own, built on an
+    httpx.MockTransport (see tests/test_chats.py).
+
+Contents:
+    ConversationsUnavailable: the API can't be reached or answered with an unexpected error.
+    ConversationNotFound: no such conversation or media for this business (the API's 404).
+    MediaNotReady: the media file hasn't been downloaded yet (the API's 409).
+    Page: one page of items plus the cursor for the next one.
+    ConversationsClient: conversations(), conversation(), messages(), media(), open_media().
+    is_uuid(value): whether a path segment is a UUID, checked before it goes into an API URL.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+
+class ConversationsUnavailable(Exception):
+    """The messaging API can't be reached, or answered with an unexpected status."""
+
+
+class ConversationNotFound(Exception):
+    """The API has no such conversation or media for this business."""
+
+
+class MediaNotReady(Exception):
+    """The media file exists but hasn't been downloaded from WhatsApp yet."""
+
+
+@dataclass
+class Page:
+    """One page of items, oldest-to-newest or newest-first as the call says, and the next cursor."""
+
+    items: list[dict[str, Any]] = field(default_factory=list)
+    next_cursor: str | None = None
+
+
+def is_uuid(value: str) -> bool:
+    """Whether value is a UUID. IDs are checked before they become part of an API path."""
+    try:
+        uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return True
+
+
+class ConversationsClient:
+    """Reads one business's conversations, messages and media from the messaging API."""
+
+    def __init__(
+        self,
+        base_url: str,
+        service_key: str,
+        transport: httpx.BaseTransport | None = None,
+        timeout: float = 10.0,
+    ) -> None:
+        """Build a client for the API at base_url, authenticating with service_key."""
+        self.base_url = base_url.rstrip("/")
+        self._http = httpx.Client(
+            base_url=self.base_url,
+            transport=transport,
+            timeout=timeout,
+            headers={"Authorization": f"Bearer {service_key}", "Accept": "application/json"},
+        )
+
+    def close(self) -> None:
+        """Close the underlying HTTP connection pool."""
+        self._http.close()
+
+    def _get(self, business_id: str, path: str, params: dict[str, Any] | None = None) -> dict:
+        clean = {k: v for k, v in (params or {}).items() if v not in (None, "")}
+        try:
+            resp = self._http.get(path, params=clean, headers={"X-Business-Id": business_id})
+        except httpx.HTTPError as exc:
+            raise ConversationsUnavailable(str(exc)) from exc
+        if resp.status_code == 404:
+            raise ConversationNotFound(path)
+        if resp.status_code == 409:
+            raise MediaNotReady(path)
+        if resp.status_code != 200:
+            raise ConversationsUnavailable(f"GET {path} returned {resp.status_code}")
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise ConversationsUnavailable(f"GET {path} returned invalid JSON") from exc
+
+    def conversations(
+        self, business_id: str, cursor: str | None = None, q: str | None = None, limit: int = 30
+    ) -> Page:
+        """One page of conversations, newest activity first, optionally filtered by name/number."""
+        data = self._get(
+            business_id, "/v1/conversations", {"limit": limit, "cursor": cursor, "q": q}
+        )
+        return Page(list(data.get("items") or []), data.get("next_cursor"))
+
+    def conversation(self, business_id: str, conversation_id: str) -> dict:
+        """One conversation with its contact, for the conversation header and details panel."""
+        if not is_uuid(conversation_id):
+            raise ConversationNotFound(conversation_id)
+        return self._get(business_id, f"/v1/conversations/{conversation_id}")
+
+    def messages(
+        self, business_id: str, conversation_id: str, cursor: str | None = None, limit: int = 50
+    ) -> Page:
+        """The latest page of messages (or the older page at cursor), returned oldest to newest.
+
+        next_cursor points at the page of older messages, for loading on scroll up.
+        """
+        if not is_uuid(conversation_id):
+            raise ConversationNotFound(conversation_id)
+        data = self._get(
+            business_id,
+            f"/v1/conversations/{conversation_id}/messages",
+            {"limit": limit, "cursor": cursor, "order": "desc"},
+        )
+        items = list(data.get("items") or [])
+        items.reverse()
+        return Page(items, data.get("next_cursor"))
+
+    def media(self, business_id: str, media_id: str) -> dict:
+        """A media file's details and a short-lived URL to fetch it from."""
+        if not is_uuid(media_id):
+            raise ConversationNotFound(media_id)
+        return self._get(business_id, f"/v1/media/{quote(media_id)}")
+
+    def open_media(self, url: str) -> httpx.Response:
+        """Start streaming a media file the API serves itself (local storage).
+
+        Only paths on the API under /v1/media/ are allowed, so a URL in a response can't make
+        the admin fetch anything else. The caller must close the response.
+        """
+        parts = urlsplit(url)
+        if parts.scheme or parts.netloc or not parts.path.startswith("/v1/media/"):
+            raise ConversationsUnavailable("unexpected media URL")
+        try:
+            req = self._http.build_request("GET", url)
+            resp = self._http.send(req, stream=True)
+        except httpx.HTTPError as exc:
+            raise ConversationsUnavailable(str(exc)) from exc
+        if resp.status_code != 200:
+            resp.close()
+            if resp.status_code in (403, 404, 410):
+                raise ConversationNotFound(url)
+            raise ConversationsUnavailable(f"media content returned {resp.status_code}")
+        return resp

@@ -1,17 +1,20 @@
 """WizBot admin app: server-rendered pages plus a small JSON API, all behind one auth guard.
 
 Purpose:
-    The FastAPI app where a business signs up, signs in, reads the log of WhatsApp webhook
-    calls, and (later) manages WhatsApp and its knowledge base. One middleware guards every route except PUBLIC_PATHS, blocks cross-site
+    The FastAPI app where a business signs up, signs in, reads its WhatsApp chats, reads the
+    log of WhatsApp webhook calls, and (later) manages WhatsApp and its knowledge base. One middleware guards every route except PUBLIC_PATHS, blocks cross-site
     form posts, and opens a database session per request.
 
 How it is used:
     Run with `uvicorn wizbot_admin.main:app` (see apps/admin/README.md and the Dockerfile);
-    `app` is built lazily on first access. Tests call create_app(settings) directly.
+    `app` is built lazily on first access. Tests call create_app(settings) directly, passing
+    `conversations=` to swap the messaging API client for one on a mock transport.
 
 Contents:
-    create_app(settings): build the app; its routes are /health, /login, /signup, /logout,
-    / (dashboard), /webhook-log and /webhook-log/{id} (WIZ-24), /api/auth/signup,
+    create_app(settings, conversations): build the app; its routes are /health, /login,
+    /signup, /logout, / (dashboard), /chats, /chats/{conversation_id}, /chats/_rows,
+    /chats/{conversation_id}/_older and /chats/media/{media_id} (WIZ-27),
+    /webhook-log and /webhook-log/{id} (WIZ-24), /api/auth/signup,
     /api/auth/login, /api/auth/logout, /api/me, /api/webhook-events and
     /api/webhook-events/{id}.
     SignupBody, LoginBody: JSON bodies of the sign-up and log-in API.
@@ -22,20 +25,28 @@ Contents:
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Form, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
+from starlette.background import BackgroundTask
 
-from . import auth
+from . import auth, chats
 from .config import Settings
+from .conversations import (
+    ConversationNotFound,
+    ConversationsClient,
+    ConversationsUnavailable,
+    MediaNotReady,
+)
 from .models import AdminUser, Base
 from .security import RateLimiter
 from .webhook_log import (
@@ -52,6 +63,9 @@ log = logging.getLogger("wizbot_admin")
 BASE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.filters["pretty_json"] = pretty_json
+for _name in ("display_name", "initial", "type_label", "preview", "status_label", "short_time",
+              "list_time", "iso", "format_number"):
+    templates.env.filters[_name] = getattr(chats, _name)
 
 # Reachable without a session. Everything else, including routes added later, is guarded.
 PUBLIC_PATHS = {
@@ -113,7 +127,9 @@ def _make_engine(url: str):
     return create_engine(url, **engine_kwargs)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, conversations: ConversationsClient | None = None
+) -> FastAPI:
     """Build the admin app: database, rate limiters, auth guard, pages and JSON API."""
     settings = settings or Settings.from_env()
     settings.validate()
@@ -137,8 +153,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.login_rate_limit_ip_attempts, settings.login_rate_limit_window_seconds
     )
 
-    app = FastAPI(title="WizBot admin", docs_url=None, redoc_url=None, openapi_url=None)
+    # Contacts, conversations and messages come from the messaging API (WIZ-11), never its tables.
+    conversations = conversations or ConversationsClient(
+        settings.api_base_url, settings.api_service_key
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        conversations.close()
+
+    app = FastAPI(
+        title="WizBot admin", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
     app.state.settings = settings
+    app.state.conversations = conversations
     app.state.engine = engine
     app.state.webhook_log = webhook_log
     app.state.account_limiter = account_limiter
@@ -307,6 +336,127 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             business=user.business,
             can_view_webhook_log=may_view_log(user),
         )
+
+    # ----- Chats (WIZ-27) -----
+
+    CHATS_PAGE_SIZE = 30
+    MESSAGES_PAGE_SIZE = 50
+
+    def chats_render(request: Request, status_code: int = 200, **context):
+        return render(request, "chats/page.html", status_code, **context)
+
+    @app.get("/chats", response_class=HTMLResponse)
+    def chats_page(request: Request, q: str = "", user: AdminUser = Depends(current_user)):
+        return chats_view(request, user, None, q.strip())
+
+    @app.get("/chats/_rows", response_class=HTMLResponse)
+    def chats_rows(
+        request: Request, cursor: str = "", q: str = "", selected: str = "",
+        user: AdminUser = Depends(current_user),
+    ):
+        """The next page of the users list, as HTML rows for the page's script to append."""
+        api_business = settings.api_business_id_for(user.business_id)
+        if api_business is None:
+            return HTMLResponse("", status_code=404)
+        try:
+            page = conversations.conversations(
+                api_business, cursor=cursor or None, q=q.strip() or None, limit=CHATS_PAGE_SIZE
+            )
+        except ConversationsUnavailable:
+            log.exception("conversations API unavailable")
+            return HTMLResponse("", status_code=503)
+        resp = render(request, "chats/_rows.html", page=page, q=q.strip(), selected_id=selected)
+        resp.headers["X-Chats-Fragment"] = "rows"
+        return resp
+
+    @app.get("/chats/media/{media_id}")
+    def chats_media(media_id: str, user: AdminUser = Depends(current_user)):
+        """Open a message's media: redirect to its signed URL, or stream it from the API."""
+        api_business = settings.api_business_id_for(user.business_id)
+        if api_business is None:
+            return HTMLResponse("Media not found.", status_code=404)
+        try:
+            media = conversations.media(api_business, media_id)
+            url = str(media.get("url") or "")
+            if url.startswith(("https://", "http://")):
+                return RedirectResponse(url, status_code=302)
+            upstream = conversations.open_media(url)
+        except ConversationNotFound:
+            return HTMLResponse("Media not found.", status_code=404)
+        except MediaNotReady:
+            return HTMLResponse("This file is still downloading. Try again shortly.", status_code=409)
+        except ConversationsUnavailable:
+            log.exception("media unavailable media_id=%s", media_id)
+            return HTMLResponse("Media is unavailable right now.", status_code=503)
+        headers = {"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"}
+        filename = media.get("filename")
+        if filename:
+            headers["Content-Disposition"] = f"inline; filename*=UTF-8''{quote(filename)}"
+        return StreamingResponse(
+            upstream.iter_bytes(),
+            media_type=upstream.headers.get("content-type") or media.get("mime_type")
+            or "application/octet-stream",
+            headers=headers,
+            background=BackgroundTask(upstream.close),
+        )
+
+    @app.get("/chats/{conversation_id}", response_class=HTMLResponse)
+    def chat_page(
+        request: Request, conversation_id: str, q: str = "",
+        user: AdminUser = Depends(current_user),
+    ):
+        return chats_view(request, user, conversation_id, q.strip())
+
+    @app.get("/chats/{conversation_id}/_older", response_class=HTMLResponse)
+    def chat_older(
+        request: Request, conversation_id: str, cursor: str = "",
+        user: AdminUser = Depends(current_user),
+    ):
+        """The page of messages before `cursor`, as HTML for the page's script to prepend."""
+        api_business = settings.api_business_id_for(user.business_id)
+        if api_business is None or not cursor:
+            return HTMLResponse("", status_code=404)
+        try:
+            page = conversations.messages(
+                api_business, conversation_id, cursor=cursor, limit=MESSAGES_PAGE_SIZE
+            )
+        except ConversationNotFound:
+            return HTMLResponse("", status_code=404)
+        except ConversationsUnavailable:
+            log.exception("conversations API unavailable")
+            return HTMLResponse("", status_code=503)
+        resp = render(
+            request, "chats/_messages.html", messages=page, conversation_id=conversation_id
+        )
+        resp.headers["X-Chats-Fragment"] = "messages"
+        return resp
+
+    def chats_view(request: Request, user: AdminUser, conversation_id: str | None, q: str):
+        """The three-panel page: users list, the selected user's messages, and their details."""
+        api_business = settings.api_business_id_for(user.business_id)
+        ctx: dict = {"q": q, "selected_id": conversation_id, "selected": None, "messages": None}
+        if api_business is None:
+            return chats_render(request, not_connected=True, **ctx)
+        try:
+            ctx["page"] = conversations.conversations(api_business, q=q or None, limit=CHATS_PAGE_SIZE)
+        except ConversationsUnavailable:
+            log.exception("conversations API unavailable")
+            return chats_render(request, 503, unavailable=True, **ctx)
+        if conversation_id is None:
+            return chats_render(request, **ctx)
+        try:
+            ctx["selected"] = conversations.conversation(api_business, conversation_id)
+            ctx["messages"] = conversations.messages(
+                api_business, conversation_id, limit=MESSAGES_PAGE_SIZE
+            )
+        except ConversationNotFound:
+            ctx["selected"] = ctx["messages"] = None
+            return chats_render(request, 404, not_found=True, **ctx)
+        except ConversationsUnavailable:
+            log.exception("conversations API unavailable conversation_id=%s", conversation_id)
+            ctx["selected"] = ctx["messages"] = None
+            return chats_render(request, 503, chat_unavailable=True, **ctx)
+        return chats_render(request, **ctx)
 
     # ----- Webhook log (WIZ-24) -----
 

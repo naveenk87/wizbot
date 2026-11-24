@@ -1,0 +1,22 @@
+{#- One page of the users list (WIZ-27). Used by page.html and returned alone by /chats/_rows.
+    The last item is a "load more" sentinel the page's script follows on scroll. -#}
+{%- set qs = ('?q=' ~ (q | urlencode)) if q else '' -%}
+{%- for c in page.items %}
+<li class="chat-row{{ ' is-active' if c.id == selected_id }}" data-id="{{ c.id }}">
+  <a href="/chats/{{ c.id }}{{ qs }}"{% if c.id == selected_id %} aria-current="page"{% endif %}>
+    <span class="avatar avatar-sm" aria-hidden="true">{{ c.contact | initial }}</span>
+    <span class="chat-row-main">
+      <span class="chat-row-top">
+        <span class="chat-row-name">{{ c.contact | display_name }}</span>
+        {% if c.last_message_at %}<time class="chat-row-time" datetime="{{ c.last_message_at | iso }}" data-format="list">{{ c.last_message_at | list_time }}</time>{% endif %}
+      </span>
+      <span class="chat-row-preview">{{ c.last_message | preview }}</span>
+    </span>
+  </a>
+</li>
+{%- endfor %}
+{%- if page.next_cursor %}
+<li class="more" data-more="/chats/_rows?cursor={{ page.next_cursor | urlencode }}{{ ('&q=' ~ (q | urlencode)) if q }}{{ ('&selected=' ~ (selected_id | urlencode)) if selected_id }}">
+  <button type="button" class="btn-link">Load more</button>
+</li>
+{%- endif %}

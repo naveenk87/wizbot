@@ -2,8 +2,8 @@
 
 Purpose:
     One frozen Settings object for the admin app: environment, database, session cookie, login
-    rate limits and who may read the webhook call log, with a check that production has a real
-    session secret.
+    rate limits, who may read the webhook call log, and how to reach the messaging API for the
+    Chats page (WIZ-27), with a check that production has a real session secret.
 
 How it is used:
     wizbot_admin.main.create_app uses Settings.from_env() unless it is given Settings (tests
@@ -13,7 +13,9 @@ Contents:
     DEV_ENVS: environments allowed to run without SESSION_SECRET and secure cookies.
     Settings: the settings; from_env() reads them, validate() checks the session secret,
     effective_session_secret falls back to a development-only secret, and
-    can_view_webhook_log(email) decides who sees the Webhook log page.
+    can_view_webhook_log(email) decides who sees the Webhook log page, and
+    api_business_id_for(business_id) maps an admin business to the API's business id.
+    parse_business_map(raw): reads CHATS_BUSINESS_MAP.
 """
 
 from __future__ import annotations
@@ -35,6 +37,16 @@ def _int(name: str, default: int) -> int:
     return int(raw) if raw.strip() else default
 
 
+def parse_business_map(raw: str) -> tuple[tuple[str, str], ...]:
+    """Parse "admin-id=api-id,admin-id=api-id" into pairs, skipping blanks and malformed parts."""
+    pairs = []
+    for part in raw.split(","):
+        admin_id, sep, api_id = part.partition("=")
+        if sep and admin_id.strip() and api_id.strip():
+            pairs.append((admin_id.strip(), api_id.strip()))
+    return tuple(pairs)
+
+
 @dataclass(frozen=True)
 class Settings:
     """Admin app settings. Build with from_env(), or directly in tests."""
@@ -53,6 +65,15 @@ class Settings:
     # Admins allowed to see the webhook log. Empty: everyone in development and test, nobody
     # elsewhere, until connecting WhatsApp (WIZ-3) ties each number to one business.
     webhook_log_admin_emails: frozenset[str] = frozenset()
+    # The messaging API (services/api) that serves conversations and messages (WIZ-11, WIZ-27).
+    api_base_url: str = "http://localhost:8000"
+    # One of the API's API_SERVICE_KEYS. The admin checks its own session, then calls the API.
+    api_service_key: str = ""
+    # Admin businesses.id -> the API's business_id, until connecting WhatsApp (WIZ-3) stores it.
+    chats_business_map: tuple[tuple[str, str], ...] = ()
+    # In development and test only, businesses missing from the map use this API business id
+    # (the API's WHATSAPP_BUSINESS_ID). Elsewhere an unmapped business sees no chats.
+    chats_fallback_business_id: str = "default"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -85,6 +106,12 @@ class Settings:
                 for e in os.environ.get("WEBHOOK_LOG_ADMIN_EMAILS", "").split(",")
                 if e.strip()
             ),
+            api_base_url=(os.environ.get("API_BASE_URL") or cls.api_base_url).rstrip("/"),
+            api_service_key=os.environ.get("API_SERVICE_KEY", ""),
+            chats_business_map=parse_business_map(os.environ.get("CHATS_BUSINESS_MAP", "")),
+            chats_fallback_business_id=os.environ.get("CHATS_FALLBACK_BUSINESS_ID")
+            or os.environ.get("WHATSAPP_BUSINESS_ID")
+            or cls.chats_fallback_business_id,
         )
 
     def validate(self) -> None:
@@ -105,6 +132,15 @@ class Settings:
         if self.webhook_log_admin_emails:
             return email.strip().lower() in self.webhook_log_admin_emails
         return self.app_env in DEV_ENVS
+
+    def api_business_id_for(self, business_id: str) -> str | None:
+        """The API's business id for this admin business, or None if it has no chats yet."""
+        for admin_id, api_id in self.chats_business_map:
+            if admin_id == business_id:
+                return api_id
+        if self.app_env in DEV_ENVS and self.chats_fallback_business_id:
+            return self.chats_fallback_business_id
+        return None
 
     @property
     def effective_session_secret(self) -> str:

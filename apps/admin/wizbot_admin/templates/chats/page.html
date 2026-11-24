@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{#- Chats (WIZ-27): users on the left, the selected user's messages in the middle, their details
+    on the right. On narrow screens each panel is its own view. -#}
+{% block title %}{% if selected %}{{ selected.contact | display_name }} · {% endif %}Chats · WizBot admin{% endblock %}
+{% block main_class %}page page-chats{% endblock %}
+{% block content %}
+{%- set qs = ('?q=' ~ (q | urlencode)) if q else '' -%}
+<section class="chats{{ ' has-selection' if selected_id }}" data-chats>
+  <nav class="pane pane-list" aria-label="Chats">
+    <header class="pane-head">
+      <a class="icon-btn" href="/" aria-label="Dashboard">&larr;</a>
+      <h1 class="pane-title">Chats</h1>
+    </header>
+    <form class="chat-search" method="get" action="{{ '/chats/' ~ selected_id if selected and not not_found else '/chats' }}" role="search">
+      <input type="search" name="q" value="{{ q }}" placeholder="Search name or number" aria-label="Search chats">
+    </form>
+    {% if not_connected %}
+    <p class="pane-empty">Chats appear here once WhatsApp is connected for this business.</p>
+    {% elif unavailable %}
+    <div class="pane-empty" role="alert">
+      <p>Couldn't load chats.</p>
+      <a class="btn btn-small" href="{{ request.url.path }}{{ qs }}">Retry</a>
+    </div>
+    {% elif not page.items %}
+    <p class="pane-empty">{{ 'No chats match "' ~ q ~ '".' if q else 'No chats yet' }}</p>
+    {% else %}
+    <ul class="chat-list" data-list>
+      {% include "chats/_rows.html" %}
+    </ul>
+    {% endif %}
+  </nav>
+
+  <section class="pane pane-conversation" aria-label="Conversation">
+    {% if selected %}
+    <header class="pane-head conversation-head">
+      <a class="icon-btn back-btn" href="/chats{{ qs }}" aria-label="Back to chats">&larr;</a>
+      <a class="conversation-who" href="#details" title="Contact info">
+        <span class="avatar avatar-sm" aria-hidden="true">{{ selected.contact | initial }}</span>
+        <span>
+          <span class="pane-title">{{ selected.contact | display_name }}</span>
+          {% if selected.contact.name %}<span class="conversation-sub">{{ selected.contact.wa_id | format_number }}</span>{% endif %}
+        </span>
+      </a>
+      <a class="btn-link details-open" href="#details">Details</a>
+    </header>
+    {% if messages.items or messages.next_cursor %}
+    <ol class="messages" data-messages>
+      {% with conversation_id = selected.id %}{% include "chats/_messages.html" %}{% endwith %}
+    </ol>
+    {% else %}
+    <p class="pane-empty">No messages in this chat yet.</p>
+    {% endif %}
+    {% elif not_found %}
+    <header class="pane-head conversation-head">
+      <a class="icon-btn back-btn" href="/chats{{ qs }}" aria-label="Back to chats">&larr;</a>
+    </header>
+    <div class="pane-empty"><h2>Chat not found</h2><p>It may belong to another business, or the link is wrong.</p></div>
+    {% elif chat_unavailable %}
+    <header class="pane-head conversation-head">
+      <a class="icon-btn back-btn" href="/chats{{ qs }}" aria-label="Back to chats">&larr;</a>
+    </header>
+    <div class="pane-empty" role="alert">
+      <p>Couldn't load this chat.</p>
+      <a class="btn btn-small" href="{{ request.url.path }}{{ qs }}">Retry</a>
+    </div>
+    {% else %}
+    <div class="pane-empty pane-pick"><p>Select a chat to see its messages.</p></div>
+    {% endif %}
+  </section>
+
+  <aside class="pane pane-details" id="details" aria-label="Contact info">
+    {% if selected %}{% with conversation = selected %}{% include "chats/_details.html" %}{% endwith %}{% endif %}
+  </aside>
+</section>
+<script src="/static/chats.js" defer></script>
+{% endblock %}

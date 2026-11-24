@@ -1,0 +1,165 @@
+"""An in-memory stand-in for the messaging API's conversation endpoints (WIZ-11).
+
+Purpose:
+    Lets the Chats page tests (WIZ-27) run without services/api. It answers the same paths with
+    the same JSON shapes, scoping, ordering and cursors that WIZ-11 documents, through an
+    httpx.MockTransport, and records every request so tests can check the auth headers.
+
+How it is used:
+    tests/test_chats.py builds a FakeConversationsApi, seeds it with add_contact() and
+    add_message(), and passes api.client() to create_app(conversations=...).
+
+Contents:
+    SERVICE_KEY: the key the fake accepts.
+    FakeConversationsApi: seed data plus a mock transport serving GET /v1/conversations,
+    /v1/conversations/{id}, /v1/conversations/{id}/messages, /v1/media/{id} and its content.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+
+from wizbot_admin.conversations import ConversationsClient
+
+SERVICE_KEY = "test-service-key"
+BASE = datetime(2026, 11, 24, 9, 0, tzinfo=timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+class FakeConversationsApi:
+    """Seedable fake of the WIZ-11 endpoints. Cursors are plain offsets, opaque to the admin."""
+
+    def __init__(self) -> None:
+        """Start empty and healthy."""
+        self.conversations: dict[str, dict] = {}
+        self.messages: dict[str, list[dict]] = {}
+        self.media: dict[str, dict] = {}
+        self.requests: list[httpx.Request] = []
+        self.fail = False  # every request returns 500
+        self._clock = BASE
+
+    def client(self) -> ConversationsClient:
+        """A ConversationsClient that talks to this fake."""
+        return ConversationsClient(
+            "http://api.test", SERVICE_KEY, transport=httpx.MockTransport(self.handle)
+        )
+
+    # ----- Seeding -----
+
+    def add_contact(self, business: str, wa_id: str, name: str | None = None) -> str:
+        """Add a contact and its conversation; returns the conversation id."""
+        cid = str(uuid.uuid4())
+        self.conversations[cid] = {
+            "business": business,
+            "id": cid,
+            "contact": {"id": str(uuid.uuid4()), "wa_id": wa_id, "name": name},
+            "created_at": _iso(self._clock),
+            "last_message_at": _iso(self._clock),
+        }
+        self.messages[cid] = []
+        return cid
+
+    def add_message(
+        self, conversation_id: str, text: str | None = "Hello", direction: str = "inbound",
+        type: str = "text", status: str | None = None, media: dict | None = None,
+        error: dict | None = None,
+    ) -> dict:
+        """Add a message a minute after the previous one, and bump the conversation."""
+        self._clock += timedelta(minutes=1)
+        msg = {
+            "id": str(uuid.uuid4()),
+            "conversation_id": conversation_id,
+            "direction": direction,
+            "type": type,
+            "text": text,
+            "sent_at": _iso(self._clock),
+            "status": status or ("received" if direction == "inbound" else "sent"),
+            "status_updated_at": None,
+            "error": error,
+            "media": None,
+        }
+        if media is not None:
+            media = {"id": str(uuid.uuid4()), "status": "stored", "mime_type": "image/jpeg",
+                     "filename": None, "size_bytes": 3, **media}
+            self.media[media["id"]] = {**media, "business": self.conversations[conversation_id]["business"]}
+            msg["media"] = {k: v for k, v in media.items() if k != "url"}
+        self.messages[conversation_id].append(msg)
+        self.conversations[conversation_id]["last_message_at"] = msg["sent_at"]
+        return msg
+
+    # ----- Serving -----
+
+    def _item(self, conv: dict) -> dict:
+        msgs = self.messages[conv["id"]]
+        last = msgs[-1] if msgs else None
+        return {
+            "id": conv["id"],
+            "contact": conv["contact"],
+            "last_message_at": conv["last_message_at"],
+            "created_at": conv["created_at"],
+            "last_message": (
+                {k: last[k] for k in ("id", "direction", "type", "text", "sent_at", "status")}
+                if last else None
+            ),
+        }
+
+    @staticmethod
+    def _page(items: list, params) -> dict:
+        limit = int(params.get("limit", 50))
+        start = int(params.get("cursor") or 0)
+        chunk = items[start:start + limit]
+        nxt = str(start + limit) if start + limit < len(items) else None
+        return {"items": chunk, "next_cursor": nxt}
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        """Answer one request the way the WIZ-11 API does."""
+        self.requests.append(request)
+        path = request.url.path
+        params = request.url.params
+        if path.startswith("/v1/media/") and path.endswith("/content"):
+            return httpx.Response(200, content=b"JPG", headers={"content-type": "image/jpeg"})
+        if self.fail:
+            return httpx.Response(500, json={"detail": "boom"})
+        if request.headers.get("authorization") != f"Bearer {SERVICE_KEY}":
+            return httpx.Response(401, json={"detail": "Not authenticated."})
+        business = request.headers.get("x-business-id")
+        if not business:
+            return httpx.Response(401, json={"detail": "Missing X-Business-Id."})
+        parts = path.strip("/").split("/")
+        if parts[:2] == ["v1", "conversations"]:
+            convs = [c for c in self.conversations.values() if c["business"] == business]
+            if len(parts) == 2:
+                q = (params.get("q") or "").lower()
+                if q:
+                    convs = [c for c in convs if q in c["contact"]["wa_id"]
+                             or q in (c["contact"]["name"] or "").lower()]
+                convs.sort(key=lambda c: (c["last_message_at"], c["id"]), reverse=True)
+                return httpx.Response(200, json=self._page([self._item(c) for c in convs], params))
+            conv = next((c for c in convs if c["id"] == parts[2]), None)
+            if conv is None:
+                return httpx.Response(404, json={"detail": "Not found."})
+            if len(parts) == 3:
+                return httpx.Response(200, json=self._item(conv))
+            if parts[3] == "messages":
+                msgs = list(self.messages[conv["id"]])
+                if params.get("order", "asc") == "desc":
+                    msgs.reverse()
+                return httpx.Response(200, json=self._page(msgs, params))
+        if parts[:2] == ["v1", "media"] and len(parts) == 3:
+            media = self.media.get(parts[2])
+            if media is None or media["business"] != business:
+                return httpx.Response(404, json={"detail": "Not found."})
+            if media["status"] != "stored":
+                return httpx.Response(409, json={"detail": "Not downloaded yet."})
+            url = media.get("url") or f"/v1/media/{media['id']}/content?expires=1&signature=x"
+            return httpx.Response(200, json={
+                "id": media["id"], "mime_type": media["mime_type"], "filename": media["filename"],
+                "size_bytes": media["size_bytes"], "url": url, "expires_at": _iso(BASE),
+            })
+        return httpx.Response(404, json={"detail": "Not found."})
