@@ -2,8 +2,9 @@
 
 Purpose:
     One frozen Settings object for the admin app: environment, database, session cookie, login
-    rate limits, who may read the webhook call log, and how to reach the messaging API for the
-    Chats page (WIZ-27), with a check that production has a real session secret.
+    rate limits, who may read the webhook call log, how to reach the messaging API for the
+    Chats page (WIZ-27), and the Knowledge page's text and file limits (WIZ-6), with a check
+    that production has a real session secret.
 
 How it is used:
     wizbot_admin.main.create_app uses Settings.from_env() unless it is given Settings (tests
@@ -74,6 +75,9 @@ class Settings:
     # In development and test only, businesses missing from the map use this API business id
     # (the API's WHATSAPP_BUSINESS_ID). Elsewhere an unmapped business sees no chats.
     chats_fallback_business_id: str = "default"
+    # Knowledge page (WIZ-6). KNOWLEDGE_MAX_TEXT_CHARS is shared with ingestion (WIZ-5).
+    knowledge_max_text_chars: int = 200_000
+    knowledge_max_file_bytes: int = 10 * 1024 * 1024
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -112,6 +116,8 @@ class Settings:
             chats_fallback_business_id=os.environ.get("CHATS_FALLBACK_BUSINESS_ID")
             or os.environ.get("WHATSAPP_BUSINESS_ID")
             or cls.chats_fallback_business_id,
+            knowledge_max_text_chars=_int("KNOWLEDGE_MAX_TEXT_CHARS", cls.knowledge_max_text_chars),
+            knowledge_max_file_bytes=_int("KNOWLEDGE_MAX_FILE_MB", 10) * 1024 * 1024,
         )
 
     def validate(self) -> None:

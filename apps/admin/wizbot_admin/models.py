@@ -13,6 +13,8 @@ Contents:
     Business: a tenant.
     AdminUser: a person who signs in to a business's admin, with an Argon2id password hash.
     AdminSession: a server-side session; only the HMAC of the cookie token is stored.
+    KnowledgeItem: one piece of knowledge a business added (WIZ-6), waiting for or done by the
+    ingestion pipeline (WIZ-5).
 """
 
 from __future__ import annotations
@@ -20,8 +22,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, String
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 
 def utcnow() -> datetime:
@@ -79,3 +81,31 @@ class AdminSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     user: Mapped[AdminUser] = relationship()
+
+
+class KnowledgeItem(Base):
+    """Knowledge a business added: pasted text, an uploaded file or a URL (WIZ-6).
+
+    The admin stores the content and status; the ingestion pipeline (WIZ-5) reads the content,
+    chunks and embeds it, and sets status to processing, then ready (with chunk_count) or
+    failed (with error). The content columns are deferred so listing items doesn't load them.
+    """
+
+    __tablename__ = "knowledge_items"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    business_id: Mapped[str] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(16))  # text | file | url
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|processing|ready|failed
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chunk_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    text: Mapped[str | None] = deferred(mapped_column(Text, nullable=True))
+    url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    file_data: Mapped[bytes | None] = deferred(mapped_column(LargeBinary, nullable=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

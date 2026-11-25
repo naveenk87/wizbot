@@ -1,0 +1,345 @@
+"""Knowledge items (WIZ-6): validation, storage and the hand-off to the ingestion pipeline.
+
+Purpose:
+    A business adds knowledge as pasted text, an uploaded file (PDF, DOCX, TXT) or a URL. This
+    module checks each submission against the limits (enforced here, on the server, whatever the
+    browser did), stores it as a knowledge_items row with status "pending", and hands it to the
+    ingestion pipeline. The pipeline (WIZ-5, not built yet) extracts the text, splits it into
+    chunks, embeds them into the vector database and reports back through record_result().
+
+How it is used:
+    routers/knowledge.py calls the validate_* functions, create_item, list_items, get_item,
+    delete_item and search. main.create_app puts a KnowledgePipeline on app.state.knowledge;
+    until WIZ-5 provides a real one it is NotConnectedPipeline. Tests pass their own fake.
+
+Contents:
+    KINDS, STATUSES, FILE_TYPES: the item types, statuses and accepted file types.
+    KnowledgeError: a submission that breaks a rule (message is shown to the admin).
+    PipelineUnavailable: the pipeline can't be reached (retrieval, removal).
+    RetrievedChunk: one chunk a test question matched.
+    KnowledgePipeline: the interface WIZ-5 implements (submit, remove, search).
+    NotConnectedPipeline: the stand-in until WIZ-5: items stay pending, search is unavailable.
+    normalise_text, count_chars, validate_title, validate_text, validate_url, validate_file.
+    create_item, list_items, get_item, delete_item, record_result, search, item_json.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import zipfile
+from dataclasses import dataclass
+from pathlib import PurePath
+from typing import Protocol
+from urllib.parse import urlsplit
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .models import KnowledgeItem, utcnow
+
+log = logging.getLogger("wizbot_admin")
+
+KINDS = ("text", "file", "url")
+STATUSES = ("pending", "processing", "ready", "failed")
+# Extension -> (label, content type). The file's first bytes are checked too, not only its name.
+FILE_TYPES = {
+    ".pdf": ("PDF", "application/pdf"),
+    ".docx": ("Word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ".txt": ("Text", "text/plain"),
+}
+TITLE_MAX = 200
+URL_MAX = 2048
+QUESTION_MAX = 1000
+SEARCH_LIMIT = 5
+
+
+class KnowledgeError(ValueError):
+    """A submission that breaks a rule. `status_code` is 413 for too large, else 422."""
+
+    def __init__(self, message: str, field: str, status_code: int = 422):
+        """Keep the message for the admin, the form field it is about, and the HTTP status."""
+        super().__init__(message)
+        self.message = message
+        self.field = field
+        self.status_code = status_code
+
+
+class PipelineUnavailable(RuntimeError):
+    """The ingestion pipeline or retrieval service can't be reached or isn't connected."""
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+    """One chunk the retrieval service matched: which item it came from, its text, its score."""
+
+    item_id: str
+    text: str
+    score: float | None = None
+
+
+class KnowledgePipeline(Protocol):
+    """What the admin needs from knowledge ingestion and retrieval (implemented by WIZ-5).
+
+    submit(item): queue a new item for extraction, chunking and embedding. Return quickly;
+        report progress later with record_result(db, item.id, status=..., chunk_count=...).
+        The item's content is on the row: `text`, `file_data` (+ filename, content_type) or `url`.
+    remove(item): delete every chunk of the item from the vector database. Raise
+        PipelineUnavailable if that can't be done, so the item is kept and can be retried.
+    search(business_id, question, limit): the top chunks for a question, only from this
+        business's items. Raise PipelineUnavailable if retrieval can't be reached.
+    """
+
+    def submit(self, item: KnowledgeItem) -> None:
+        """Queue `item` for ingestion."""
+
+    def remove(self, item: KnowledgeItem) -> None:
+        """Delete `item`'s chunks from the vector database."""
+
+    def search(self, business_id: str, question: str, limit: int) -> list[RetrievedChunk]:
+        """The top `limit` chunks matching `question` in this business's knowledge."""
+
+
+class NotConnectedPipeline:
+    """Stand-in until WIZ-5: items are stored and stay pending; nothing is indexed yet."""
+
+    def submit(self, item: KnowledgeItem) -> None:
+        """Nothing to queue to yet; the item waits as pending for WIZ-5 to pick it up."""
+        log.info("knowledge item %s stored; ingestion (WIZ-5) not connected", item.id)
+
+    def remove(self, item: KnowledgeItem) -> None:
+        """Nothing was ever indexed, so there is nothing to remove."""
+
+    def search(self, business_id: str, question: str, limit: int) -> list[RetrievedChunk]:
+        """Retrieval doesn't exist yet."""
+        raise PipelineUnavailable("Knowledge retrieval isn't connected yet.")
+
+
+def normalise_text(text: str) -> str:
+    """Use \\n line endings, as the browser's live count does (forms submit \\r\\n)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def count_chars(text: str) -> int:
+    """Characters as the limit counts them: Unicode code points, after normalise_text."""
+    return len(text)
+
+
+def validate_title(title: str | None, fallback: str = "") -> str:
+    """A trimmed title of at most TITLE_MAX characters; `fallback` when it is left empty."""
+    title = " ".join((title or "").split()) or " ".join(fallback.split())[:TITLE_MAX]
+    if not title:
+        raise KnowledgeError("Give this knowledge a title.", "title")
+    if len(title) > TITLE_MAX:
+        raise KnowledgeError(f"Keep the title to {TITLE_MAX} characters or fewer.", "title")
+    return title
+
+
+def validate_text(text: str | None, max_chars: int) -> str:
+    """The pasted text with \\n line endings, or KnowledgeError if empty or over `max_chars`."""
+    text = normalise_text(text or "")
+    if not text.strip():
+        raise KnowledgeError("Paste some text to add.", "text")
+    n = count_chars(text)
+    if n > max_chars:
+        raise KnowledgeError(
+            f"The text is {n:,} characters. The limit is {max_chars:,}; "
+            "split it into more than one item.",
+            "text",
+            413,
+        )
+    return text
+
+
+def validate_url(url: str | None) -> str:
+    """An http(s) URL with a host and no user name or password in it."""
+    url = (url or "").strip()
+    if not url:
+        raise KnowledgeError("Enter the web address to add.", "url")
+    if len(url) > URL_MAX:
+        raise KnowledgeError(f"Keep the address to {URL_MAX} characters or fewer.", "url")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        host = None
+        parts = None
+    if parts is None or parts.scheme not in {"http", "https"} or not host:
+        raise KnowledgeError("Enter a full web address starting with https:// or http://.", "url")
+    if parts.username or parts.password:
+        raise KnowledgeError("Leave the user name and password out of the address.", "url")
+    return url
+
+
+def _looks_like(ext: str, data: bytes) -> bool:
+    if ext == ".pdf":
+        return data.startswith(b"%PDF-")
+    if ext == ".docx":
+        if not data.startswith(b"PK\x03\x04"):
+            return False
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                return "word/document.xml" in zf.namelist()
+        except zipfile.BadZipFile:
+            return False
+    # .txt: UTF-8 text without NUL bytes.
+    if b"\x00" in data:
+        return False
+    try:
+        data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def validate_file(filename: str | None, data: bytes, max_bytes: int) -> tuple[str, str]:
+    """(safe filename, content type) for an accepted upload, or KnowledgeError.
+
+    `data` may be one byte longer than `max_bytes` (the caller reads max_bytes + 1) so an
+    oversized file is caught without reading all of it.
+    """
+    name = PurePath((filename or "").replace("\\", "/")).name.strip()
+    if not name:
+        raise KnowledgeError("Choose a file to upload.", "file")
+    ext = PurePath(name).suffix.lower()
+    accepted = ", ".join(label for label, _ in FILE_TYPES.values())
+    if ext not in FILE_TYPES:
+        raise KnowledgeError(
+            f"{name} isn't a supported file. Upload {accepted} (.pdf, .docx, .txt).", "file"
+        )
+    if len(data) > max_bytes:
+        raise KnowledgeError(
+            f"{name} is larger than the {max_bytes / 1024 / 1024:g} MB limit.", "file", 413
+        )
+    if not data:
+        raise KnowledgeError(f"{name} is empty.", "file")
+    if not _looks_like(ext, data):
+        raise KnowledgeError(f"{name} doesn't look like a {FILE_TYPES[ext][0]} file.", "file")
+    return name[:255], FILE_TYPES[ext][1]
+
+
+def create_item(
+    db: Session, pipeline: KnowledgePipeline, business_id: str, kind: str, title: str, **content
+) -> KnowledgeItem:
+    """Store a validated item as pending, then hand it to the pipeline.
+
+    `content` is text=..., or file_data=..., filename=..., content_type=..., or url=....
+    If the pipeline refuses it, the item is kept and marked failed with the reason.
+    """
+    item = KnowledgeItem(
+        business_id=business_id, kind=kind, title=title, status="pending", **content
+    )
+    if item.text is not None:
+        item.char_count = count_chars(item.text)
+    if item.file_data is not None:
+        item.size_bytes = len(item.file_data)
+    db.add(item)
+    db.commit()
+    try:
+        pipeline.submit(item)
+    except Exception:  # noqa: BLE001 - any failure to queue is shown on the item, not a 500
+        log.exception("knowledge item %s could not be queued", item.id)
+        record_result(
+            db,
+            item.id,
+            status="failed",
+            error="Couldn't start processing. Delete it and try again.",
+        )
+    db.refresh(item)
+    return item
+
+
+def list_items(db: Session, business_id: str) -> list[KnowledgeItem]:
+    """This business's items, newest first (content columns are not loaded)."""
+    stmt = (
+        select(KnowledgeItem)
+        .where(KnowledgeItem.business_id == business_id)
+        .order_by(KnowledgeItem.created_at.desc(), KnowledgeItem.id)
+    )
+    return list(db.scalars(stmt))
+
+
+def get_item(db: Session, business_id: str, item_id: str) -> KnowledgeItem | None:
+    """One item, only if it belongs to this business."""
+    stmt = select(KnowledgeItem).where(
+        KnowledgeItem.id == item_id, KnowledgeItem.business_id == business_id
+    )
+    return db.scalars(stmt).first()
+
+
+def delete_item(db: Session, pipeline: KnowledgePipeline, item: KnowledgeItem) -> None:
+    """Remove the item's chunks from the vector database, then the item.
+
+    Raises PipelineUnavailable (and keeps the item) if the chunks can't be removed.
+    """
+    pipeline.remove(item)
+    db.delete(item)
+    db.commit()
+
+
+def record_result(
+    db: Session,
+    item_id: str,
+    *,
+    status: str,
+    chunk_count: int | None = None,
+    error: str | None = None,
+) -> KnowledgeItem | None:
+    """For the pipeline (WIZ-5): set an item's status, chunk count and error. None if it's gone."""
+    if status not in STATUSES:
+        raise ValueError(f"unknown status {status!r}")
+    item = db.get(KnowledgeItem, item_id)
+    if item is None:
+        return None
+    item.status = status
+    item.chunk_count = chunk_count if status == "ready" else None
+    item.error = error if status == "failed" else None
+    item.updated_at = utcnow()
+    db.commit()
+    return item
+
+
+def search(db: Session, pipeline: KnowledgePipeline, business_id: str, question: str) -> list[dict]:
+    """Top chunks for a test question, each with its source item; only this business's items."""
+    chunks = pipeline.search(business_id, question, SEARCH_LIMIT)
+    ids = {c.item_id for c in chunks}
+    items = {}
+    if ids:
+        stmt = select(KnowledgeItem).where(
+            KnowledgeItem.business_id == business_id, KnowledgeItem.id.in_(ids)
+        )
+        items = {i.id: i for i in db.scalars(stmt)}
+    # Drop anything from another business or a deleted item, whatever the pipeline returned.
+    return [
+        {
+            "item_id": c.item_id,
+            "title": items[c.item_id].title,
+            "type": items[c.item_id].kind,
+            "text": c.text,
+            "score": c.score,
+        }
+        for c in chunks
+        if c.item_id in items
+    ]
+
+
+def item_json(item: KnowledgeItem, include_text: bool = False) -> dict:
+    """An item as JSON for /api/knowledge (file bytes are never included)."""
+    out = {
+        "id": item.id,
+        "title": item.title,
+        "type": item.kind,
+        "status": item.status,
+        "error": item.error,
+        "chunk_count": item.chunk_count,
+        "char_count": item.char_count,
+        "url": item.url,
+        "filename": item.filename,
+        "content_type": item.content_type,
+        "size_bytes": item.size_bytes,
+        "created_at": item.created_at.isoformat(),
+        "updated_at": item.updated_at.isoformat(),
+    }
+    if include_text and item.kind == "text":
+        out["text"] = item.text
+    return out

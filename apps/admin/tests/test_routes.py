@@ -10,7 +10,7 @@ How it is used:
 
 Contents:
     EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30,
-    plus routes added on purpose since (POST /theme, WIZ-31).
+    plus routes added on purpose since (the Knowledge page, WIZ-6; POST /theme, WIZ-31).
     test_route_list_unchanged, test_chats_static_paths_match_before_conversation_id,
     test_main_has_no_route_handlers.
 """
@@ -37,6 +37,15 @@ EXPECTED_ROUTES = [
     ("/webhook-log/{event_id}", ("GET",), "webhook_event_page"),
     ("/api/webhook-events", ("GET",), "api_webhook_events"),
     ("/api/webhook-events/{event_id}", ("GET",), "api_webhook_event"),
+    ("/knowledge", ("GET",), "knowledge_page"),  # WIZ-6
+    ("/knowledge", ("POST",), "knowledge_add"),
+    ("/knowledge/_rows", ("GET",), "knowledge_rows"),
+    ("/knowledge/{item_id}/delete", ("POST",), "knowledge_delete"),
+    ("/api/knowledge", ("GET",), "api_knowledge_list"),
+    ("/api/knowledge", ("POST",), "api_knowledge_create"),
+    ("/api/knowledge/search", ("POST",), "api_knowledge_search"),
+    ("/api/knowledge/{item_id}", ("GET",), "api_knowledge_get"),
+    ("/api/knowledge/{item_id}", ("DELETE",), "api_knowledge_delete"),
     ("/api/auth/signup", ("POST",), "api_signup"),
     ("/api/auth/login", ("POST",), "api_login"),
     ("/api/auth/logout", ("POST",), "api_logout"),
