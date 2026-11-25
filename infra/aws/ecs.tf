@@ -50,6 +50,8 @@ locals {
     MEDIA_STORAGE_BACKEND = "s3"
     MEDIA_S3_BUCKET       = aws_s3_bucket.media.bucket
     MEDIA_S3_REGION       = var.region
+    # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
+    OLLAMA_BASE_URL = local.ollama_url
   }
 
   api_secrets = merge(
@@ -61,13 +63,17 @@ locals {
     { for key, env in local.whatsapp_secret_keys : env => "${aws_secretsmanager_secret.whatsapp.arn}:${key}::" },
   )
 
-  admin_environment = {
-    APP_ENV               = var.environment
-    LOG_LEVEL             = var.log_level
-    ADMIN_BASE_URL        = "https://${local.admin_fqdn}"
-    SESSION_COOKIE_SECURE = "true"
-    FORWARDED_ALLOW_IPS   = "*"
-  }
+  # Models (WIZ-32): Ollama's URL and the model per task, see ollama.tf.
+  admin_environment = merge(
+    {
+      APP_ENV               = var.environment
+      LOG_LEVEL             = var.log_level
+      ADMIN_BASE_URL        = "https://${local.admin_fqdn}"
+      SESSION_COOKIE_SECURE = "true"
+      FORWARDED_ALLOW_IPS   = "*"
+    },
+    local.model_environment,
+  )
 
   admin_secrets = {
     DATABASE_URL    = aws_secretsmanager_secret.database_url.arn

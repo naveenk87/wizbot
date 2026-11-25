@@ -13,7 +13,7 @@ How it is used:
 
 Contents:
     create_app(settings, conversations, knowledge): build the app and set app.state (settings,
-    conversations, knowledge, engine, session_factory, webhook_log, account_limiter, ip_limiter).
+    conversations, knowledge, models, engine, session_factory, webhook_log, the rate limiters).
     app: the module-level app, created from the environment on first access.
 
 Layout (WIZ-30):
@@ -22,7 +22,7 @@ Layout (WIZ-30):
     knowledge (/knowledge..., /api/knowledge...).
     middleware.py: the auth guard and PUBLIC_PATHS. deps.py: get_db, current_user.
     sessions.py: session cookie, rate limits, log-in. templating.py: templates and render().
-    db.py: make_engine. ingestion/: knowledge ingestion and retrieval (WIZ-5).
+    db.py: make_engine. ingestion/: knowledge ingestion (WIZ-5). ai/: model registry (WIZ-32).
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import sessionmaker
 
+from .ai import load_registry, use_registry
 from .config import Settings
 from .conversations import ConversationsClient
 from .db import make_engine
@@ -71,8 +72,8 @@ def create_app(
     )
 
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
-    # Knowledge ingestion and retrieval (WIZ-5), or NotConnectedPipeline without a provider.
-    knowledge = knowledge or build_pipeline(settings)
+    use_registry(models := load_registry(settings))  # WIZ-32 models; bad config stops start-up
+    knowledge = knowledge or build_pipeline(settings, models)
     call_hook(knowledge, "attach", engine, session_factory)
 
     @asynccontextmanager
@@ -81,6 +82,7 @@ def create_app(
         yield
         conversations.close()
         call_hook(knowledge, "close")
+        models.close()
 
     app = FastAPI(
         title="WizBot admin", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
@@ -88,6 +90,7 @@ def create_app(
     app.state.settings = settings
     app.state.conversations = conversations
     app.state.knowledge = knowledge
+    app.state.models = models
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.webhook_log = WebhookLogReader(log_engine)

@@ -3,19 +3,24 @@
 Purpose:
     Keeps the embedding model behind a small interface so it can be swapped. An Embedder turns
     chunk texts and questions into vectors and brings the tokenizer that chunk sizes are
-    measured with. Two providers are built in:
+    measured with. Three providers are built in:
+    - "ollama" (WIZ-32): a model served by Ollama, called through LangChain's OllamaEmbeddings.
+      The default registry uses nomic-embed-text:latest (768 dimensions).
     - "openai": any OpenAI-compatible POST {base}/embeddings endpoint (OpenAI, Azure OpenAI
-      behind a gateway, a local server such as Ollama or LiteLLM). Default model
-      text-embedding-3-small, 1536 dimensions, tokens counted with tiktoken.
+      behind a gateway, LiteLLM). Default model text-embedding-3-small, 1536 dimensions, tokens
+      counted with tiktoken.
     - "hashing": a local, offline embedder that hashes words and word pairs into a vector. It
       needs no key and is deterministic, which suits development and tests, but its search
-      quality is far below a real model, so it is never chosen outside development unless
-      EMBEDDING_PROVIDER=hashing is set.
+      quality is far below a real model, so use it only where search quality doesn't matter.
+    PrefixedEmbedder adds the task prefixes some models expect (nomic-embed-text wants
+    "search_document: " before chunks and "search_query: " before questions).
 
 How it is used:
-    ingestion.build_pipeline calls make_embedder(settings). The pipeline calls
+    The model registry (wizbot_admin.ai) builds the embedder for a task from its config;
+    ingestion.build_pipeline asks it for get_embedder("knowledge"). The pipeline calls
     embed_documents() for chunks, embed_query() for questions, and passes .tokenizer to the
-    Chunker. Tests use HashingEmbedder, or OpenAIEmbedder on an httpx.MockTransport.
+    Chunker. Tests use HashingEmbedder, or OpenAIEmbedder and OllamaEmbedder on an
+    httpx.MockTransport.
 
 Contents:
     EmbeddingError: the provider failed or returned something unusable.
@@ -23,8 +28,8 @@ Contents:
     ApproxTokenizer: a regex tokenizer (about one token per short word piece or punctuation).
     TiktokenTokenizer: the OpenAI tokenizer; make_tokenizer() falls back to ApproxTokenizer.
     Embedder: the interface (name, dimensions, tokenizer, embed_documents, embed_query).
-    HashingEmbedder, OpenAIEmbedder: the built-in providers.
-    make_embedder(settings): the provider the settings ask for, or None when none is set.
+    HashingEmbedder, OpenAIEmbedder, OllamaEmbedder: the built-in providers.
+    PrefixedEmbedder: wraps an embedder to prefix document and query texts.
 """
 
 from __future__ import annotations
@@ -34,12 +39,9 @@ import logging
 import math
 import re
 import time
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 import httpx
-
-if TYPE_CHECKING:
-    from ..config import Settings
 
 log = logging.getLogger("wizbot_admin.ingestion")
 
@@ -247,23 +249,95 @@ class OpenAIEmbedder:
         return self._post([text])[0]
 
 
-def make_embedder(settings: Settings) -> Embedder | None:
-    """The provider EMBEDDING_PROVIDER names. Empty: hashing in development, else None."""
-    provider = settings.embedding_provider.strip().lower()
-    if not provider:
-        if settings.app_env != "development":
-            return None
-        provider = "hashing"
-    if provider == "hashing":
-        return HashingEmbedder(settings.embedding_dimensions or 384)
-    if provider == "openai":
-        if not settings.embedding_api_key and "api.openai.com" in settings.embedding_api_base_url:
-            raise RuntimeError("EMBEDDING_API_KEY is required for EMBEDDING_PROVIDER=openai")
-        return OpenAIEmbedder(
-            settings.embedding_api_key,
-            model=settings.embedding_model,
-            dimensions=settings.embedding_dimensions or 1536,
-            base_url=settings.embedding_api_base_url,
-            send_dimensions=settings.embedding_send_dimensions,
+class OllamaEmbedder:
+    """A model served by Ollama, through LangChain's OllamaEmbeddings (POST /api/embed)."""
+
+    def __init__(
+        self,
+        model: str = "nomic-embed-text:latest",
+        dimensions: int = 768,
+        base_url: str = "http://localhost:11434",
+        *,
+        timeout: float = 120.0,
+        batch_size: int = 32,
+        num_ctx: int | None = None,
+        transport: httpx.BaseTransport | None = None,
+        tokenizer: Tokenizer | None = None,
+    ):
+        """`dimensions` is checked against every vector Ollama returns."""
+        from langchain_ollama import OllamaEmbeddings
+
+        self.name = model
+        self.dimensions = dimensions
+        self.tokenizer = tokenizer or ApproxTokenizer()
+        self._batch_size = batch_size
+        client_kwargs: dict = {"timeout": timeout}
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        self.langchain = OllamaEmbeddings(
+            model=model, base_url=base_url, num_ctx=num_ctx, client_kwargs=client_kwargs
         )
-    raise RuntimeError(f"unknown EMBEDDING_PROVIDER {settings.embedding_provider!r}")
+
+    def _embed(self, texts: list[str]) -> list[list[float]]:
+        import ollama
+
+        try:
+            vectors = self.langchain.embed_documents(texts)
+        except ollama.ResponseError as exc:
+            raise EmbeddingError(
+                f"Ollama returned {exc.status_code} for {self.name}: {exc.error}"
+            ) from exc
+        except (ConnectionError, httpx.HTTPError) as exc:
+            raise EmbeddingError(f"Ollama request failed: {exc}") from exc
+        except (KeyError, TypeError, ValueError) as exc:
+            raise EmbeddingError("Ollama returned an unexpected response") from exc
+        if len(vectors) != len(texts) or any(len(v) != self.dimensions for v in vectors):
+            raise EmbeddingError(
+                f"expected {len(texts)} vectors of {self.dimensions} dimensions from {self.name}"
+            )
+        return [[float(x) for x in v] for v in vectors]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Vectors for `texts`, `batch_size` per request."""
+        out: list[list[float]] = []
+        for i in range(0, len(texts), self._batch_size):
+            out.extend(self._embed(texts[i : i + self._batch_size]))
+        return out
+
+    def embed_query(self, text: str) -> list[float]:
+        """The vector for one question."""
+        return self._embed([text])[0]
+
+    def close(self) -> None:
+        """Close LangChain's HTTP client."""
+        client = getattr(self.langchain, "_client", None)
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+
+
+class PrefixedEmbedder:
+    """Adds task prefixes to the texts another embedder sees (same name, dimensions, tokenizer)."""
+
+    def __init__(self, inner: Embedder, document_prefix: str = "", query_prefix: str = ""):
+        """Chunks get `document_prefix`, questions get `query_prefix`."""
+        self.inner = inner
+        self.name = inner.name
+        self.dimensions = inner.dimensions
+        self.tokenizer = inner.tokenizer
+        self.document_prefix = document_prefix
+        self.query_prefix = query_prefix
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """The inner embedder's vectors for the prefixed chunk texts."""
+        return self.inner.embed_documents([self.document_prefix + t for t in texts])
+
+    def embed_query(self, text: str) -> list[float]:
+        """The inner embedder's vector for the prefixed question."""
+        return self.inner.embed_query(self.query_prefix + text)
+
+    def close(self) -> None:
+        """Close the inner embedder if it holds a client."""
+        close = getattr(self.inner, "close", None)
+        if callable(close):
+            close()

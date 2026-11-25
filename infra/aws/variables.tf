@@ -170,3 +170,53 @@ variable "whatsapp_business_id" {
   type        = string
   default     = "default"
 }
+
+# --- Models (WIZ-32) ---
+
+variable "ollama_image" {
+  description = "Ollama container image (from Docker Hub). Pin a version, e.g. ollama/ollama:0.13.0, for repeatable deploys."
+  type        = string
+  default     = "ollama/ollama:latest"
+}
+
+variable "ollama_cpu" {
+  description = "Fargate CPU units for the Ollama task (no GPU on Fargate; models run on CPU)."
+  type        = number
+  default     = 4096
+}
+
+variable "ollama_memory" {
+  description = "Fargate memory (MiB) for the Ollama task. 8 GB fits nomic-embed-text plus a 4B model."
+  type        = number
+  default     = 8192
+}
+
+variable "ollama_models" {
+  description = "Models the Ollama task pulls on start. Must include every Ollama model the admin config uses."
+  type        = list(string)
+  default     = ["nomic-embed-text:latest", "qwen3:4b-instruct"]
+}
+
+variable "ollama_keep_alive" {
+  description = "OLLAMA_KEEP_ALIVE: how long a model stays loaded after a request (-1 keeps it loaded)."
+  type        = string
+  default     = "24h"
+}
+
+variable "ollama_timeout_seconds" {
+  description = "OLLAMA_TIMEOUT_SECONDS for the admin's Ollama requests."
+  type        = number
+  default     = 120
+}
+
+variable "knowledge_embedding_model" {
+  description = "MODEL_EMBEDDING_KNOWLEDGE for the admin (provider:model). Changing its dimensions needs the re-embed step in apps/admin/README.md."
+  type        = string
+  default     = "ollama:nomic-embed-text:latest"
+}
+
+variable "chat_reply_model" {
+  description = "MODEL_LLM_CHAT_REPLY for the admin (provider:model)."
+  type        = string
+  default     = "ollama:qwen3:4b-instruct"
+}

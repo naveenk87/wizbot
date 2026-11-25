@@ -9,7 +9,8 @@ How it is used:
 
 Contents:
     PASSWORD: a valid password for test accounts.
-    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite).
+    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite, and no knowledge
+    embedding model, so nothing calls Ollama unless a test configures a model).
     app, client: the app, and a TestClient that doesn't follow redirects.
     signup: a function that signs up through the JSON API.
 """
@@ -32,6 +33,8 @@ def make_settings(**overrides) -> Settings:
         login_rate_limit_attempts=5,
         login_rate_limit_window_seconds=300,
         login_rate_limit_ip_attempts=30,
+        # The default registry embeds with Ollama; tests opt in to a model explicitly.
+        model_overrides=(("MODEL_EMBEDDING_KNOWLEDGE", "none"),),
     )
     base.update(overrides)
     return Settings(**base)

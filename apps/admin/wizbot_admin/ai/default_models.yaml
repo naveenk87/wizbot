@@ -1,0 +1,29 @@
+# Default model registry (WIZ-32): which provider and model each task uses.
+#
+# Code asks for a model by task: get_embedder("knowledge"), get_llm("chat_reply"). To change a
+# model, point MODELS_CONFIG at your own copy of this file, or override one task with an
+# environment variable: MODEL_<KIND>_<TASK>=provider:model, for example
+#   MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct
+#   MODEL_EMBEDDING_KNOWLEDGE=openai:text-embedding-3-small
+# See apps/admin/README.md ("Models") for every option and which setting wins.
+
+embedding:
+  # Knowledge base chunks and the questions searched against them (WIZ-5). nomic-embed-text
+  # gives 768-dimension vectors and expects these task prefixes.
+  knowledge:
+    provider: ollama
+    model: nomic-embed-text:latest
+    dimensions: 768
+    document_prefix: "search_document: "
+    query_prefix: "search_query: "
+
+llm:
+  # Answers to WhatsApp customers (WIZ-12, WIZ-26 build on this).
+  chat_reply:
+    provider: ollama
+    model: qwen3:4b-instruct
+    temperature: 0.2
+  # Short summaries, e.g. of a conversation or a knowledge item.
+  summarise:
+    provider: ollama
+    model: qwen3:4b-instruct
