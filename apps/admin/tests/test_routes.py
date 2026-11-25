@@ -9,7 +9,8 @@ How it is used:
     changes a route on purpose, update EXPECTED_ROUTES in the same change.
 
 Contents:
-    EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30.
+    EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30,
+    plus routes added on purpose since (POST /theme, WIZ-31).
     test_route_list_unchanged, test_chats_static_paths_match_before_conversation_id,
     test_main_has_no_route_handlers.
 """
@@ -40,6 +41,7 @@ EXPECTED_ROUTES = [
     ("/api/auth/login", ("POST",), "api_login"),
     ("/api/auth/logout", ("POST",), "api_logout"),
     ("/api/me", ("GET",), "api_me"),
+    ("/theme", ("POST",), "theme_submit"),  # WIZ-31
 ]
 
 
@@ -60,7 +62,7 @@ def _flatten(routes):
 
 
 def test_route_list_unchanged(app):
-    """Every path, method and handler name, in order, matches the list from before WIZ-30."""
+    """Every path, method and handler name, in order, matches EXPECTED_ROUTES."""
     assert _flatten(app.routes) == EXPECTED_ROUTES
 
 
