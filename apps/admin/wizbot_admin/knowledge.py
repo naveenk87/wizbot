@@ -4,21 +4,26 @@ Purpose:
     A business adds knowledge as pasted text, an uploaded file (PDF, DOCX, TXT) or a URL. This
     module checks each submission against the limits (enforced here, on the server, whatever the
     browser did), stores it as a knowledge_items row with status "pending", and hands it to the
-    ingestion pipeline. The pipeline (WIZ-5, not built yet) extracts the text, splits it into
-    chunks, embeds them into the vector database and reports back through record_result().
+    ingestion pipeline. The pipeline (WIZ-5, wizbot_admin.ingestion) extracts the text, splits
+    it into chunks, embeds them into the vector database and reports back through
+    record_result().
 
 How it is used:
     routers/knowledge.py calls the validate_* functions, create_item, list_items, get_item,
-    delete_item and search. main.create_app puts a KnowledgePipeline on app.state.knowledge;
-    until WIZ-5 provides a real one it is NotConnectedPipeline. Tests pass their own fake.
+    delete_item and search. main.create_app puts a KnowledgePipeline on app.state.knowledge:
+    ingestion.IngestionPipeline when an embedding provider is configured, otherwise
+    NotConnectedPipeline. Tests pass their own fake or an inline IngestionPipeline.
 
 Contents:
     KINDS, STATUSES, FILE_TYPES: the item types, statuses and accepted file types.
     KnowledgeError: a submission that breaks a rule (message is shown to the admin).
     PipelineUnavailable: the pipeline can't be reached (retrieval, removal).
     RetrievedChunk: one chunk a test question matched.
-    KnowledgePipeline: the interface WIZ-5 implements (submit, remove, search).
-    NotConnectedPipeline: the stand-in until WIZ-5: items stay pending, search is unavailable.
+    KnowledgePipeline: the interface ingestion implements (submit, remove, search; optional
+    attach, start, close hooks that create_app calls when present).
+    call_hook(pipeline, name, *args): run an optional hook.
+    NotConnectedPipeline: used when no embedding provider is set: items stay pending, search is
+    unavailable.
     normalise_text, count_chars, validate_title, validate_text, validate_url, validate_file.
     create_item, list_items, get_item, delete_item, record_result, search, item_json.
 """
@@ -71,11 +76,13 @@ class PipelineUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class RetrievedChunk:
-    """One chunk the retrieval service matched: which item it came from, its text, its score."""
+    """One chunk retrieval matched: its item, text, score, and heading or page if known."""
 
     item_id: str
     text: str
     score: float | None = None
+    heading: str | None = None
+    page: int | None = None
 
 
 class KnowledgePipeline(Protocol):
@@ -88,6 +95,10 @@ class KnowledgePipeline(Protocol):
         PipelineUnavailable if that can't be done, so the item is kept and can be retried.
     search(business_id, question, limit): the top chunks for a question, only from this
         business's items. Raise PipelineUnavailable if retrieval can't be reached.
+
+    Optional hooks, called by main.create_app when the pipeline has them:
+    attach(engine, session_factory) once the database exists; start() when the app starts
+    (e.g. resume items left pending); close() when it stops.
     """
 
     def submit(self, item: KnowledgeItem) -> None:
@@ -101,11 +112,11 @@ class KnowledgePipeline(Protocol):
 
 
 class NotConnectedPipeline:
-    """Stand-in until WIZ-5: items are stored and stay pending; nothing is indexed yet."""
+    """No embedding provider configured: items are stored and stay pending; nothing is indexed."""
 
     def submit(self, item: KnowledgeItem) -> None:
-        """Nothing to queue to yet; the item waits as pending for WIZ-5 to pick it up."""
-        log.info("knowledge item %s stored; ingestion (WIZ-5) not connected", item.id)
+        """Nothing to queue to; the item waits as pending until a provider is configured."""
+        log.info("knowledge item %s stored; no EMBEDDING_PROVIDER, so not ingested", item.id)
 
     def remove(self, item: KnowledgeItem) -> None:
         """Nothing was ever indexed, so there is nothing to remove."""
@@ -113,6 +124,13 @@ class NotConnectedPipeline:
     def search(self, business_id: str, question: str, limit: int) -> list[RetrievedChunk]:
         """Retrieval doesn't exist yet."""
         raise PipelineUnavailable("Knowledge retrieval isn't connected yet.")
+
+
+def call_hook(pipeline: KnowledgePipeline, name: str, *args) -> None:
+    """Call the pipeline's optional attach/start/close hook if it has one."""
+    hook = getattr(pipeline, name, None)
+    if callable(hook):
+        hook(*args)
 
 
 def normalise_text(text: str) -> str:
@@ -285,7 +303,7 @@ def record_result(
     chunk_count: int | None = None,
     error: str | None = None,
 ) -> KnowledgeItem | None:
-    """For the pipeline (WIZ-5): set an item's status, chunk count and error. None if it's gone."""
+    """For the pipeline: set an item's status, chunk count and error. None if it's gone."""
     if status not in STATUSES:
         raise ValueError(f"unknown status {status!r}")
     item = db.get(KnowledgeItem, item_id)
@@ -317,6 +335,8 @@ def search(db: Session, pipeline: KnowledgePipeline, business_id: str, question:
             "type": items[c.item_id].kind,
             "text": c.text,
             "score": c.score,
+            "heading": c.heading,
+            "page": c.page,
         }
         for c in chunks
         if c.item_id in items

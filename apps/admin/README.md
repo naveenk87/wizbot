@@ -1,12 +1,12 @@
 # Admin interface
 
-The backend admin interface (WIZ-1), where a business signs up, signs in, connects WhatsApp and manages its knowledge base. This first version (WIZ-2) covers accounts and authentication.
+The backend admin interface (WIZ-1), where a business signs up, signs in, connects WhatsApp and manages its knowledge base.
 
 ## Stack
 
 - **Python 3.12+ with FastAPI**, matching the messaging API in `services/api/`.
 - **Server-rendered pages** with Jinja2 templates and one stylesheet (`wizbot_admin/static/admin.css`). No JavaScript build step. The look follows the WhatsApp Business web style (teal-green header band, light grey canvas, white panels, green pill buttons, light and dark themes) with WizBot's own speech-bubble mark, not any WhatsApp logo.
-- **SQLAlchemy 2** on **Postgres** (SQLite works for local development and tests).
+- **SQLAlchemy 2** on **Postgres** (SQLite works for local development and tests), with **pgvector** for knowledge search.
 - **Argon2id** password hashing (`argon2-cffi`).
 - **Server-side sessions**: the browser gets a random token in an `HttpOnly`, `SameSite=Lax` cookie (and `Secure` outside development). Only an HMAC of the token is stored, so logging out deletes the session row and the old cookie stops working.
 
@@ -83,14 +83,49 @@ Admins add what the chatbot answers from as pasted text, an uploaded file (PDF, 
 
 Each item is stored in `knowledge_items` with status `pending` and handed to the ingestion pipeline on `app.state.knowledge`. The page re-fetches its list while anything is pending or processing, so `ready` (with the chunk count) and `failed` (with the error) show without a reload. Everything is scoped to the admin's business; another business's item is a 404, and test-question results from another business's items are dropped even if retrieval returned them.
 
-**Waiting on WIZ-5.** Extraction, chunking, embedding, the vector database and retrieval are WIZ-5. Until it lands, `NotConnectedPipeline` is used: items are saved and stay `pending`, deleting works (nothing was indexed), and test questions say retrieval isn't connected. WIZ-5 plugs in by implementing `knowledge.KnowledgePipeline` and passing it as `create_app(knowledge=...)`:
-
-- `submit(item)`: queue the item. Its content is on the row: `text`, `file_data` with `filename` and `content_type`, or `url`. Fetching URLs must guard against server-side request forgery (private and link-local addresses).
-- `remove(item)`: delete the item's chunks from the vector database; raise `PipelineUnavailable` if it can't, and the item is kept.
-- `search(business_id, question, limit)`: the top `RetrievedChunk`s from this business's items.
-- Report progress with `knowledge.record_result(db, item_id, status="processing" | "ready" | "failed", chunk_count=..., error=...)`, or update the same columns directly.
+Ingestion and retrieval (WIZ-5) are described in the next section.
 
 Uploaded files are kept in the database for now (10 MB limit); move them to object storage if limits grow.
+
+### Knowledge ingestion and search (WIZ-5)
+
+`wizbot_admin/ingestion/` implements `knowledge.KnowledgePipeline`. `create_app` builds it with `ingestion.build_pipeline(settings)` unless a pipeline is passed as `create_app(knowledge=...)`.
+
+**Flow.** `submit(item)` queues the item on a small thread pool (`KNOWLEDGE_WORKERS`) and returns at once. A worker marks it `processing`, extracts the text, chunks it, embeds the chunks, replaces the item's chunks in the vector store, then marks it `ready` with the chunk count, or `failed` with a message the admin can act on (no text found, too long, address refused, embedding service unreachable). Items left `pending` or `processing` when the app stopped are queued again on start-up. Re-ingesting an item replaces its chunks (they are swapped in one transaction under the item's row lock), so nothing is duplicated. Deleting an item deletes its chunks first; on Postgres the chunk rows also reference the item with `ON DELETE CASCADE`.
+
+**Extraction** (`ingestion/extract.py`):
+
+| Source | How it is split | Kept with each chunk |
+| --- | --- | --- |
+| Pasted text, TXT | Markdown-style `#` heading lines, then paragraphs | Heading path, e.g. `Delivery > Fees` |
+| PDF (pypdf) | Page by page | Page number |
+| DOCX (python-docx) | Title and Heading 1-9 styles; tables become `\|` rows | Heading path |
+| Web page | `h1`-`h6`; script, style, nav, header, footer, aside and forms are dropped; tables become `\|` rows, list items `-` lines | Heading path (text before the first heading uses the page `<title>`) |
+
+A URL can also point at a PDF, a Word document or plain text. Scanned PDFs without a text layer fail with a message asking for OCR. A DOCX that would unzip to more than 200 MB is refused.
+
+**Chunking** (`ingestion/chunking.py`). Text is normalised first (`\n` line endings, runs of spaces collapsed, at most one blank line). Each section is then split recursively: at paragraphs (blank lines) first, then lines, then sentences, then words, and mid-word only for a single "word" longer than a chunk. Pieces are packed into chunks of about `KNOWLEDGE_CHUNK_TOKENS` (500) tokens, and every chunk after the first in a section starts with the last `KNOWLEDGE_CHUNK_OVERLAP_TOKENS` (75) or so of the one before, cut at a sentence start where possible, else at a word. A question paragraph and the answer after it (an FAQ entry), and tables, stay in one chunk when they fit. Chunks don't cross headings or pages, are numbered from 0 across the item, and empty ones are dropped. Tokens are counted with the embedding model's tokenizer: tiktoken for OpenAI models, or an approximate regex tokenizer (about one token per four letters) for the hashing embedder or if tiktoken can't load. The text sent to the model is prefixed with the item title and the chunk's heading, so short chunks keep their context.
+
+**Limits.** Pasted text is checked against `KNOWLEDGE_MAX_TEXT_CHARS` (200,000) by the page and again by the pipeline, so nothing over it is indexed. Text extracted from a file or web page is capped at `KNOWLEDGE_MAX_EXTRACTED_CHARS` (1,000,000) to bound embedding cost.
+
+**Fetching URLs safely** (`ingestion/fetch.py`). The server fetches whatever address an admin adds, so each request and every redirect (at most 5) is checked: only `http`/`https` on ports 80 and 443, no user name or password, and the host must resolve only to public addresses. Private, loopback, link-local (including the cloud metadata address `169.254.169.254` and `fd00:ec2::254`), carrier-grade NAT, multicast, reserved and unspecified addresses are refused, as are IPv4 addresses hidden in IPv6 (mapped, 6to4, NAT64, Teredo). If any address a name resolves to is internal, the name is refused. The request then goes to the address that was checked (the URL host is replaced by the IP, with the `Host` header and TLS server name kept, so certificates are still verified against the real name). DNS can't answer differently between the check and the connection. Proxy environment variables are ignored, the body is capped at `KNOWLEDGE_URL_MAX_MB` (5), requests time out after `KNOWLEDGE_URL_TIMEOUT_SECONDS` (15), and only HTML, plain text, Markdown, PDF and DOCX responses are read.
+
+**Embedding provider** (`ingestion/embeddings.py`, interface `Embedder`: `name`, `dimensions`, `tokenizer`, `embed_documents(texts)`, `embed_query(text)`):
+
+- `EMBEDDING_PROVIDER=openai`: any OpenAI-compatible `POST {EMBEDDING_API_BASE_URL}/embeddings` endpoint, such as OpenAI itself, or a gateway or local server like LiteLLM or Ollama. The default model is `text-embedding-3-small` with 1536 dimensions. Requests are batched (64 texts) and 429/5xx responses are retried twice. Set `EMBEDDING_SEND_DIMENSIONS=false` for models that don't accept a `dimensions` parameter.
+- `EMBEDDING_PROVIDER=hashing`: an offline embedder that hashes words and word pairs (384 dimensions). It needs no key and is deterministic, but its search quality is far below a real model. It is the default in `APP_ENV=development` only.
+- Not set, outside development: `NotConnectedPipeline` is used. Items are saved and stay `pending`, test questions say retrieval isn't connected, and the items are picked up on the first start with a provider configured.
+
+To add another provider, implement `Embedder` and return it from `make_embedder`.
+
+**Vector store** (`ingestion/vector_store.py`, interface `VectorStore`: `setup`, `replace`, `delete`, `search`, `count`). Every search is filtered by `business_id`, and the business on a chunk row is read from the item's own row, never from the caller.
+
+- **pgvector** (the default when the admin database is Postgres; `KNOWLEDGE_VECTOR_STORE=auto` or `pgvector`). On start-up the admin runs `CREATE EXTENSION IF NOT EXISTS vector` and creates `knowledge_chunks` (`business_id`, `item_id`, `chunk_index`, `text`, `heading`, `page`, `token_count`, `embedding_model`, `embedding vector(N)`, unique on `item_id, chunk_index`) with a `business_id` index and an HNSW cosine index. The database role needs permission to create the extension once. On RDS the master user can, and pgvector is available on RDS for PostgreSQL 15.2 and later. Locally, `docker compose` runs the `pgvector/pgvector:pg16` image. With pgvector 0.8+ the search uses iterative index scans, so a business with few chunks still gets a full page of results. If the embedding dimensions change (a new model), start-up refuses with a message: drop `knowledge_chunks` and re-add the knowledge.
+- **sql** (the default on SQLite): vectors stored as JSON and compared in Python. It is fine for development and tests, but not for production volumes.
+
+To add another vector database, implement `VectorStore` and pass it as `IngestionPipeline(..., vector_store=...)`.
+
+**Search.** `search(business_id, question, limit)` embeds the question and returns the nearest chunks from that business, with their cosine score, heading and page. The admin also drops anything that isn't one of the business's items. The Knowledge page shows the heading or page beside each result.
 
 ### Auth guard
 
@@ -131,6 +166,19 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `CHATS_FALLBACK_BUSINESS_ID` | No | `WHATSAPP_BUSINESS_ID`, else `default` | API business for unmapped businesses, development and test only |
 | `KNOWLEDGE_MAX_TEXT_CHARS` | No | `200000` | Longest pasted text for one knowledge item. Ingestion (WIZ-5) reads the same setting |
 | `KNOWLEDGE_MAX_FILE_MB` | No | `10` | Largest knowledge file upload |
+| `KNOWLEDGE_CHUNK_TOKENS` | No | `500` | Target chunk size in tokens |
+| `KNOWLEDGE_CHUNK_OVERLAP_TOKENS` | No | `75` | Tokens each chunk repeats from the one before (at most half the chunk size) |
+| `KNOWLEDGE_MAX_EXTRACTED_CHARS` | No | `1000000` | Most text taken from one file or web page |
+| `KNOWLEDGE_URL_MAX_MB` | No | `5` | Largest web page or file fetched for a URL item |
+| `KNOWLEDGE_URL_TIMEOUT_SECONDS` | No | `15` | Timeout for fetching a URL item |
+| `KNOWLEDGE_WORKERS` | No | `2` | Background ingestion threads |
+| `KNOWLEDGE_VECTOR_STORE` | No | `auto` | `auto` (pgvector on Postgres, else `sql`), `pgvector` or `sql` |
+| `EMBEDDING_PROVIDER` | Yes for knowledge outside development | `hashing` in development, else none | `openai` (any OpenAI-compatible API) or `hashing` (offline, for development) |
+| `EMBEDDING_MODEL` | No | `text-embedding-3-small` | Model name sent to the provider |
+| `EMBEDDING_API_KEY` | Yes for `openai` | empty | API key, sent as `Authorization: Bearer` |
+| `EMBEDDING_API_BASE_URL` | No | `https://api.openai.com/v1` | Base URL of the OpenAI-compatible API |
+| `EMBEDDING_DIMENSIONS` | No | `1536` for `openai`, `384` for `hashing` | Vector size; must match the model |
+| `EMBEDDING_SEND_DIMENSIONS` | No | `true` | Send `dimensions` in the request (turn off for models that reject it) |
 
 The app refuses to start outside development and test without a `SESSION_SECRET` of 32+ characters.
 
@@ -160,4 +208,13 @@ cd apps/admin
 pytest
 ```
 
-The tests use an in-memory SQLite database, a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page, and a fake ingestion pipeline (`tests/fake_knowledge_pipeline.py`) for the Knowledge page. They cover sign-up, log-in success and failure, log-out (including replaying the old cookie), protected routes, password hashing and rate limiting.
+The tests use an in-memory SQLite database, a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page, and a fake ingestion pipeline (`tests/fake_knowledge_pipeline.py`) for the Knowledge page. The ingestion tests (`tests/test_ingestion_*.py`) run the real pipeline with the offline hashing embedder in place of a model, fake DNS and HTTP for URLs (nothing leaves the machine), and an OpenAI-style mock for the provider client.
+
+The pgvector tests run only when `KNOWLEDGE_TEST_DATABASE_URL` points at a Postgres with pgvector, and they empty the admin tables there:
+
+```bash
+docker compose --profile test up -d postgres-test
+KNOWLEDGE_TEST_DATABASE_URL=postgresql+psycopg://wizbot:wizbot@localhost:5433/wizbot_test pytest tests/test_ingestion_pgvector.py
+```
+
+CI's `admin` job runs them against a `pgvector/pgvector:pg16` service. They cover sign-up, log-in success and failure, log-out (including replaying the old cookie), protected routes, password hashing and rate limiting.

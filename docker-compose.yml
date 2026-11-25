@@ -7,7 +7,8 @@ name: wizbot
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # Postgres 16 with the pgvector extension, for knowledge search (WIZ-5).
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: wizbot
       POSTGRES_PASSWORD: wizbot
@@ -26,7 +27,7 @@ services:
   # doesn't start it: it sits behind the "test" profile. Its data lives in tmpfs, so stopping it
   # throws everything away.
   postgres-test:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     profiles: ["test"]
     environment:
       POSTGRES_USER: wizbot

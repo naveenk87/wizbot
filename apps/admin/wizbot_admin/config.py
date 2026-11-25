@@ -3,7 +3,8 @@
 Purpose:
     One frozen Settings object for the admin app: environment, database, session cookie, login
     rate limits, who may read the webhook call log, how to reach the messaging API for the
-    Chats page (WIZ-27), and the Knowledge page's text and file limits (WIZ-6), with a check
+    Chats page (WIZ-27), the Knowledge page's text and file limits (WIZ-6), and knowledge
+    ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), with a check
     that production has a real session secret.
 
 How it is used:
@@ -78,9 +79,28 @@ class Settings:
     # Knowledge page (WIZ-6). KNOWLEDGE_MAX_TEXT_CHARS is shared with ingestion (WIZ-5).
     knowledge_max_text_chars: int = 200_000
     knowledge_max_file_bytes: int = 10 * 1024 * 1024
+    # Knowledge ingestion (WIZ-5): chunking, limits, URL fetching, workers and the vector store.
+    knowledge_chunk_tokens: int = 500
+    knowledge_chunk_overlap_tokens: int = 75
+    # Most text extracted from one file or web page (pasted text uses knowledge_max_text_chars).
+    knowledge_max_extracted_chars: int = 1_000_000
+    knowledge_url_max_bytes: int = 5 * 1024 * 1024
+    knowledge_url_timeout_seconds: float = 15.0
+    knowledge_workers: int = 2
+    # auto (pgvector on Postgres, else sql), pgvector, or sql.
+    knowledge_vector_store: str = "auto"
+    # Embeddings: "openai" (any OpenAI-compatible endpoint) or "hashing" (offline, dev/tests).
+    # Empty means hashing in development and not connected anywhere else.
+    embedding_provider: str = ""
+    embedding_model: str = "text-embedding-3-small"
+    embedding_api_key: str = ""
+    embedding_api_base_url: str = "https://api.openai.com/v1"
+    # 0 means the provider's default (1536 for openai, 384 for hashing).
+    embedding_dimensions: int = 0
+    embedding_send_dimensions: bool = True
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         """Read the settings from environment variables, with the defaults above."""
         app_env = os.environ.get("APP_ENV", "development").strip() or "development"
         return cls(
@@ -118,6 +138,26 @@ class Settings:
             or cls.chats_fallback_business_id,
             knowledge_max_text_chars=_int("KNOWLEDGE_MAX_TEXT_CHARS", cls.knowledge_max_text_chars),
             knowledge_max_file_bytes=_int("KNOWLEDGE_MAX_FILE_MB", 10) * 1024 * 1024,
+            knowledge_chunk_tokens=_int("KNOWLEDGE_CHUNK_TOKENS", cls.knowledge_chunk_tokens),
+            knowledge_chunk_overlap_tokens=_int(
+                "KNOWLEDGE_CHUNK_OVERLAP_TOKENS", cls.knowledge_chunk_overlap_tokens
+            ),
+            knowledge_max_extracted_chars=_int(
+                "KNOWLEDGE_MAX_EXTRACTED_CHARS", cls.knowledge_max_extracted_chars
+            ),
+            knowledge_url_max_bytes=_int("KNOWLEDGE_URL_MAX_MB", 5) * 1024 * 1024,
+            knowledge_url_timeout_seconds=float(
+                os.environ.get("KNOWLEDGE_URL_TIMEOUT_SECONDS") or cls.knowledge_url_timeout_seconds
+            ),
+            knowledge_workers=_int("KNOWLEDGE_WORKERS", cls.knowledge_workers),
+            knowledge_vector_store=os.environ.get("KNOWLEDGE_VECTOR_STORE") or "auto",
+            embedding_provider=os.environ.get("EMBEDDING_PROVIDER", ""),
+            embedding_model=os.environ.get("EMBEDDING_MODEL") or cls.embedding_model,
+            embedding_api_key=os.environ.get("EMBEDDING_API_KEY", ""),
+            embedding_api_base_url=os.environ.get("EMBEDDING_API_BASE_URL")
+            or cls.embedding_api_base_url,
+            embedding_dimensions=_int("EMBEDDING_DIMENSIONS", 0),
+            embedding_send_dimensions=_bool(os.environ.get("EMBEDDING_SEND_DIMENSIONS"), True),
         )
 
     def validate(self) -> None:

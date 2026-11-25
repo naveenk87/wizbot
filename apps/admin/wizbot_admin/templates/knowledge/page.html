@@ -80,7 +80,7 @@
     <ol class="kb-results">
       {% for r in results %}
       <li>
-        <p class="kb-result-source">{{ r.title }}{% if r.score is not none %} <span class="muted">· score {{ "%.2f" % r.score }}</span>{% endif %}</p>
+        <p class="kb-result-source">{{ r.title }}{% if r.heading %} <span class="muted">· {{ r.heading }}</span>{% elif r.page %} <span class="muted">· page {{ r.page }}</span>{% endif %}{% if r.score is not none %} <span class="muted">· score {{ "%.2f" % r.score }}</span>{% endif %}</p>
         <p class="kb-result-text">{{ r.text }}</p>
       </li>
       {% endfor %}
