@@ -176,6 +176,13 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: apps/admin/requirements*.txt
+      - name: App imports with runtime dependencies only
+        # The Docker image installs requirements.txt only; catch a runtime import that only
+        # requirements-dev.txt provides (httpx was one).
+        run: |
+          python -m venv /tmp/runtime
+          /tmp/runtime/bin/pip install -q -r requirements.txt
+          /tmp/runtime/bin/python -c "import wizbot_admin.main"
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: pytest
