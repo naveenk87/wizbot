@@ -30,6 +30,14 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `GET /webhook-log/{id}` | One call: response, signature, processing result, formatted and exact body |
 | `GET /api/webhook-events` | JSON list, newest first. Filters: `from`, `to` (dates, UTC, inclusive), `type`, `signature`, `status_code`, `q` (wamid or number, partial), `page`, `page_size` (max 200) |
 | `GET /api/webhook-events/{id}` | One call in full, including `raw_body` and `body` |
+| `GET /knowledge` | Knowledge (WIZ-6): add text, a file or a URL, see each item's status and chunk count, delete items, try a test question (`?question=`) |
+| `POST /knowledge` | The add form (multipart: `type` = `text`, `file` or `url`, `title`, `text`, `file`, `url`) |
+| `GET /knowledge/_rows` | The list's rows as an HTML fragment, which the page re-fetches while items are processing |
+| `POST /knowledge/{id}/delete` | Deletes an item from the page |
+| `GET /api/knowledge` | JSON list of this business's items, newest first |
+| `POST /api/knowledge` | Add an item: JSON `{"type": "text", "title", "text"}` or `{"type": "url", "url", "title"?}`, or multipart for any type including `file`. `201` with the item (status `pending`); `422` or `413` with `detail` and `field` |
+| `GET /api/knowledge/{id}`, `DELETE /api/knowledge/{id}` | One item (with its text), or delete it and its chunks (`204`; `503` keeps it if the vector database can't be reached) |
+| `POST /api/knowledge/search` | Test question `{"question"}`: the top chunks and their source items (`503` until retrieval is connected) |
 | `GET /health` | Health check |
 
 ### Code layout
@@ -42,12 +50,14 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `routers/dashboard.py` | `/` and `/health` |
 | `routers/chats.py` | Every `/chats` route. `/chats/_rows` and `/chats/media/{id}` stay above `/chats/{conversation_id}` so they match first |
 | `routers/webhook_log.py` | `/webhook-log` pages and `/api/webhook-events` |
+| `routers/knowledge.py` | `/knowledge` page and `/api/knowledge` |
 | `routers/__init__.py` | `ROUTERS`, the order they are included in |
 | `middleware.py` | The auth guard, `PUBLIC_PATHS` and the cross-site form-post check |
 | `deps.py` | `get_db` and `current_user` dependencies |
 | `sessions.py` | Session cookie, log-in rate limits and the log-in step |
 | `templating.py` | The Jinja2 templates, their filters and `render()` |
 | `auth.py`, `chats.py`, `webhook_log.py`, `conversations.py` | Domain helpers the routers use (unchanged) |
+| `knowledge.py` | Knowledge limits and checks, storage, and the `KnowledgePipeline` interface ingestion implements |
 
 A new page gets its own module in `routers/`, added to `ROUTERS`. `tests/test_routes.py` pins the full route list, so update it in the same change when a route is added or renamed.
 
@@ -66,6 +76,21 @@ The admin doesn't read the message tables. It checks its own session, then calls
 Until connecting WhatsApp (WIZ-3) stores each number against a business, `CHATS_BUSINESS_MAP` says which API business id each admin business reads. In development and test, a business that isn't in the map reads `CHATS_FALLBACK_BUSINESS_ID` (the API's `WHATSAPP_BUSINESS_ID`, `default`); elsewhere it sees "Chats appear here once WhatsApp is connected".
 
 The page works without JavaScript; `static/chats.js` adds loading more on scroll and shows times in the viewer's time zone. The contact info panel is its own template (`templates/chats/_details.html`) with an empty `.details-sections` block for the sections that come later.
+
+### Knowledge
+
+Admins add what the chatbot answers from as pasted text, an uploaded file (PDF, DOCX or TXT) or a URL. The text option is a full-width, resizable text area (18 rows, scrolls for long content) with a title and a live character count against `KNOWLEDGE_MAX_TEXT_CHARS` (200,000). Characters are counted as Unicode code points with `\n` line endings, the same way in the browser and on the server. The form blocks empty or over-limit text with a message, and the server rejects it too (`422` empty, `413` over the limit). Uploads are checked on the server by extension, by their first bytes (a `.pdf` must start `%PDF-`, a `.docx` must be a zip with `word/document.xml`, a `.txt` must be UTF-8) and against `KNOWLEDGE_MAX_FILE_MB`. URLs must be `http(s)` with a host and no credentials.
+
+Each item is stored in `knowledge_items` with status `pending` and handed to the ingestion pipeline on `app.state.knowledge`. The page re-fetches its list while anything is pending or processing, so `ready` (with the chunk count) and `failed` (with the error) show without a reload. Everything is scoped to the admin's business; another business's item is a 404, and test-question results from another business's items are dropped even if retrieval returned them.
+
+**Waiting on WIZ-5.** Extraction, chunking, embedding, the vector database and retrieval are WIZ-5. Until it lands, `NotConnectedPipeline` is used: items are saved and stay `pending`, deleting works (nothing was indexed), and test questions say retrieval isn't connected. WIZ-5 plugs in by implementing `knowledge.KnowledgePipeline` and passing it as `create_app(knowledge=...)`:
+
+- `submit(item)`: queue the item. Its content is on the row: `text`, `file_data` with `filename` and `content_type`, or `url`. Fetching URLs must guard against server-side request forgery (private and link-local addresses).
+- `remove(item)`: delete the item's chunks from the vector database; raise `PipelineUnavailable` if it can't, and the item is kept.
+- `search(business_id, question, limit)`: the top `RetrievedChunk`s from this business's items.
+- Report progress with `knowledge.record_result(db, item_id, status="processing" | "ready" | "failed", chunk_count=..., error=...)`, or update the same columns directly.
+
+Uploaded files are kept in the database for now (10 MB limit); move them to object storage if limits grow.
 
 ### Auth guard
 
@@ -104,6 +129,8 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `API_SERVICE_KEY` | Yes for Chats | empty | One of the API's `API_SERVICE_KEYS` |
 | `CHATS_BUSINESS_MAP` | No | empty | `admin-business-id=api-business-id,...` until WIZ-3 |
 | `CHATS_FALLBACK_BUSINESS_ID` | No | `WHATSAPP_BUSINESS_ID`, else `default` | API business for unmapped businesses, development and test only |
+| `KNOWLEDGE_MAX_TEXT_CHARS` | No | `200000` | Longest pasted text for one knowledge item. Ingestion (WIZ-5) reads the same setting |
+| `KNOWLEDGE_MAX_FILE_MB` | No | `10` | Largest knowledge file upload |
 
 The app refuses to start outside development and test without a `SESSION_SECRET` of 32+ characters.
 
@@ -133,4 +160,4 @@ cd apps/admin
 pytest
 ```
 
-The tests use an in-memory SQLite database, and a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page. They cover sign-up, log-in success and failure, log-out (including replaying the old cookie), protected routes, password hashing and rate limiting.
+The tests use an in-memory SQLite database, a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page, and a fake ingestion pipeline (`tests/fake_knowledge_pipeline.py`) for the Knowledge page. They cover sign-up, log-in success and failure, log-out (including replaying the old cookie), protected routes, password hashing and rate limiting.

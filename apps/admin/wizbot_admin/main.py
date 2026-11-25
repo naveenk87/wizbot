@@ -8,16 +8,18 @@ Purpose:
 How it is used:
     Run with `uvicorn wizbot_admin.main:app` (see apps/admin/README.md and the Dockerfile);
     `app` is built lazily on first access. Tests call create_app(settings) directly, passing
-    `conversations=` to swap the messaging API client for one on a mock transport.
+    `conversations=` to swap the messaging API client for one on a mock transport, and
+    `knowledge=` for a fake ingestion pipeline.
 
 Contents:
-    create_app(settings, conversations): build the app and set app.state (settings,
-    conversations, engine, session_factory, webhook_log, account_limiter, ip_limiter).
+    create_app(settings, conversations, knowledge): build the app and set app.state (settings,
+    conversations, knowledge, engine, session_factory, webhook_log, account_limiter, ip_limiter).
     app: the module-level app, created from the environment on first access.
 
 Layout (WIZ-30):
     routers/: auth (login, signup, logout, /api/auth/*, /api/me), dashboard (/, /health),
-    chats (/chats...), webhook_log (/webhook-log..., /api/webhook-events...).
+    chats (/chats...), webhook_log (/webhook-log..., /api/webhook-events...),
+    knowledge (/knowledge..., /api/knowledge...).
     middleware.py: the auth guard and PUBLIC_PATHS. deps.py: get_db, current_user.
     sessions.py: session cookie, rate limits, log-in. templating.py: templates and render().
 """
@@ -35,6 +37,7 @@ from sqlalchemy.pool import StaticPool
 
 from .config import Settings
 from .conversations import ConversationsClient
+from .knowledge import KnowledgePipeline, NotConnectedPipeline
 from .middleware import auth_guard
 from .models import Base
 from .routers import ROUTERS
@@ -54,7 +57,9 @@ def _make_engine(url: str):
 
 
 def create_app(
-    settings: Settings | None = None, conversations: ConversationsClient | None = None
+    settings: Settings | None = None,
+    conversations: ConversationsClient | None = None,
+    knowledge: KnowledgePipeline | None = None,
 ) -> FastAPI:
     """Build the admin app: database, rate limiters, auth guard, pages and JSON API."""
     settings = settings or Settings.from_env()
@@ -84,6 +89,8 @@ def create_app(
     )
     app.state.settings = settings
     app.state.conversations = conversations
+    # Knowledge ingestion and retrieval (WIZ-5); a stand-in that keeps items pending until then.
+    app.state.knowledge = knowledge or NotConnectedPipeline()
     app.state.engine = engine
     app.state.session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     app.state.webhook_log = WebhookLogReader(log_engine)
