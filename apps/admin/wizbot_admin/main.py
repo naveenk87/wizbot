@@ -2,14 +2,14 @@
 
 Purpose:
     The FastAPI app where a business signs up, signs in, reads its WhatsApp chats, reads the
-    log of WhatsApp webhook calls, and (later) manages WhatsApp and its knowledge base. This
+    log of WhatsApp webhook calls, manages its knowledge base, and (later) connects WhatsApp. This
     module only assembles it: database, shared state, middleware, static files and routers.
 
 How it is used:
     Run with `uvicorn wizbot_admin.main:app` (see apps/admin/README.md and the Dockerfile);
     `app` is built lazily on first access. Tests call create_app(settings) directly, passing
     `conversations=` to swap the messaging API client for one on a mock transport, and
-    `knowledge=` for a fake ingestion pipeline.
+    `knowledge=` for a fake or inline ingestion pipeline (wizbot_admin.ingestion).
 
 Contents:
     create_app(settings, conversations, knowledge): build the app and set app.state (settings,
@@ -22,6 +22,7 @@ Layout (WIZ-30):
     knowledge (/knowledge..., /api/knowledge...).
     middleware.py: the auth guard and PUBLIC_PATHS. deps.py: get_db, current_user.
     sessions.py: session cookie, rate limits, log-in. templating.py: templates and render().
+    db.py: make_engine. ingestion/: knowledge ingestion and retrieval (WIZ-5).
 """
 
 from __future__ import annotations
@@ -31,29 +32,19 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from .config import Settings
 from .conversations import ConversationsClient
-from .knowledge import KnowledgePipeline, NotConnectedPipeline
+from .db import make_engine
+from .ingestion import build_pipeline
+from .knowledge import KnowledgePipeline, call_hook
 from .middleware import auth_guard
 from .models import Base
 from .routers import ROUTERS
 from .security import RateLimiter
 from .templating import BASE_DIR
 from .webhook_log import WebhookLogReader
-
-
-def _make_engine(url: str):
-    """A sync engine; SQLite in memory shares one connection so tests see one database."""
-    engine_kwargs: dict = {"pool_pre_ping": True}
-    if url.startswith("sqlite"):
-        engine_kwargs = {"connect_args": {"check_same_thread": False}}
-        if url in {"sqlite://", "sqlite:///:memory:"}:
-            engine_kwargs["poolclass"] = StaticPool
-    return create_engine(url, **engine_kwargs)
 
 
 def create_app(
@@ -65,34 +56,40 @@ def create_app(
     settings = settings or Settings.from_env()
     settings.validate()
 
-    engine = _make_engine(settings.database_url)
+    engine = make_engine(settings.database_url)
     # Schema is created on start-up for now; it moves to Alembic migrations with the shared
     # DB setup (WIZ-8).
     Base.metadata.create_all(engine)
 
     # The webhook call log lives in the API's database, which is usually this one too.
     log_url = settings.effective_webhook_log_database_url
-    log_engine = engine if log_url == settings.database_url else _make_engine(log_url)
+    log_engine = engine if log_url == settings.database_url else make_engine(log_url)
 
     # Contacts, conversations and messages come from the messaging API (WIZ-11), never its tables.
     conversations = conversations or ConversationsClient(
         settings.api_base_url, settings.api_service_key
     )
 
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    # Knowledge ingestion and retrieval (WIZ-5), or NotConnectedPipeline without a provider.
+    knowledge = knowledge or build_pipeline(settings)
+    call_hook(knowledge, "attach", engine, session_factory)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        call_hook(knowledge, "start")
         yield
         conversations.close()
+        call_hook(knowledge, "close")
 
     app = FastAPI(
         title="WizBot admin", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.settings = settings
     app.state.conversations = conversations
-    # Knowledge ingestion and retrieval (WIZ-5); a stand-in that keeps items pending until then.
-    app.state.knowledge = knowledge or NotConnectedPipeline()
+    app.state.knowledge = knowledge
     app.state.engine = engine
-    app.state.session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    app.state.session_factory = session_factory
     app.state.webhook_log = WebhookLogReader(log_engine)
     # Per email+IP (stops guessing one account) and per IP (stops spraying many accounts).
     app.state.account_limiter = RateLimiter(

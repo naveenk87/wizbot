@@ -524,6 +524,8 @@ class TestSearch:
                 "type": "text",
                 "text": "We open at 9am on Saturdays.",
                 "score": 0.91,
+                "heading": None,
+                "page": None,
             }
         ]
         assert pipeline.searches == [(business, "When do you open?", kb.SEARCH_LIMIT)]
