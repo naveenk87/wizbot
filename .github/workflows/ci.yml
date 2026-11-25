@@ -151,6 +151,21 @@ jobs:
     name: admin
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      # Postgres with pgvector for the knowledge vector store tests (WIZ-5).
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: wizbot
+          POSTGRES_PASSWORD: wizbot
+          POSTGRES_DB: wizbot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wizbot -d wizbot_test"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
     defaults:
       run:
         working-directory: apps/admin
@@ -171,6 +186,8 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: pytest
+        env:
+          KNOWLEDGE_TEST_DATABASE_URL: postgresql+psycopg://wizbot:wizbot@localhost:5432/wizbot_test
         run: python -m pytest
 
   acceptance:

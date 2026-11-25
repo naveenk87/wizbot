@@ -1,11 +1,19 @@
 <!doctype html>
-<html lang="en">
+{% set theme = theme | default("system") %}
+<html lang="en" data-theme="{{ theme }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#008069">
+  {# Browser bar colour follows the theme; static/theme.js swaps these when the choice changes. #}
+  {% if theme == "system" %}
+  <meta name="theme-color" content="#008069" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b141a" media="(prefers-color-scheme: dark)">
+  {% else %}
+  <meta name="theme-color" content="{{ '#0b141a' if theme == 'dark' else '#008069' }}">
+  {% endif %}
   <title>{% block title %}WizBot admin{% endblock %}</title>
   <link rel="stylesheet" href="/static/admin.css">
+  <script src="/static/theme.js" defer></script>
 </head>
 <body class="{% block body_class %}app{% endblock %}">
   <div class="band" aria-hidden="true"></div>
@@ -18,12 +26,15 @@
       </svg>
       <span>WIZBOT <span class="brand-sub">ADMIN</span></span>
     </a>
-    {% if user %}
-    <form method="post" action="/logout" class="account">
-      <span class="account-email">{{ user.email }}</span>
-      <button type="submit" class="btn-text">Log out</button>
-    </form>
-    {% endif %}
+    <div class="topbar-actions">
+      {% include "_theme_toggle.html" %}
+      {% if user %}
+      <form method="post" action="/logout" class="account">
+        <span class="account-email">{{ user.email }}</span>
+        <button type="submit" class="btn-text">Log out</button>
+      </form>
+      {% endif %}
+    </div>
   </header>
   <main class="{% block main_class %}page{% endblock %}">
     {% block content %}{% endblock %}

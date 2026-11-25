@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Knowledge · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+{% set max_mb = "%g" % (limits.max_file_bytes / 1024 / 1024) %}
+<section class="panel panel-single knowledge" data-knowledge>
+  <p class="crumbs"><a href="/">Dashboard</a></p>
+  <h1>Knowledge</h1>
+  <p class="lede">What the chatbot answers from. Paste text, upload a file or add a web page. Each item is split into chunks for the chatbot to search.</p>
+
+  {% if added %}<p class="notice" role="status">Added. It shows as pending until it has been processed.</p>{% endif %}
+  {% if deleted %}<p class="notice" role="status">Deleted.</p>{% endif %}
+  {% if delete_error %}<p class="alert" role="alert">{{ delete_error }}</p>{% endif %}
+
+  <form class="kb-form" method="post" action="/knowledge" enctype="multipart/form-data" novalidate
+        data-kb-form data-max-chars="{{ limits.max_chars }}" data-max-bytes="{{ limits.max_file_bytes }}">
+    <h2>Add knowledge</h2>
+    <fieldset class="kb-types">
+      <legend class="sr-only">Add from</legend>
+      {% for value, label in [("text", "Paste text"), ("file", "Upload a file"), ("url", "Web address")] %}
+      <label class="kb-type"><input type="radio" name="type" value="{{ value }}" {{ "checked" if form.type == value }}><span>{{ label }}</span></label>
+      {% endfor %}
+    </fieldset>
+    {% if errors.type %}<p class="alert" role="alert">{{ errors.type }}</p>{% endif %}
+
+    <div class="field">
+      <label for="kb-title">Title</label>
+      <input id="kb-title" name="title" maxlength="200" value="{{ form.title or '' }}" autocomplete="off"
+             aria-describedby="kb-title-hint{{ ' kb-title-error' if errors.title }}">
+      <p class="hint" id="kb-title-hint">Shown in the list below. Optional for files and web addresses, which use their name.</p>
+      {% if errors.title %}<p class="field-error" id="kb-title-error" role="alert">{{ errors.title }}</p>{% endif %}
+    </div>
+
+    <div class="kb-src kb-src-text field">
+      <label for="kb-text">Text</label>
+      <textarea id="kb-text" name="text" rows="18" spellcheck="false"
+                aria-describedby="kb-count{{ ' kb-text-error' if errors.text }}" data-kb-text>{{ form.text or '' }}</textarea>
+      <p class="kb-count" id="kb-count" aria-live="polite" data-kb-count>Up to {{ "{:,}".format(limits.max_chars) }} characters.</p>
+      <p class="field-error" id="kb-text-error" role="alert" data-kb-text-error {{ "hidden" if not errors.text }}>{{ errors.text or "" }}</p>
+    </div>
+
+    <div class="kb-src kb-src-file field">
+      <label for="kb-file">File</label>
+      <input id="kb-file" type="file" name="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+             aria-describedby="kb-file-hint{{ ' kb-file-error' if errors.file }}" data-kb-file>
+      <p class="hint" id="kb-file-hint">PDF, Word (.docx) or plain text (.txt), up to {{ max_mb }} MB.</p>
+      <p class="field-error" id="kb-file-error" role="alert" data-kb-file-error {{ "hidden" if not errors.file }}>{{ errors.file or "" }}</p>
+    </div>
+
+    <div class="kb-src kb-src-url field">
+      <label for="kb-url">Web address</label>
+      <input id="kb-url" type="url" name="url" inputmode="url" placeholder="https://example.com/opening-hours" value="{{ form.url or '' }}"
+             aria-describedby="kb-url-hint{{ ' kb-url-error' if errors.url }}">
+      <p class="hint" id="kb-url-hint">The page's text is fetched and added.</p>
+      {% if errors.url %}<p class="field-error" id="kb-url-error" role="alert">{{ errors.url }}</p>{% endif %}
+    </div>
+
+    <button type="submit" class="btn" data-kb-submit>Add knowledge</button>
+  </form>
+
+  <h2 class="kb-heading">Your knowledge</h2>
+  <div class="table-wrap">
+    <table class="log kb-table">
+      <thead><tr><th>Title</th><th>Type</th><th>Status</th><th>Chunks</th><th>Added</th><th><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody data-kb-rows>{% include "knowledge/_rows.html" %}</tbody>
+    </table>
+  </div>
+
+  <h2 class="kb-heading kb-heading-gap" id="test">Try a question</h2>
+  <form class="filters kb-ask" method="get" action="/knowledge#test">
+    <label class="grow">Question
+      <input type="search" name="question" maxlength="1000" value="{{ question }}" placeholder="What time do you open on Saturdays?">
+    </label>
+    <div class="filter-actions"><button type="submit" class="btn btn-small">Search</button></div>
+  </form>
+  {% if search_error %}
+  <p class="kb-info" role="status">{{ search_error }}</p>
+  {% elif results is not none %}
+    {% if results %}
+    <ol class="kb-results">
+      {% for r in results %}
+      <li>
+        <p class="kb-result-source">{{ r.title }}{% if r.heading %} <span class="muted">· {{ r.heading }}</span>{% elif r.page %} <span class="muted">· page {{ r.page }}</span>{% endif %}{% if r.score is not none %} <span class="muted">· score {{ "%.2f" % r.score }}</span>{% endif %}</p>
+        <p class="kb-result-text">{{ r.text }}</p>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty">Nothing in your knowledge matches that question.</p>
+    {% endif %}
+  {% endif %}
+</section>
+<script src="/static/knowledge.js" defer></script>
+{% endblock %}

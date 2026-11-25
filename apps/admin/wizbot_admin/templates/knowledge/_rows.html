@@ -1,0 +1,28 @@
+{# Knowledge list rows (WIZ-6). Rendered inside the page and by GET /knowledge/_rows, which
+   static/knowledge.js re-fetches while any item is pending or processing. #}
+{% set type_labels = {"text": "Text", "file": "File", "url": "URL"} %}
+{% set status_labels = {"pending": "Pending", "processing": "Processing", "ready": "Ready", "failed": "Failed"} %}
+{% for item in items %}
+<tr data-id="{{ item.id }}" data-status="{{ item.status }}">
+  <td class="kb-title-cell">
+    <span class="kb-item-title">{{ item.title }}</span>
+    {% if item.kind == "url" %}<span class="kb-source muted break">{{ item.url }}</span>
+    {% elif item.kind == "file" %}<span class="kb-source muted">{{ item.filename }}</span>
+    {% elif item.char_count %}<span class="kb-source muted">{{ "{:,}".format(item.char_count) }} characters</span>{% endif %}
+  </td>
+  <td>{{ type_labels.get(item.kind, item.kind) }}</td>
+  <td>
+    <span class="chip chip-{{ item.status }}">{{ status_labels.get(item.status, item.status) }}</span>
+    {% if item.status == "failed" and item.error %}<span class="kb-error">{{ item.error }}</span>{% endif %}
+  </td>
+  <td class="nowrap">{% if item.status == "ready" and item.chunk_count is not none %}{{ "{:,}".format(item.chunk_count) }}{% else %}<span class="muted">&ndash;</span>{% endif %}</td>
+  <td class="nowrap"><time datetime="{{ item.created_at | iso }}">{{ item.created_at | short_time }}</time></td>
+  <td class="kb-actions">
+    <form method="post" action="/knowledge/{{ item.id }}/delete" data-kb-delete data-title="{{ item.title }}">
+      <button type="submit" class="btn-link btn-danger" aria-label="Delete {{ item.title }}">Delete</button>
+    </form>
+  </td>
+</tr>
+{% else %}
+<tr class="kb-empty"><td colspan="6">No knowledge yet. Add some above and it shows here.</td></tr>
+{% endfor %}
