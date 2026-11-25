@@ -9,13 +9,13 @@ How it is used:
     main.create_app includes every router in ROUTERS, in order.
 
 Contents:
-    ROUTERS: dashboard, auth pages, chats, webhook log, auth JSON API.
-    auth, dashboard, chats, webhook_log: the feature modules.
+    ROUTERS: dashboard, auth pages, chats, webhook log, auth JSON API, theme fallback.
+    auth, dashboard, chats, theme, webhook_log: the feature modules.
 """
 
 from __future__ import annotations
 
-from . import auth, chats, dashboard, webhook_log
+from . import auth, chats, dashboard, theme, webhook_log
 
 # Order matches the routes' order before WIZ-30 (only /chats paths overlap, inside one router).
 ROUTERS = (
@@ -25,4 +25,5 @@ ROUTERS = (
     chats.router,
     webhook_log.router,
     auth.api_router,
+    theme.router,
 )

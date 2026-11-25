@@ -19,13 +19,13 @@ Contents:
 
 import html
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import PASSWORD, make_settings
-from tests.fake_conversations_api import SERVICE_KEY, FakeConversationsApi
+from tests.fake_conversations_api import BASE, SERVICE_KEY, FakeConversationsApi
 from wizbot_admin import chats
 from wizbot_admin.main import create_app
 
@@ -156,7 +156,16 @@ class TestUsersPanel:
         assert "No chats yet" in resp.text
         assert "Select a chat" in resp.text
 
-    def test_newest_activity_first_with_name_or_number_preview_and_time(self, signed_in, api):
+    def test_newest_activity_first_with_name_or_number_preview_and_time(
+        self, signed_in, api, monkeypatch
+    ):
+        # Rows show a time of day only for today, so pin "today" to the fake API's day.
+        class FixedDatetime(chats.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return BASE + timedelta(hours=1)
+
+        monkeypatch.setattr(chats, "datetime", FixedDatetime)
         ann = api.add_contact("default", "447700900001", "Ann")
         api.add_message(ann, "Hi from Ann")
         nameless = api.add_contact("default", "447700900002")

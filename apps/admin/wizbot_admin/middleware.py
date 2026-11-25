@@ -36,6 +36,7 @@ PUBLIC_PATHS = {
     "/api/auth/login",
     "/api/auth/signup",
     "/api/auth/logout",
+    "/theme",
 }
 PUBLIC_PREFIXES = ("/static/",)
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}

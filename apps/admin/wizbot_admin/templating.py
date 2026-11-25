@@ -6,12 +6,13 @@ Purpose:
 
 How it is used:
     Routers call render(request, "page.html", status_code, **context); the signed-in user
-    (request.state.user, set by the auth guard) is always in the context as `user`.
+    (request.state.user, set by the auth guard) is always in the context as `user`, and the
+    browser's theme choice (theme.theme_for) as `theme`, which base.html puts on <html>.
 
 Contents:
     BASE_DIR: the wizbot_admin package folder (templates/ and static/ live here).
     templates: the shared Jinja2Templates instance.
-    render(request, name, status_code, **context): a TemplateResponse with `user` filled in.
+    render(request, name, status_code, **context): a TemplateResponse with `user` and `theme`.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from . import chats
+from .theme import THEME_LABELS, next_theme, theme_for
 from .webhook_log import pretty_json
 
 BASE_DIR = Path(__file__).parent
@@ -39,10 +41,11 @@ for _name in (
     "format_number",
 ):
     templates.env.filters[_name] = getattr(chats, _name)
+templates.env.globals["theme_labels"] = THEME_LABELS
+templates.env.globals["next_theme"] = next_theme
 
 
 def render(request: Request, name: str, status_code: int = 200, **context):
-    """Render template `name` with the signed-in user plus `context`."""
-    return templates.TemplateResponse(
-        request, name, {"user": request.state.user, **context}, status_code=status_code
-    )
+    """Render template `name` with the signed-in user, the theme choice and `context`."""
+    base = {"user": request.state.user, "theme": theme_for(request)}
+    return templates.TemplateResponse(request, name, {**base, **context}, status_code=status_code)
