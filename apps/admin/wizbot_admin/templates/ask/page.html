@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% block title %}Ask · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+{# Ask page (WIZ-34). The answer is shown whole, never streamed: answering.answer_question also
+   produces WhatsApp replies, which are sent complete. The form posts normally (and works without
+   the script); static/ask.js adds the loading state and asks through POST /api/ask. #}
+{% set status_titles = {
+  "no_answer": "WizBot doesn't know",
+  "nothing_relevant": "Nothing relevant found",
+  "timeout": "That took too long",
+  "unavailable": "Answers aren't available",
+} %}
+{% set status_labels = {
+  "answered": "Answered", "no_answer": "Didn't know", "nothing_relevant": "Nothing relevant",
+  "timeout": "Timed out", "unavailable": "Unavailable",
+} %}
+<div class="ask" data-ask>
+  <div class="ask-main">
+    <section class="panel panel-single ask-card" aria-labelledby="ask-heading">
+      <p class="crumbs"><a href="/">Dashboard</a> · <a href="/knowledge">Knowledge</a></p>
+      <h1 id="ask-heading">Ask</h1>
+      <p class="lede">Ask what a customer might, and see the answer WizBot gives from your knowledge, with the chunks it used.</p>
+      {% if errors.history %}<p class="alert" role="alert">{{ errors.history }}</p>{% endif %}
+      {% if missing %}<p class="alert" role="alert">That question isn't in your history.</p>{% endif %}
+
+      <form class="ask-form" method="post" action="/ask" novalidate data-ask-form>
+        <div class="field">
+          <label for="ask-question">Question</label>
+          <textarea id="ask-question" name="question" rows="3" maxlength="{{ question_max }}" required
+                    placeholder="What time do you open on Saturdays?"
+                    aria-describedby="{{ 'ask-question-error' if errors.question }}" data-ask-question>{{ form.question }}</textarea>
+          {% if errors.question %}<p class="field-error" id="ask-question-error" role="alert">{{ errors.question }}</p>{% endif %}
+        </div>
+
+        <details class="ask-settings" {{ "open" if settings_open }}>
+          <summary>Settings</summary>
+          <div class="ask-settings-grid">
+            <div class="field">
+              <label for="ask-top-k">Number of chunks</label>
+              <input id="ask-top-k" name="top_k" type="number" min="{{ top_k_range[0] }}" max="{{ top_k_range[1] }}" step="1" value="{{ form.top_k }}"
+                     aria-describedby="ask-top-k-hint{{ ' ask-top-k-error' if errors.top_k }}">
+              <p class="hint" id="ask-top-k-hint">{{ top_k_range[0] }} to {{ top_k_range[1] }}. Default {{ defaults.top_k }}.</p>
+              {% if errors.top_k %}<p class="field-error" id="ask-top-k-error" role="alert">{{ errors.top_k }}</p>{% endif %}
+            </div>
+            <div class="field">
+              <label for="ask-min-score">Minimum score</label>
+              <input id="ask-min-score" name="min_score" type="number" min="0" max="1" step="0.05" value="{{ form.min_score }}"
+                     aria-describedby="ask-min-score-hint{{ ' ask-min-score-error' if errors.min_score }}">
+              <p class="hint" id="ask-min-score-hint">0 to 1. Chunks below it aren't used. Default {{ defaults.min_score }}.</p>
+              {% if errors.min_score %}<p class="field-error" id="ask-min-score-error" role="alert">{{ errors.min_score }}</p>{% endif %}
+            </div>
+            <div class="field">
+              <label for="ask-model-task">Model task</label>
+              <select id="ask-model-task" name="model_task" aria-describedby="ask-model-task-hint{{ ' ask-model-task-error' if errors.model_task }}">
+                {% for task in tasks %}<option value="{{ task }}" {{ "selected" if form.model_task == task }}>{{ task }}</option>{% endfor %}
+              </select>
+              <p class="hint" id="ask-model-task-hint">Which configured model answers. Default answer.</p>
+              {% if errors.model_task %}<p class="field-error" id="ask-model-task-error" role="alert">{{ errors.model_task }}</p>{% endif %}
+            </div>
+          </div>
+        </details>
+
+        <button type="submit" class="btn" data-ask-submit>Ask</button>
+      </form>
+    </section>
+
+    <section class="panel panel-single ask-card ask-result" aria-labelledby="ask-answer-heading" aria-live="polite" aria-busy="false" data-ask-result>
+      <h2 class="kb-card-title" id="ask-answer-heading">Answer</h2>
+      <p class="ask-thinking" data-ask-thinking hidden><span class="spinner" aria-hidden="true"></span>Thinking...</p>
+      <p class="alert" role="alert" data-ask-error hidden></p>
+      <div data-ask-answer>
+      {% if answer is none %}
+        <p class="empty">Ask a question to see WizBot's answer here.</p>
+      {% else %}
+        <p class="ask-asked"><span class="muted">You asked</span> {{ answer.question }}</p>
+        {% if answer.status == "answered" %}
+        <div class="ask-answer-text">{{ answer.text }}</div>
+        {% else %}
+        <div class="ask-status ask-status-{{ answer.status }}" role="status">
+          <p class="ask-status-title">{{ status_titles.get(answer.status, "No answer") }}</p>
+          <p>{{ answer.message }}</p>
+          {% if answer.status == "no_answer" and answer.text %}<p class="ask-model-said"><span class="muted">The model said:</span> {{ answer.text }}</p>{% endif %}
+          {% if answer.status == "nothing_relevant" and answer.best_score is not none %}<p class="muted">The closest chunk scored {{ "%.2f" % answer.best_score }}; the minimum is {{ "%.2f" % answer.min_score }}.</p>{% endif %}
+        </div>
+        {% endif %}
+
+        {% if answer.sources %}
+        <h3 class="ask-sources-title">Sources</h3>
+        <ol class="ask-sources">
+          {% for s in answer.sources %}
+          <li class="{{ 'is-cited' if s.cited }}">
+            <p class="ask-source-head">
+              <span class="ask-source-num">[{{ s.number }}]</span>
+              <span class="ask-source-title">{{ s.title }}</span>
+              {% if s.heading %}<span class="muted">· {{ s.heading }}</span>{% elif s.page %}<span class="muted">· page {{ s.page }}</span>{% endif %}
+              {% if s.score is not none %}<span class="muted">· score {{ "%.2f" % s.score }}</span>{% endif %}
+              {% if s.cited %}<span class="chip chip-ready">Cited</span>{% endif %}
+            </p>
+            {% if s.truncated %}
+            <details class="ask-source-text">
+              <summary>{{ s.snippet }}</summary>
+              <p>{{ s.text }}</p>
+            </details>
+            {% else %}
+            <p class="ask-source-text">{{ s.text }}</p>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+        {% endif %}
+
+        <footer class="ask-footer">
+          <p class="ask-meta muted">
+            {% if answer.model %}<span>{{ answer.model }}</span> · {% endif %}<span>{{ "{:,}".format(answer.duration_ms) }} ms</span>
+            · <span>{{ answer.sources | length }} of {{ answer.top_k }} chunks, min score {{ "%.2f" % answer.min_score }}</span>
+          </p>
+          <form class="ask-rating" method="post" action="/ask/{{ current.id }}/rating" data-ask-rating>
+            <span class="muted" id="ask-rating-label">Was this a good answer?</span>
+            {% for value, label, icon in [("up", "Good answer", "M2 21h4V9H2v12zm20-11a2 2 0 0 0-2-2h-6.3l1-4.6v-.3c0-.4-.2-.8-.4-1.1L13.2 1 6.6 7.6C6.2 8 6 8.5 6 9v10a2 2 0 0 0 2 2h9c.8 0 1.5-.5 1.8-1.2l3-7.1c.1-.2.2-.5.2-.7v-2z"), ("down", "Bad answer", "M22 3h-4v12h4V3zM2 14a2 2 0 0 0 2 2h6.3l-1 4.6v.3c0 .4.2.8.4 1.1l1.1 1L17.4 16.4c.4-.4.6-.9.6-1.4V5a2 2 0 0 0-2-2H7c-.8 0-1.5.5-1.8 1.2l-3 7.1c-.1.2-.2.5-.2.7v2z")] %}
+            <button type="submit" class="ask-rate" name="rating" value="{{ '' if current.rating == value else value }}"
+                    aria-pressed="{{ 'true' if current.rating == value else 'false' }}" data-rating="{{ value }}" title="{{ label }}">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="{{ icon }}" fill="currentColor"/></svg>
+              <span class="sr-only">{{ label }}</span>
+            </button>
+            {% endfor %}
+          </form>
+        </footer>
+      {% endif %}
+      </div>
+    </section>
+  </div>
+
+  <aside class="panel panel-single ask-card ask-history" aria-labelledby="ask-history-heading">
+    <h2 class="kb-card-title" id="ask-history-heading">Recent questions</h2>
+    {% if history %}
+    <ol class="ask-history-list">
+      {% for q in history %}
+      <li>
+        <a href="/ask?q={{ q.id }}" {{ 'aria-current="page"' | safe if current and current.id == q.id }}>
+          <span class="ask-history-q">{{ q.question }}</span>
+          <span class="ask-history-meta">
+            <span class="chip chip-ask-{{ q.status }}">{{ status_labels.get(q.status, q.status) }}</span>
+            {% if q.rating %}<span class="muted">{{ "Rated good" if q.rating == "up" else "Rated bad" }}</span>{% endif %}
+            <time class="muted" datetime="{{ q.created_at | iso }}">{{ q.created_at | short_time }}</time>
+          </span>
+        </a>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty">Questions you ask show here.</p>
+    {% endif %}
+  </aside>
+</div>
+<script src="/static/ask.js" defer></script>
+{% endblock %}

@@ -526,6 +526,7 @@ class TestSearch:
                 "score": 0.91,
                 "heading": None,
                 "page": None,
+                "chunk_id": None,
             }
         ]
         assert pipeline.searches == [(business, "When do you open?", kb.SEARCH_LIMIT)]

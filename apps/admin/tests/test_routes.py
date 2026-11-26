@@ -10,7 +10,7 @@ How it is used:
 
 Contents:
     EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30,
-    plus routes added on purpose since (the Knowledge page, WIZ-6; POST /theme, WIZ-31).
+    plus routes added on purpose since (the Knowledge page, WIZ-6; POST /theme, WIZ-31; the Ask page, WIZ-34).
     test_route_list_unchanged, test_chats_static_paths_match_before_conversation_id,
     test_main_has_no_route_handlers.
 """
@@ -46,6 +46,10 @@ EXPECTED_ROUTES = [
     ("/api/knowledge/search", ("POST",), "api_knowledge_search"),
     ("/api/knowledge/{item_id}", ("GET",), "api_knowledge_get"),
     ("/api/knowledge/{item_id}", ("DELETE",), "api_knowledge_delete"),
+    ("/ask", ("GET",), "ask_page"),  # WIZ-34
+    ("/ask", ("POST",), "ask_submit"),
+    ("/ask/{question_id}/rating", ("POST",), "ask_rating"),
+    ("/api/ask", ("POST",), "api_ask"),
     ("/api/auth/signup", ("POST",), "api_signup"),
     ("/api/auth/login", ("POST",), "api_login"),
     ("/api/auth/logout", ("POST",), "api_logout"),

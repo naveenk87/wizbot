@@ -19,7 +19,7 @@ Contents:
 Layout (WIZ-30):
     routers/: auth (login, signup, logout, /api/auth/*, /api/me), dashboard (/, /health),
     chats (/chats...), webhook_log (/webhook-log..., /api/webhook-events...),
-    knowledge (/knowledge..., /api/knowledge...).
+    knowledge (/knowledge..., /api/knowledge...), ask (/ask..., /api/ask; WIZ-34).
     middleware.py: the auth guard and PUBLIC_PATHS. deps.py: get_db, current_user.
     sessions.py: session cookie, rate limits, log-in. templating.py: templates and render().
     db.py: make_engine. ingestion/: knowledge ingestion (WIZ-5). ai/: model registry (WIZ-32).

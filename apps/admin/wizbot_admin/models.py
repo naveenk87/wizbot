@@ -15,6 +15,8 @@ Contents:
     AdminSession: a server-side session; only the HMAC of the cookie token is stored.
     KnowledgeItem: one piece of knowledge a business added (WIZ-6), waiting for or done by the
     ingestion pipeline (WIZ-5).
+    KnowledgeQuestion: one question answered from the knowledge, from the Ask page or (later)
+    WhatsApp, with what was retrieved, the answer and its rating (WIZ-34).
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 
@@ -109,3 +111,35 @@ class KnowledgeItem(Base):
     file_data: Mapped[bytes | None] = deferred(mapped_column(LargeBinary, nullable=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class KnowledgeQuestion(Base):
+    """One question answered from a business's knowledge (WIZ-34), kept to tune answers later.
+
+    `source` is "admin" for the Ask page; WhatsApp replies (WIZ-12) log here with "whatsapp".
+    `chunks` is a JSON list of what was sent to the model: chunk_id, item_id, title, heading,
+    page, score, text, and whether the answer cited it. `rating` is null, "up" or "down".
+    """
+
+    __tablename__ = "knowledge_questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    business_id: Mapped[str] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    admin_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(String(16), default="admin")  # admin | whatsapp
+    question: Mapped[str] = mapped_column(Text)
+    # answered | no_answer | nothing_relevant | timeout | unavailable
+    status: Mapped[str] = mapped_column(String(32))
+    answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chunks: Mapped[list] = mapped_column(JSON, default=list)
+    model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    model_task: Mapped[str] = mapped_column(String(64), default="answer")
+    top_k: Mapped[int] = mapped_column(Integer)
+    min_score: Mapped[float] = mapped_column(Float)
+    # Best retrieval score when every chunk fell under min_score (helps tune the cutoff).
+    best_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    rating: Mapped[str | None] = mapped_column(String(8), nullable=True)  # up | down
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
