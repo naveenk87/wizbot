@@ -23,6 +23,12 @@ llm:
     provider: ollama
     model: qwen3:4b-instruct
     temperature: 0.2
+  # Answers from the knowledge base: the Ask page now, WhatsApp replies later (WIZ-34).
+  # Low temperature keeps answers close to the context chunks.
+  answer:
+    provider: ollama
+    model: qwen3:4b-instruct
+    temperature: 0.1
   # Short summaries, e.g. of a conversation or a knowledge item.
   summarise:
     provider: ollama

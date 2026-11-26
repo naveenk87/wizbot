@@ -5,7 +5,7 @@ Purpose:
     rate limits, who may read the webhook call log, how to reach the messaging API for the
     Chats page (WIZ-27), the Knowledge page's text and file limits (WIZ-6), and knowledge
     ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), the model
-    registry and Ollama (WIZ-32), with a check that production has a real session secret.
+    registry and Ollama (WIZ-32), answers from the knowledge (WIZ-34), with a check that production has a real session secret.
 
 How it is used:
     wizbot_admin.main.create_app uses Settings.from_env() unless it is given Settings (tests
@@ -115,6 +115,12 @@ class Settings:
     # on start-up and re-embed everything. Defaults to on in development and test only;
     # elsewhere run `python -m wizbot_admin.reembed` (see README).
     knowledge_reembed_on_model_change: bool = False
+    # Answers from the knowledge (WIZ-34, wizbot_admin.answering), shared with WhatsApp replies.
+    # Chunks scoring under answer_min_score are dropped; with none left the LLM isn't called.
+    answer_top_k: int = 5
+    answer_min_score: float = 0.5
+    answer_context_tokens: int = 2500
+    answer_timeout_seconds: float = 30.0
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -183,6 +189,12 @@ class Settings:
             ),
             knowledge_reembed_on_model_change=_bool(
                 os.environ.get("KNOWLEDGE_REEMBED_ON_MODEL_CHANGE"), app_env in DEV_ENVS
+            ),
+            answer_top_k=_int("ANSWER_TOP_K", cls.answer_top_k),
+            answer_min_score=float(os.environ.get("ANSWER_MIN_SCORE") or cls.answer_min_score),
+            answer_context_tokens=_int("ANSWER_CONTEXT_TOKENS", cls.answer_context_tokens),
+            answer_timeout_seconds=float(
+                os.environ.get("ANSWER_TIMEOUT_SECONDS") or cls.answer_timeout_seconds
             ),
         )
 

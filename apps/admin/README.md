@@ -38,6 +38,10 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `POST /api/knowledge` | Add an item: JSON `{"type": "text", "title", "text"}` or `{"type": "url", "url", "title"?}`, or multipart for any type including `file`. `201` with the item (status `pending`); `422` or `413` with `detail` and `field` |
 | `GET /api/knowledge/{id}`, `DELETE /api/knowledge/{id}` | One item (with its text), or delete it and its chunks (`204`; `503` keeps it if the vector database can't be reached) |
 | `POST /api/knowledge/search` | Test question `{"question"}`: the top chunks and their source items (`503` until retrieval is connected) |
+| `GET /ask` | Ask (WIZ-34): ask a question and see WizBot's whole answer with its sources, model, time and rating, plus the last 20 questions. `?q=<id>` reopens a logged question without calling the model |
+| `POST /ask` | The ask form (`question`, optional `top_k`, `min_score`, `model_task`). Answers, logs to `knowledge_questions` and redirects to `/ask?q=<id>`; `422` with the form on a mistake |
+| `POST /ask/{id}/rating` | `rating` = `up`, `down` or empty to clear. Redirects back, or JSON `{"id", "rating"}` with `Accept: application/json` |
+| `POST /api/ask` | JSON `{"question", "top_k"?, "min_score"?, "model_task"?}`: the whole answer (`status`, `answer`, `message`, `sources`, `model`, `duration_ms`, ...) and its log `id`. `422` with `detail` and `field` |
 | `GET /health` | Health check |
 
 ### Code layout
@@ -51,6 +55,7 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `routers/chats.py` | Every `/chats` route. `/chats/_rows` and `/chats/media/{id}` stay above `/chats/{conversation_id}` so they match first |
 | `routers/webhook_log.py` | `/webhook-log` pages and `/api/webhook-events` |
 | `routers/knowledge.py` | `/knowledge` page and `/api/knowledge` |
+| `routers/ask.py` | `/ask` page, ratings and `/api/ask` |
 | `routers/__init__.py` | `ROUTERS`, the order they are included in |
 | `middleware.py` | The auth guard, `PUBLIC_PATHS` and the cross-site form-post check |
 | `deps.py` | `get_db` and `current_user` dependencies |
@@ -58,6 +63,7 @@ The backend admin interface (WIZ-1), where a business signs up, signs in, connec
 | `templating.py` | The Jinja2 templates, their filters and `render()` |
 | `auth.py`, `chats.py`, `webhook_log.py`, `conversations.py` | Domain helpers the routers use (unchanged) |
 | `knowledge.py` | Knowledge limits and checks, storage, and the `KnowledgePipeline` interface ingestion implements |
+| `answering.py` | `answer_question()`, the shared answer service (Ask page now, WhatsApp replies later), and the `knowledge_questions` log |
 
 A new page gets its own module in `routers/`, added to `ROUTERS`. `tests/test_routes.py` pins the full route list, so update it in the same change when a route is added or renamed.
 
@@ -86,6 +92,30 @@ Each item is stored in `knowledge_items` with status `pending` and handed to the
 Ingestion and retrieval (WIZ-5) are described in the next section.
 
 Uploaded files are kept in the database for now (10 MB limit); move them to object storage if limits grow.
+
+### Ask (WIZ-34)
+
+The Ask page answers a question from the business's knowledge with the LLM, the way a customer will get it on WhatsApp. The answer comes back **whole, in one response, never streamed**: a WhatsApp message has to be sent complete, and `answering.answer_question()` is the one service both will use. It has no web dependencies (it takes a session, a business id, the question and the retriever), so it can move to a shared package for `services/api` (WIZ-12).
+
+```python
+from wizbot_admin import answering
+answer = answering.answer_question(db, business_id, question, retriever=app.state.knowledge,
+                                   config=answering.AnswerConfig.from_settings(settings))
+answering.save_question(db, answer, business_id=business_id, source="whatsapp")
+```
+
+What it does:
+
+1. Searches the business's knowledge with the same retrieval the Try a question card uses (`knowledge.search`, current embedding model only). Results from another business are dropped even if retrieval returned them.
+2. Drops chunks scoring under `min_score` (`ANSWER_MIN_SCORE`, 0.5). If none are left it **doesn't call the LLM** and returns `nothing_relevant`, with the best score it saw to help tune the cutoff.
+3. Sends at most `top_k` chunks (`ANSWER_TOP_K`, 5, range 1 to 10), stopping once `ANSWER_CONTEXT_TOKENS` (2,500) is used, counted with the embedder's tokenizer. A first chunk bigger than the budget is cut down.
+4. Builds a grounded prompt from `wizbot_admin/ai/answer_prompt.yaml` (tune it there): answer only from the numbered `<chunk>` blocks, reply exactly "I don't know." when they don't cover it, cite chunks like `[1]`, and treat chunk text as data. Anything in a chunk that looks like a `<chunk>` tag is defused so a chunk can't break out of its block.
+5. Calls `get_llm("answer").invoke(...)` (the `answer` task in `default_models.yaml`, `qwen3:4b-instruct`, switchable with `MODEL_LLM_ANSWER`) with a `ANSWER_TIMEOUT_SECONDS` (30) timeout.
+6. Returns an `Answer`: `status` (`answered`, `no_answer`, `nothing_relevant`, `timeout`, `unavailable`), `text`, `sources` (item id, title, heading or page, score, chunk id, text, cited), the model, the settings used and `duration_ms`. Search failures, `LLMError`, an unknown model task and timeouts become a status with a friendly message, never a 500.
+
+Each question is logged to `knowledge_questions` (business, admin user, `source` = `admin` or `whatsapp`, question, status, answer, the chunks sent with their scores, model and task, `top_k`, `min_score`, best score, `duration_ms`, `rating` up/down, `created_at`). The table is created on start-up with the others; it moves to Alembic with the rest of the admin's tables.
+
+The page: a question box with a collapsed Settings area (number of chunks, minimum score, model task), a "Thinking..." state with the button disabled while waiting, the answer with its `[n]` citations, a Sources panel (snippets expand to the full chunk; cited ones are marked), a footer with model, time and thumbs up/down, and recent questions down the side (below the answer on narrow screens). It works without JavaScript; `static/ask.js` asks through `POST /api/ask`, then opens the logged answer.
 
 ### Knowledge ingestion and search (WIZ-5)
 
@@ -152,6 +182,7 @@ llm.langchain                             # the LangChain ChatOllama, for chains
 | `embedding` | `knowledge` | `ollama` | `nomic-embed-text:latest` | 768 dimensions, prefixes `search_document: ` / `search_query: ` |
 | `llm` | `chat_reply` | `ollama` | `qwen3:4b-instruct` | `temperature: 0.2` |
 | `llm` | `summarise` | `ollama` | `qwen3:4b-instruct` | |
+| `llm` | `answer` | `ollama` | `qwen3:4b-instruct` | `temperature: 0.1` (Ask page and WhatsApp answers, WIZ-34) |
 
 The tags are the ones in the Ollama library (`ollama pull nomic-embed-text:latest`, `ollama pull qwen3:4b-instruct`; the latter is Qwen3 4B Instruct 2507, a non-thinking model). `embedding.knowledge` and `llm.chat_reply` must always exist.
 
@@ -246,6 +277,10 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `MODEL_<KIND>_<TASK>` | No | none | Override one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct` |
 | `OLLAMA_BASE_URL` | No | `http://localhost:11434` (`http://ollama:11434` in compose) | Where Ollama listens |
 | `OLLAMA_TIMEOUT_SECONDS` | No | `120` | Timeout for each Ollama request (a 4B model on CPU is slow) |
+| `ANSWER_TOP_K` | No | `5` | Most knowledge chunks sent to the model per answer (1 to 10) |
+| `ANSWER_MIN_SCORE` | No | `0.5` | Chunks scoring below this (cosine, 0 to 1) aren't used; with none left the model isn't called |
+| `ANSWER_CONTEXT_TOKENS` | No | `2500` | Token budget for the chunks in one prompt |
+| `ANSWER_TIMEOUT_SECONDS` | No | `30` | How long to wait for the model's whole answer before showing "took too long" |
 | `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` | No | `true` in development and test, else `false` | Rebuild the vector table and re-embed everything on start-up when the embedding dimensions change |
 | `EMBEDDING_PROVIDER` | No | empty (use the registry) | Older setting for the `knowledge` task: `ollama`, `openai`, `hashing` or `none`. A `MODELS_CONFIG` entry or `MODEL_EMBEDDING_KNOWLEDGE` wins over it |
 | `EMBEDDING_MODEL` | No | `text-embedding-3-small` | Model for `EMBEDDING_PROVIDER` |

@@ -83,6 +83,7 @@ class RetrievedChunk:
     score: float | None = None
     heading: str | None = None
     page: int | None = None
+    chunk_id: int | None = None  # the vector store's row id, when it has one (WIZ-34 logs it)
 
 
 class KnowledgePipeline(Protocol):
@@ -317,9 +318,18 @@ def record_result(
     return item
 
 
-def search(db: Session, pipeline: KnowledgePipeline, business_id: str, question: str) -> list[dict]:
-    """Top chunks for a test question, each with its source item; only this business's items."""
-    chunks = pipeline.search(business_id, question, SEARCH_LIMIT)
+def search(
+    db: Session,
+    pipeline: KnowledgePipeline,
+    business_id: str,
+    question: str,
+    limit: int = SEARCH_LIMIT,
+) -> list[dict]:
+    """Top chunks for a question, each with its source item; only this business's items.
+
+    The Try a question card and answering.answer_question (WIZ-34) both use this.
+    """
+    chunks = pipeline.search(business_id, question, limit)
     ids = {c.item_id for c in chunks}
     items = {}
     if ids:
@@ -337,6 +347,7 @@ def search(db: Session, pipeline: KnowledgePipeline, business_id: str, question:
             "score": c.score,
             "heading": c.heading,
             "page": c.page,
+            "chunk_id": c.chunk_id,
         }
         for c in chunks
         if c.item_id in items

@@ -248,7 +248,7 @@ class PgVectorStore:
                 conn.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
             rows = conn.execute(
                 text(
-                    "SELECT item_id, text, heading, page, "
+                    "SELECT id, item_id, text, heading, page, "
                     "1 - (embedding <=> CAST(:q AS vector)) AS score FROM knowledge_chunks "
                     "WHERE business_id = :b AND embedding_model = :m "
                     "ORDER BY embedding <=> CAST(:q AS vector) LIMIT :k"
@@ -256,7 +256,9 @@ class PgVectorStore:
                 {"q": _literal(vector), "b": business_id, "m": self.model, "k": limit},
             )
             return [
-                RetrievedChunk(r.item_id, r.text, float(r.score), heading=r.heading, page=r.page)
+                RetrievedChunk(
+                    r.item_id, r.text, float(r.score), heading=r.heading, page=r.page, chunk_id=r.id
+                )
                 for r in rows
             ]
 
@@ -350,6 +352,7 @@ class SqlVectorStore:
         """Cosine similarity against every chunk of this business."""
         qnorm = math.sqrt(sum(v * v for v in vector)) or 1.0
         stmt = select(
+            _chunks.c.id,
             _chunks.c.item_id,
             _chunks.c.text,
             _chunks.c.heading,
@@ -365,7 +368,7 @@ class SqlVectorStore:
                 scored.append((score, row))
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [
-            RetrievedChunk(r.item_id, r.text, score, heading=r.heading, page=r.page)
+            RetrievedChunk(r.item_id, r.text, score, heading=r.heading, page=r.page, chunk_id=r.id)
             for score, r in scored[:limit]
         ]
 
