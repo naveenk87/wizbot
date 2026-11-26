@@ -462,7 +462,7 @@ class TestPage:
             "/knowledge", data={"type": "text", "title": "Hours", "text": "9 to 5"}
         )
         assert resp.status_code == 303
-        assert resp.headers["location"] == "/knowledge?added=1"
+        assert resp.headers["location"] == "/knowledge?added=1#add"
         page = kb_client.get("/knowledge?added=1").text
         assert "Added. It shows as pending" in page
         assert "Hours" in page
@@ -489,7 +489,7 @@ class TestDelete:
         item = add_text(kb_client, title="Old menu").json()
         resp = kb_client.post(f"/knowledge/{item['id']}/delete")
         assert resp.status_code == 303
-        assert resp.headers["location"] == "/knowledge?deleted=1"
+        assert resp.headers["location"] == "/knowledge?deleted=1#list"
         assert pipeline.removed == [item["id"]]
         assert "Old menu" not in kb_client.get("/knowledge?deleted=1").text
 
