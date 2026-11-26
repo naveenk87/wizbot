@@ -86,6 +86,9 @@ services:
       API_SERVICE_KEY: ${API_SERVICE_KEY:-dev-admin-service-key}
       # Models (WIZ-32): knowledge embeddings and the LLM run in the ollama service.
       OLLAMA_BASE_URL: http://ollama:11434
+      # Claude (WIZ-35): empty unless set in .env or the shell; only used by tasks switched to
+      # anthropic with MODEL_LLM_<TASK>=anthropic:claude-haiku-5-5.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "${ADMIN_PORT:-3000}:3000"
     depends_on:

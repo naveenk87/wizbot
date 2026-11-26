@@ -59,8 +59,20 @@ Rough cost at the defaults: about $90 to $110 a month, plus about $170 for Ollam
 | `ollama_image` | `ollama/ollama:latest` | Image from Docker Hub; pin a version for repeatable deploys |
 | `ollama_cpu`, `ollama_memory` | `4096`, `8192` | Task size; raise the memory for bigger models |
 | `ollama_models` | `["nomic-embed-text:latest", "qwen3:4b-instruct"]` | Pulled on every start (a no-op once on EFS); the health check waits for all of them |
-| `knowledge_embedding_model`, `chat_reply_model` | `ollama:nomic-embed-text:latest`, `ollama:qwen3:4b-instruct` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE` and `MODEL_LLM_CHAT_REPLY` |
+| `knowledge_embedding_model` | `ollama:nomic-embed-text:latest` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE` |
+| `answer_model`, `chat_reply_model` | `anthropic:claude-haiku-5-5` | Passed to the admin as `MODEL_LLM_ANSWER` and `MODEL_LLM_CHAT_REPLY` (WIZ-35). Set them to `ollama:qwen3:4b-instruct` to keep answers on our own servers |
+| `anthropic_timeout_seconds` | `20` | `ANTHROPIC_TIMEOUT_SECONDS`, below the admin's 30 second answer timeout |
 | `ollama_keep_alive`, `ollama_timeout_seconds` | `24h`, `120` | How long a model stays loaded; the admin's request timeout |
+
+**Claude (WIZ-35).** The Ask page and WhatsApp replies use Claude Haiku 5.5 by default, because the 4B model on Fargate CPU is too slow for the 30 second answer limit; embeddings stay on Ollama. Terraform creates the `anthropic_secret_name` secret with a `CHANGE_ME` placeholder and passes it to the admin and API tasks as `ANTHROPIC_API_KEY`. Until the real key is set, Claude answers 401 and the Ask page says the model is unavailable. Set it, then run the Deploy workflow:
+
+```bash
+aws secretsmanager put-secret-value --region eu-west-2 \
+  --secret-id "$(terraform output -raw anthropic_secret_name)" \
+  --secret-string 'sk-ant-...'
+```
+
+With Claude on, customer questions and the knowledge chunks retrieved for them are sent to Anthropic's API. Set `answer_model` and `chat_reply_model` to `ollama:qwen3:4b-instruct` to keep everything on our own servers.
 
 The admin and API tasks get `OLLAMA_BASE_URL=http://ollama.<name>.internal:11434`. The first start downloads about 3 GB, so knowledge items added in the first few minutes may fail with "Couldn't reach the embedding service"; add them again. Changing `knowledge_embedding_model` to a model with other dimensions needs the re-embed step in `apps/admin/README.md` ("Switching the embedding model"). The admin service ignores task definition changes made by Terraform, so after `terraform apply` run the deploy workflow to roll the new environment out to the admin.
 

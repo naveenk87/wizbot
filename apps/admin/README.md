@@ -110,7 +110,7 @@ What it does:
 2. Drops chunks scoring under `min_score` (`ANSWER_MIN_SCORE`, 0.5). If none are left it **doesn't call the LLM** and returns `nothing_relevant`, with the best score it saw to help tune the cutoff.
 3. Sends at most `top_k` chunks (`ANSWER_TOP_K`, 5, range 1 to 10), stopping once `ANSWER_CONTEXT_TOKENS` (2,500) is used, counted with the embedder's tokenizer. A first chunk bigger than the budget is cut down.
 4. Builds a grounded prompt from `wizbot_admin/ai/answer_prompt.yaml` (tune it there): answer only from the numbered `<chunk>` blocks, reply exactly "I don't know." when they don't cover it, cite chunks like `[1]`, and treat chunk text as data. Anything in a chunk that looks like a `<chunk>` tag is defused so a chunk can't break out of its block.
-5. Calls `get_llm("answer").invoke(...)` (the `answer` task in `default_models.yaml`, `qwen3:4b-instruct`, switchable with `MODEL_LLM_ANSWER`) with a `ANSWER_TIMEOUT_SECONDS` (30) timeout.
+5. Calls `get_llm("answer").invoke(...)` (the `answer` task in `default_models.yaml`, `qwen3:4b-instruct`, switchable with `MODEL_LLM_ANSWER`, e.g. to Claude with `MODEL_LLM_ANSWER=anthropic:claude-haiku-5-5`, see [Claude](#claude-wiz-35)) with a `ANSWER_TIMEOUT_SECONDS` (30) timeout.
 6. Returns an `Answer`: `status` (`answered`, `no_answer`, `nothing_relevant`, `timeout`, `unavailable`), `text`, `sources` (item id, title, heading or page, score, chunk id, text, cited), the model, the settings used and `duration_ms`. Search failures, `LLMError`, an unknown model task and timeouts become a status with a friendly message, never a 500.
 
 Each question is logged to `knowledge_questions` (business, admin user, `source` = `admin` or `whatsapp`, question, status, answer, the chunks sent with their scores, model and task, `top_k`, `min_score`, best score, `duration_ms`, `rating` up/down, `created_at`). The table is created on start-up with the others; it moves to Alembic with the rest of the admin's tables.
@@ -205,10 +205,35 @@ Options per provider (anything else is refused, so typos are caught):
 | `embedding` / `hashing` | none | `dimensions` (384), prefixes |
 | `embedding` / `none` | none | none |
 | `llm` / `ollama` | `model` | `temperature`, `top_p`, `top_k`, `num_ctx`, `num_predict`, `seed`, `reasoning`, `keep_alive`, `base_url`, `timeout` |
+| `llm` / `anthropic` | `model`, and the API key in `ANTHROPIC_API_KEY` | `max_tokens` (1024), `timeout` (else `ANTHROPIC_TIMEOUT_SECONDS`, 20), `max_retries` (1), `effort` (`low`, `medium`, `high`, `xhigh`, `max`; unset uses the model's default), `api_key_env` (name of the variable holding the key; else `ANTHROPIC_API_KEY`), `base_url`. No `temperature`, `top_p` or `top_k`: current Claude models reject them |
 
 **Per-task environment overrides.** `MODEL_<KIND>_<TASK>` replaces one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:8b` or `MODEL_EMBEDDING_KNOWLEDGE=openai:text-embedding-3-small`. The value is `provider:model` (the model may contain `:`), a bare provider (`hashing`, `none`), or a JSON object with every option (`{"provider": "ollama", "model": "my-embed", "dimensions": 512}`). With `provider:model` and the same provider, the other options are kept, except `dimensions` and the prefixes when the model changes (they describe the old model; known models get theirs back). A new task name (e.g. `MODEL_LLM_TRANSLATE`) adds that task. Any other `MODEL_*` variable stops start-up.
 
 **Which setting wins**, highest first: `MODEL_<KIND>_<TASK>`, then the `MODELS_CONFIG` file, then (for `embedding.knowledge` only) `EMBEDDING_PROVIDER` with the other `EMBEDDING_*` settings, then the shipped file. So deployments that set `EMBEDDING_PROVIDER=openai` before WIZ-32 keep their model, and `EMBEDDING_PROVIDER=hashing` still works; unset, knowledge now uses Ollama.
+
+#### Claude (WIZ-35)
+
+Any LLM task can run on Anthropic's Claude instead of Ollama, through LangChain's `ChatAnthropic` (`langchain-anthropic`). The local 4B model on CPU is often too slow for the Ask page's 30 second limit; Claude Haiku 5.5 answers in a few seconds and costs $0.10 per million input tokens and $0.50 per million output tokens. **Embeddings stay on Ollama** (`nomic-embed-text:latest`): Anthropic has no embeddings endpoint, and nothing needs re-embedding.
+
+**How it is switched on.** The shipped `default_models.yaml` keeps every task on Ollama, so local development needs no key. Turn Claude on per task with an override and the key:
+
+```sh
+ANTHROPIC_API_KEY=sk-ant-...
+MODEL_LLM_ANSWER=anthropic:claude-haiku-5-5       # Ask page (and WhatsApp answers later)
+MODEL_LLM_CHAT_REPLY=anthropic:claude-haiku-5-5   # WhatsApp replies (WIZ-12, WIZ-26)
+```
+
+For harder questions use a bigger model, e.g. `MODEL_LLM_ANSWER=anthropic:claude-sonnet-5-5`. Switching a task from Ollama to Claude drops its Ollama options (such as `temperature: 0.1` on `answer`), because Claude refuses sampling parameters. On AWS, Terraform sets both tasks to `anthropic:claude-haiku-5-5` and reads the key from Secrets Manager (see `infra/README.md`).
+
+**Behaviour.**
+
+- Start-up stops with a `ModelConfigError` naming the variable when a task uses `anthropic` and its key is empty. The key is never logged or shown: `Settings` keeps it out of its repr and error messages name the model and status only.
+- Replies are whole (`invoke()`), never streamed, like every answer (WIZ-34).
+- Each request times out after `ANTHROPIC_TIMEOUT_SECONDS` (20) with one retry (`max_retries: 1`), so the SDK gives up before `ANSWER_TIMEOUT_SECONDS` (30) and a slow call still becomes the "took too long" status.
+- `max_tokens` caps a reply at 1,024 tokens by default (WhatsApp replies are short). Raise it per task if answers get cut off.
+- Timeouts, 401 (bad key), 403, 429 (rate limit), 5xx and connection errors become `LLMError`, which the Ask page shows as "aren't available" and logs.
+
+**Privacy.** With Claude on, each question (and later each WhatsApp customer message) is sent to Anthropic's API together with the knowledge base chunks retrieved for it. Keep a task on Ollama to keep that data on our own servers.
 
 #### Running Ollama
 
@@ -277,6 +302,8 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `MODEL_<KIND>_<TASK>` | No | none | Override one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct` |
 | `OLLAMA_BASE_URL` | No | `http://localhost:11434` (`http://ollama:11434` in compose) | Where Ollama listens |
 | `OLLAMA_TIMEOUT_SECONDS` | No | `120` | Timeout for each Ollama request (a 4B model on CPU is slow) |
+| `ANTHROPIC_API_KEY` | When a task uses `anthropic` | empty | Claude API key (WIZ-35). Never logged |
+| `ANTHROPIC_TIMEOUT_SECONDS` | No | `20` | Timeout for each Claude request; keep it below `ANSWER_TIMEOUT_SECONDS` |
 | `ANSWER_TOP_K` | No | `5` | Most knowledge chunks sent to the model per answer (1 to 10) |
 | `ANSWER_MIN_SCORE` | No | `0.5` | Chunks scoring below this (cosine, 0 to 1) aren't used; with none left the model isn't called |
 | `ANSWER_CONTEXT_TOKENS` | No | `2500` | Token budget for the chunks in one prompt |

@@ -59,6 +59,8 @@ locals {
       DATABASE_URL     = aws_secretsmanager_secret.database_url.arn
       API_SERVICE_KEYS = aws_secretsmanager_secret.api_service_key.arn
       MEDIA_URL_SECRET = aws_secretsmanager_secret.media_url_secret.arn
+      # Claude (WIZ-35), for reply generation (WIZ-12).
+      ANTHROPIC_API_KEY = aws_secretsmanager_secret.anthropic_api_key.arn
     },
     { for key, env in local.whatsapp_secret_keys : env => "${aws_secretsmanager_secret.whatsapp.arn}:${key}::" },
   )
@@ -79,6 +81,8 @@ locals {
     DATABASE_URL    = aws_secretsmanager_secret.database_url.arn
     SESSION_SECRET  = aws_secretsmanager_secret.session_secret.arn
     API_SERVICE_KEY = aws_secretsmanager_secret.api_service_key.arn
+    # Claude (WIZ-35) for the anthropic model tasks.
+    ANTHROPIC_API_KEY = aws_secretsmanager_secret.anthropic_api_key.arn
   }
 }
 

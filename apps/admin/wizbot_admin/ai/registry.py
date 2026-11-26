@@ -16,6 +16,11 @@ Purpose:
        EMBEDDING_PROVIDER is set (so deployments from before WIZ-32 keep their model).
     4. default_models.yaml next to this module (Ollama: nomic-embed-text:latest, qwen3:4b-instruct).
 
+    LLM providers: "ollama" (local, the shipped default) and "anthropic" (Claude through
+    langchain-anthropic, WIZ-35), e.g. MODEL_LLM_ANSWER=anthropic:claude-haiku-5-5. An anthropic
+    task needs its API key (ANTHROPIC_API_KEY, or the variable its api_key_env names) at
+    start-up, and takes no temperature, top_p or top_k (Claude rejects them).
+
 How it is used:
     main.create_app calls load_registry(settings), keeps it on app.state.models and makes it
     the default for get_embedder/get_llm. ingestion.build_pipeline asks it for the "knowledge"
@@ -100,9 +105,24 @@ _OPTIONS: dict[str, dict[str, dict[str, Any]]] = {
             "reasoning": bool,
             "keep_alive": (int, str),
         },
+        # Claude (WIZ-35). No temperature/top_p/top_k: current Claude models 400 on them.
+        "anthropic": {
+            "model": str,
+            "max_tokens": int,
+            "timeout": _NUM,
+            "max_retries": int,
+            "api_key_env": str,
+            "effort": str,
+            "base_url": str,
+        },
     },
 }
-_REQUIRES_MODEL = {("embedding", "ollama"), ("llm", "ollama")}
+_REQUIRES_MODEL = {("embedding", "ollama"), ("llm", "ollama"), ("llm", "anthropic")}
+ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
+ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Defaults for anthropic tasks: short replies, and a retry budget that fits ANSWER_TIMEOUT_SECONDS.
+ANTHROPIC_DEFAULT_MAX_TOKENS = 1024
+ANTHROPIC_DEFAULT_MAX_RETRIES = 1
 
 # Defaults filled in for well-known embedding models (by name before the ":tag").
 KNOWN_EMBEDDING_MODELS: dict[str, dict[str, Any]] = {
@@ -268,6 +288,15 @@ def _spec(kind: str, task: str, entry: dict, source: str) -> ModelSpec:
     model = entry.pop("model", None)
     if (kind, provider) in _REQUIRES_MODEL and not model:
         raise ModelConfigError(f"{where}: 'model' is required for provider {provider!r}")
+    if provider == "anthropic":
+        effort = entry.get("effort")
+        if effort is not None and effort not in ANTHROPIC_EFFORTS:
+            raise ModelConfigError(
+                f"{where}: 'effort' must be one of {', '.join(ANTHROPIC_EFFORTS)}, got {effort!r}"
+            )
+        for name in ("max_tokens", "timeout"):
+            if name in entry and entry[name] <= 0:
+                raise ModelConfigError(f"{where}: '{name}' must be positive")
     if kind == "embedding" and provider != "none":
         known = KNOWN_EMBEDDING_MODELS.get(str(model or "").split(":", 1)[0], {})
         for name, value in known.items():
@@ -285,10 +314,33 @@ def _spec(kind: str, task: str, entry: dict, source: str) -> ModelSpec:
     return ModelSpec(kind, task, provider, model, entry, source)
 
 
-def load_registry(settings: Settings, *, transport: Any = None) -> ModelRegistry:
+def _anthropic_key(settings: Settings, key_env: str) -> str:
+    """The API key an anthropic task uses: ANTHROPIC_API_KEY from settings, or `key_env`."""
+    if key_env == ANTHROPIC_KEY_ENV:
+        return settings.anthropic_api_key
+    return os.environ.get(key_env, "")
+
+
+def _check_keys(specs: Mapping[tuple[str, str], ModelSpec], settings: Settings) -> None:
+    """Stop start-up when an anthropic task has no API key (names the variable, not the key)."""
+    for spec in specs.values():
+        if spec.provider != "anthropic":
+            continue
+        key_env = spec.options.get("api_key_env") or ANTHROPIC_KEY_ENV
+        if not _anthropic_key(settings, key_env).strip():
+            raise ModelConfigError(
+                f"{spec.kind}.{spec.task} ({spec.source}): {key_env} must be set to use "
+                f"provider 'anthropic' ({spec.model})"
+            )
+
+
+def load_registry(
+    settings: Settings, *, transport: Any = None, anthropic_transport: Any = None
+) -> ModelRegistry:
     """Read the default config, EMBEDDING_*, MODELS_CONFIG and MODEL_* overrides; check them.
 
-    `transport` (an httpx transport) is used for every Ollama request; tests pass a mock.
+    `transport` (an httpx transport) is used for every Ollama request, and `anthropic_transport`
+    (an httpx2 transport) for every Anthropic request; tests pass mocks.
     """
     entries = _read_yaml(DEFAULT_CONFIG)
     legacy = _legacy_knowledge(settings)
@@ -314,7 +366,10 @@ def load_registry(settings: Settings, *, transport: Any = None) -> ModelRegistry
         for task in tasks:
             if (kind, task) not in specs:
                 raise ModelConfigError(f"no model configured for required task {kind}.{task}")
-    registry = ModelRegistry(specs, settings, transport=transport)
+    _check_keys(specs, settings)
+    registry = ModelRegistry(
+        specs, settings, transport=transport, anthropic_transport=anthropic_transport
+    )
     for spec in specs.values():
         log.info("model %s", spec.describe())
     return registry
@@ -329,11 +384,13 @@ class ModelRegistry:
         settings: Settings,
         *,
         transport: Any = None,
+        anthropic_transport: Any = None,
     ):
         """`specs` maps (kind, task) to its ModelSpec; use load_registry() to build one."""
         self._specs = dict(specs)
         self._settings = settings
         self._transport = transport
+        self._anthropic_transport = anthropic_transport
         self._built: dict[tuple[str, str], Any] = {}
         self._lock = threading.Lock()
 
@@ -420,6 +477,8 @@ class ModelRegistry:
         return embedder
 
     def _build_llm(self, spec: ModelSpec) -> ChatModel:
+        if spec.provider == "anthropic":
+            return self._build_anthropic(spec)
         from .llm import ollama_chat_model
 
         o = dict(spec.options)
@@ -427,6 +486,23 @@ class ModelRegistry:
         timeout = float(o.pop("timeout", None) or self._settings.ollama_timeout_seconds)
         return ollama_chat_model(
             spec.model or "", base_url, timeout=timeout, transport=self._transport, **o
+        )
+
+
+    def _build_anthropic(self, spec: ModelSpec) -> ChatModel:
+        from .llm import anthropic_chat_model
+
+        o = dict(spec.options)
+        s = self._settings
+        key_env = o.pop("api_key_env", None) or ANTHROPIC_KEY_ENV
+        return anthropic_chat_model(
+            spec.model or "",
+            api_key=_anthropic_key(s, key_env),
+            timeout=float(o.pop("timeout", None) or s.anthropic_timeout_seconds),
+            max_tokens=o.pop("max_tokens", ANTHROPIC_DEFAULT_MAX_TOKENS),
+            max_retries=o.pop("max_retries", ANTHROPIC_DEFAULT_MAX_RETRIES),
+            transport=self._anthropic_transport,
+            **o,
         )
 
 
