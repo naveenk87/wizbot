@@ -30,6 +30,9 @@ locals {
     OLLAMA_TIMEOUT_SECONDS    = tostring(var.ollama_timeout_seconds)
     MODEL_EMBEDDING_KNOWLEDGE = var.knowledge_embedding_model
     MODEL_LLM_CHAT_REPLY      = var.chat_reply_model
+    MODEL_LLM_ANSWER          = var.answer_model
+    # Claude's per-request timeout (WIZ-35), below the admin's 30s ANSWER_TIMEOUT_SECONDS.
+    ANTHROPIC_TIMEOUT_SECONDS = tostring(var.anthropic_timeout_seconds)
   }
 }
 

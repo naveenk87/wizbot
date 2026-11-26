@@ -24,7 +24,7 @@ Contents:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DEV_ENVS = {"development", "test"}
 
@@ -111,6 +111,11 @@ class Settings:
     model_overrides: tuple[tuple[str, str], ...] = ()
     ollama_base_url: str = "http://localhost:11434"
     ollama_timeout_seconds: float = 120.0
+    # Claude (WIZ-35): the key for model tasks with provider "anthropic" (never logged; kept out
+    # of repr), and the per-request timeout, kept below answer_timeout_seconds so the SDK's
+    # own timeout fires first.
+    anthropic_api_key: str = field(default="", repr=False)
+    anthropic_timeout_seconds: float = 20.0
     # When the knowledge embedding model changes dimensions, drop and rebuild the vector table
     # on start-up and re-embed everything. Defaults to on in development and test only;
     # elsewhere run `python -m wizbot_admin.reembed` (see README).
@@ -186,6 +191,10 @@ class Settings:
             ollama_base_url=(os.environ.get("OLLAMA_BASE_URL") or cls.ollama_base_url).rstrip("/"),
             ollama_timeout_seconds=float(
                 os.environ.get("OLLAMA_TIMEOUT_SECONDS") or cls.ollama_timeout_seconds
+            ),
+            anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
+            anthropic_timeout_seconds=float(
+                os.environ.get("ANTHROPIC_TIMEOUT_SECONDS") or cls.anthropic_timeout_seconds
             ),
             knowledge_reembed_on_model_change=_bool(
                 os.environ.get("KNOWLEDGE_REEMBED_ON_MODEL_CHANGE"), app_env in DEV_ENVS

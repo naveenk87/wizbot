@@ -216,7 +216,19 @@ variable "knowledge_embedding_model" {
 }
 
 variable "chat_reply_model" {
-  description = "MODEL_LLM_CHAT_REPLY for the admin (provider:model)."
+  description = "MODEL_LLM_CHAT_REPLY for the admin (provider:model). Claude by default (WIZ-35); ollama:qwen3:4b-instruct keeps replies on our own servers."
   type        = string
-  default     = "ollama:qwen3:4b-instruct"
+  default     = "anthropic:claude-haiku-5-5"
+}
+
+variable "answer_model" {
+  description = "MODEL_LLM_ANSWER for the admin's Ask page (provider:model). Claude by default (WIZ-35): the local 4B model is too slow on CPU. ollama:qwen3:4b-instruct keeps answers on our own servers."
+  type        = string
+  default     = "anthropic:claude-haiku-5-5"
+}
+
+variable "anthropic_timeout_seconds" {
+  description = "ANTHROPIC_TIMEOUT_SECONDS: Claude's per-request timeout. Keep it below the admin's ANSWER_TIMEOUT_SECONDS (30)."
+  type        = number
+  default     = 20
 }

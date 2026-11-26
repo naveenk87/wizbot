@@ -78,6 +78,25 @@ locals {
   }
 }
 
+# Claude API key (WIZ-35) for model tasks with provider "anthropic" (MODEL_LLM_ANSWER and
+# MODEL_LLM_CHAT_REPLY by default). Created with a placeholder and then left alone: set the real
+# key with `aws secretsmanager put-secret-value` (see infra/README.md) and run the Deploy
+# workflow. Until then Claude answers 401 and the Ask page says the model is unavailable.
+resource "aws_secretsmanager_secret" "anthropic_api_key" {
+  name                    = "${local.name}/anthropic-api-key"
+  description             = "ANTHROPIC_API_KEY for the WizBot admin (and later the API's replies)"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "anthropic_api_key" {
+  secret_id     = aws_secretsmanager_secret.anthropic_api_key.id
+  secret_string = "CHANGE_ME"
+
+  lifecycle {
+    ignore_changes = [secret_string, version_stages]
+  }
+}
+
 resource "aws_secretsmanager_secret" "whatsapp" {
   name                    = "${local.name}/whatsapp"
   description             = "WhatsApp Cloud API credentials (JSON: ${join(", ", keys(local.whatsapp_secret_keys))})"

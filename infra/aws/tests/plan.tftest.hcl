@@ -195,8 +195,23 @@ run "plan" {
   }
 
   assert {
-    condition     = local.admin_environment.MODEL_EMBEDDING_KNOWLEDGE == "ollama:nomic-embed-text:latest" && local.admin_environment.MODEL_LLM_CHAT_REPLY == "ollama:qwen3:4b-instruct"
+    condition     = local.admin_environment.MODEL_EMBEDDING_KNOWLEDGE == "ollama:nomic-embed-text:latest" && local.admin_environment.MODEL_LLM_CHAT_REPLY == "anthropic:claude-haiku-5-5"
     error_message = "The admin must get the model per task (WIZ-32)."
+  }
+
+  assert {
+    condition     = local.admin_environment.MODEL_LLM_ANSWER == "anthropic:claude-haiku-5-5" && local.admin_environment.ANTHROPIC_TIMEOUT_SECONDS == "20"
+    error_message = "The admin's answer task must use Claude with a timeout below ANSWER_TIMEOUT_SECONDS (WIZ-35)."
+  }
+
+  assert {
+    condition     = local.admin_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn && local.api_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn
+    error_message = "The admin and API must read ANTHROPIC_API_KEY from Secrets Manager, never from plain environment (WIZ-35)."
+  }
+
+  assert {
+    condition     = !contains(keys(local.admin_environment), "ANTHROPIC_API_KEY") && contains(data.aws_iam_policy_document.execution_secrets.statement[0].resources, aws_secretsmanager_secret.anthropic_api_key.arn)
+    error_message = "The execution role must be able to read the Anthropic secret, and the key must not be in the plain environment (WIZ-35)."
   }
 
   assert {

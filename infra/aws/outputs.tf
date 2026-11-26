@@ -15,6 +15,11 @@ output "admin_url" {
   value       = "https://${local.admin_fqdn}"
 }
 
+output "anthropic_secret_name" {
+  description = "Secrets Manager secret to fill with the Claude API key (WIZ-35)."
+  value       = aws_secretsmanager_secret.anthropic_api_key.name
+}
+
 output "whatsapp_secret_name" {
   description = "Secrets Manager secret to fill with the WhatsApp credentials."
   value       = aws_secretsmanager_secret.whatsapp.name
