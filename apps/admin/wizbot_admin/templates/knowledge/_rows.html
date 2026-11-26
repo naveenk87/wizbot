@@ -18,11 +18,11 @@
   <td class="nowrap">{% if item.status == "ready" and item.chunk_count is not none %}{{ "{:,}".format(item.chunk_count) }}{% else %}<span class="muted">&ndash;</span>{% endif %}</td>
   <td class="nowrap"><time datetime="{{ item.created_at | iso }}">{{ item.created_at | short_time }}</time></td>
   <td class="kb-actions">
-    <form method="post" action="/knowledge/{{ item.id }}/delete" data-kb-delete data-title="{{ item.title }}">
+    <form method="post" action="/knowledge/{{ item.id }}/delete#list" data-kb-delete data-title="{{ item.title }}">
       <button type="submit" class="btn-link btn-danger" aria-label="Delete {{ item.title }}">Delete</button>
     </form>
   </td>
 </tr>
 {% else %}
-<tr class="kb-empty"><td colspan="6">No knowledge yet. Add some above and it shows here.</td></tr>
+<tr class="kb-empty"><td colspan="6">No knowledge yet. Add some in Add knowledge and it shows here.</td></tr>
 {% endfor %}

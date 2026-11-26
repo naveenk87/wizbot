@@ -121,7 +121,7 @@ def _page(request: Request, db: Session, user: AdminUser, status_code: int = 200
 def knowledge_page(
     request: Request, db: Session = Depends(get_db), user: AdminUser = Depends(current_user)
 ):
-    """The Knowledge page: add form, the list of items and the test question box."""
+    """The Knowledge page: Add knowledge (#add), Knowledge list (#list), Try a question (#test)."""
     return _page(request, db, user)
 
 
@@ -142,7 +142,7 @@ async def knowledge_add(
         return _page(
             request, db, user, e.status_code, form=kept, errors={e.field: e.message}, question=""
         )
-    return RedirectResponse("/knowledge?added=1", status_code=303)
+    return RedirectResponse("/knowledge?added=1#add", status_code=303)
 
 
 @router.get("/knowledge/_rows", response_class=HTMLResponse)
@@ -180,7 +180,7 @@ def knowledge_delete(
             delete_error=f"Couldn't delete “{item.title}” right now. Try again in a minute.",
             question="",
         )
-    return RedirectResponse("/knowledge?deleted=1", status_code=303)
+    return RedirectResponse("/knowledge?deleted=1#list", status_code=303)
 
 
 @router.get("/api/knowledge")
