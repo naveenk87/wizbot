@@ -89,7 +89,7 @@ Uploaded files are kept in the database for now (10 MB limit); move them to obje
 
 ### Knowledge ingestion and search (WIZ-5)
 
-`wizbot_admin/ingestion/` implements `knowledge.KnowledgePipeline`. `create_app` builds it with `ingestion.build_pipeline(settings)` unless a pipeline is passed as `create_app(knowledge=...)`.
+`wizbot_admin/ingestion/` implements `knowledge.KnowledgePipeline`. `create_app` builds it with `ingestion.build_pipeline(settings, models)` (the model registry, below) unless a pipeline is passed as `create_app(knowledge=...)`.
 
 **Flow.** `submit(item)` queues the item on a small thread pool (`KNOWLEDGE_WORKERS`) and returns at once. A worker marks it `processing`, extracts the text, chunks it, embeds the chunks, replaces the item's chunks in the vector store, then marks it `ready` with the chunk count, or `failed` with a message the admin can act on (no text found, too long, address refused, embedding service unreachable). Items left `pending` or `processing` when the app stopped are queued again on start-up. Re-ingesting an item replaces its chunks (they are swapped in one transaction under the item's row lock), so nothing is duplicated. Deleting an item deletes its chunks first; on Postgres the chunk rows also reference the item with `ON DELETE CASCADE`.
 
@@ -110,22 +110,91 @@ A URL can also point at a PDF, a Word document or plain text. Scanned PDFs witho
 
 **Fetching URLs safely** (`ingestion/fetch.py`). The server fetches whatever address an admin adds, so each request and every redirect (at most 5) is checked: only `http`/`https` on ports 80 and 443, no user name or password, and the host must resolve only to public addresses. Private, loopback, link-local (including the cloud metadata address `169.254.169.254` and `fd00:ec2::254`), carrier-grade NAT, multicast, reserved and unspecified addresses are refused, as are IPv4 addresses hidden in IPv6 (mapped, 6to4, NAT64, Teredo). If any address a name resolves to is internal, the name is refused. The request then goes to the address that was checked (the URL host is replaced by the IP, with the `Host` header and TLS server name kept, so certificates are still verified against the real name). DNS can't answer differently between the check and the connection. Proxy environment variables are ignored, the body is capped at `KNOWLEDGE_URL_MAX_MB` (5), requests time out after `KNOWLEDGE_URL_TIMEOUT_SECONDS` (15), and only HTML, plain text, Markdown, PDF and DOCX responses are read.
 
-**Embedding provider** (`ingestion/embeddings.py`, interface `Embedder`: `name`, `dimensions`, `tokenizer`, `embed_documents(texts)`, `embed_query(text)`):
+**Embedding provider** (`ingestion/embeddings.py`, interface `Embedder`: `name`, `dimensions`, `tokenizer`, `embed_documents(texts)`, `embed_query(text)`). The pipeline uses the model registry's `knowledge` task (see [Models](#models-wiz-32)); by default that is Ollama with `nomic-embed-text:latest`. The providers:
 
-- `EMBEDDING_PROVIDER=openai`: any OpenAI-compatible `POST {EMBEDDING_API_BASE_URL}/embeddings` endpoint, such as OpenAI itself, or a gateway or local server like LiteLLM or Ollama. The default model is `text-embedding-3-small` with 1536 dimensions. Requests are batched (64 texts) and 429/5xx responses are retried twice. Set `EMBEDDING_SEND_DIMENSIONS=false` for models that don't accept a `dimensions` parameter.
-- `EMBEDDING_PROVIDER=hashing`: an offline embedder that hashes words and word pairs (384 dimensions). It needs no key and is deterministic, but its search quality is far below a real model. It is the default in `APP_ENV=development` only.
-- Not set, outside development: `NotConnectedPipeline` is used. Items are saved and stay `pending`, test questions say retrieval isn't connected, and the items are picked up on the first start with a provider configured.
+- `ollama`: a model served by Ollama, called through LangChain's `OllamaEmbeddings` (`POST /api/embed`), 32 texts per request. Every vector's length is checked against `dimensions`. Connection errors, timeouts (`OLLAMA_TIMEOUT_SECONDS`) and error responses fail the item with the usual "Couldn't reach the embedding service" message.
+- `openai`: any OpenAI-compatible `POST {base_url}/embeddings` endpoint, such as OpenAI itself, or a gateway like LiteLLM. The default model is `text-embedding-3-small` with 1536 dimensions. Requests are batched (64 texts) and 429/5xx responses are retried twice. Set `send_dimensions: false` (or `EMBEDDING_SEND_DIMENSIONS=false`) for models that don't accept a `dimensions` parameter.
+- `hashing`: an offline embedder that hashes words and word pairs (384 dimensions). It needs no key and is deterministic, but its search quality is far below a real model.
+- `none`: `NotConnectedPipeline` is used. Items are saved and stay `pending`, test questions say retrieval isn't connected, and the items are picked up on the first start with a model configured.
 
-To add another provider, implement `Embedder` and return it from `make_embedder`.
+`document_prefix` and `query_prefix` are added in front of chunk texts and questions (`PrefixedEmbedder`); nomic-embed-text needs `search_document: ` and `search_query: `. To add another provider, implement `Embedder` and build it in `ModelRegistry._build_embedder` (`wizbot_admin/ai/registry.py`).
 
 **Vector store** (`ingestion/vector_store.py`, interface `VectorStore`: `setup`, `replace`, `delete`, `search`, `count`). Every search is filtered by `business_id`, and the business on a chunk row is read from the item's own row, never from the caller.
 
-- **pgvector** (the default when the admin database is Postgres; `KNOWLEDGE_VECTOR_STORE=auto` or `pgvector`). On start-up the admin runs `CREATE EXTENSION IF NOT EXISTS vector` and creates `knowledge_chunks` (`business_id`, `item_id`, `chunk_index`, `text`, `heading`, `page`, `token_count`, `embedding_model`, `embedding vector(N)`, unique on `item_id, chunk_index`) with a `business_id` index and an HNSW cosine index. The database role needs permission to create the extension once. On RDS the master user can, and pgvector is available on RDS for PostgreSQL 15.2 and later. Locally, `docker compose` runs the `pgvector/pgvector:pg16` image. With pgvector 0.8+ the search uses iterative index scans, so a business with few chunks still gets a full page of results. If the embedding dimensions change (a new model), start-up refuses with a message: drop `knowledge_chunks` and re-add the knowledge.
+- **pgvector** (the default when the admin database is Postgres; `KNOWLEDGE_VECTOR_STORE=auto` or `pgvector`). On start-up the admin runs `CREATE EXTENSION IF NOT EXISTS vector` and creates `knowledge_chunks` (`business_id`, `item_id`, `chunk_index`, `text`, `heading`, `page`, `token_count`, `embedding_model`, `embedding vector(N)`, unique on `item_id, chunk_index`) with a `business_id` index and an HNSW cosine index. The database role needs permission to create the extension once. On RDS the master user can, and pgvector is available on RDS for PostgreSQL 15.2 and later. Locally, `docker compose` runs the `pgvector/pgvector:pg16` image. With pgvector 0.8+ the search uses iterative index scans, so a business with few chunks still gets a full page of results. If the embedding dimensions change (a new model), start-up refuses with a message unless `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` is on; see [Switching the embedding model](#switching-the-embedding-model).
 - **sql** (the default on SQLite): vectors stored as JSON and compared in Python. It is fine for development and tests, but not for production volumes.
 
 To add another vector database, implement `VectorStore` and pass it as `IngestionPipeline(..., vector_store=...)`.
 
-**Search.** `search(business_id, question, limit)` embeds the question and returns the nearest chunks from that business, with their cosine score, heading and page. The admin also drops anything that isn't one of the business's items. The Knowledge page shows the heading or page beside each result.
+**Search.** `search(business_id, question, limit)` embeds the question with the same `knowledge` model (and its query prefix) and returns the nearest chunks from that business that were embedded by that model, with their cosine score, heading and page. The admin also drops anything that isn't one of the business's items. The Knowledge page shows the heading or page beside each result.
+
+### Models (WIZ-32)
+
+`wizbot_admin/ai/` decides which provider and model each task uses. Code asks by task and never names a model:
+
+```python
+from wizbot_admin.ai import get_embedder, get_llm
+
+embedder = get_embedder("knowledge")      # Embedder, or None when the provider is "none"
+llm = get_llm("chat_reply")               # ChatModel
+llm.invoke([("system", "Answer from the knowledge base."), ("human", "When do you open?")])
+for piece in llm.stream("Summarise this chat"):
+    ...
+llm.langchain                             # the LangChain ChatOllama, for chains or tools
+```
+
+`create_app` loads the registry once (`app.state.models`), so invalid config stops start-up with a message naming the task and setting. LLM failures and timeouts raise `ai.LLMError`. Reply generation (WIZ-12, WIZ-26) should call `get_llm("chat_reply")`; this task only adds the plumbing.
+
+**Shipped config** (`wizbot_admin/ai/default_models.yaml`), used when nothing else is set:
+
+| Kind | Task | Provider | Model | Options |
+| --- | --- | --- | --- | --- |
+| `embedding` | `knowledge` | `ollama` | `nomic-embed-text:latest` | 768 dimensions, prefixes `search_document: ` / `search_query: ` |
+| `llm` | `chat_reply` | `ollama` | `qwen3:4b-instruct` | `temperature: 0.2` |
+| `llm` | `summarise` | `ollama` | `qwen3:4b-instruct` | |
+
+The tags are the ones in the Ollama library (`ollama pull nomic-embed-text:latest`, `ollama pull qwen3:4b-instruct`; the latter is Qwen3 4B Instruct 2507, a non-thinking model). `embedding.knowledge` and `llm.chat_reply` must always exist.
+
+**Your own config.** Copy the shipped file, edit it and set `MODELS_CONFIG=/path/to/models.yaml`. Each task in your file replaces that task's entry; tasks you leave out keep the shipped one. Two tasks can use different models at the same time:
+
+```yaml
+embedding:
+  knowledge: {provider: ollama, model: nomic-embed-text:latest, dimensions: 768, document_prefix: "search_document: ", query_prefix: "search_query: "}
+llm:
+  chat_reply: {provider: ollama, model: qwen3:8b, temperature: 0.2, num_ctx: 8192}
+  summarise:  {provider: ollama, model: qwen3:4b-instruct}
+```
+
+Options per provider (anything else is refused, so typos are caught):
+
+| Kind / provider | Required | Optional |
+| --- | --- | --- |
+| `embedding` / `ollama` | `model`, `dimensions` (filled in for known models: nomic-embed-text 768, mxbai-embed-large 1024, all-minilm 384) | `document_prefix`, `query_prefix`, `base_url` (else `OLLAMA_BASE_URL`), `timeout`, `batch_size`, `num_ctx` |
+| `embedding` / `openai` | none (`model` defaults to `text-embedding-3-small`, 1536 dimensions) | `dimensions`, `base_url` (else `EMBEDDING_API_BASE_URL`), `api_key_env` (name of the variable holding the key; else `EMBEDDING_API_KEY`), `send_dimensions`, `timeout`, `batch_size`, prefixes |
+| `embedding` / `hashing` | none | `dimensions` (384), prefixes |
+| `embedding` / `none` | none | none |
+| `llm` / `ollama` | `model` | `temperature`, `top_p`, `top_k`, `num_ctx`, `num_predict`, `seed`, `reasoning`, `keep_alive`, `base_url`, `timeout` |
+
+**Per-task environment overrides.** `MODEL_<KIND>_<TASK>` replaces one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:8b` or `MODEL_EMBEDDING_KNOWLEDGE=openai:text-embedding-3-small`. The value is `provider:model` (the model may contain `:`), a bare provider (`hashing`, `none`), or a JSON object with every option (`{"provider": "ollama", "model": "my-embed", "dimensions": 512}`). With `provider:model` and the same provider, the other options are kept, except `dimensions` and the prefixes when the model changes (they describe the old model; known models get theirs back). A new task name (e.g. `MODEL_LLM_TRANSLATE`) adds that task. Any other `MODEL_*` variable stops start-up.
+
+**Which setting wins**, highest first: `MODEL_<KIND>_<TASK>`, then the `MODELS_CONFIG` file, then (for `embedding.knowledge` only) `EMBEDDING_PROVIDER` with the other `EMBEDDING_*` settings, then the shipped file. So deployments that set `EMBEDDING_PROVIDER=openai` before WIZ-32 keep their model, and `EMBEDDING_PROVIDER=hashing` still works; unset, knowledge now uses Ollama.
+
+#### Running Ollama
+
+`docker compose up` starts an `ollama` service (models in the `ollama-models` volume), then a one-shot `ollama-pull` that pulls `nomic-embed-text:latest` and `qwen3:4b-instruct` (about 3 GB the first time; set `OLLAMA_PULL_MODELS` to change the list). The admin starts after the pull, with `OLLAMA_BASE_URL=http://ollama:11434`. Without Docker, install Ollama, run `ollama pull nomic-embed-text:latest && ollama pull qwen3:4b-instruct`, and leave `OLLAMA_BASE_URL` at `http://localhost:11434`. To develop without Ollama, set `EMBEDDING_PROVIDER=hashing` (knowledge then works offline; the LLM isn't called by anything yet). On AWS, Terraform runs Ollama as its own ECS service (see `infra/aws/ollama.tf`).
+
+#### Switching the embedding model
+
+Every chunk records the model that embedded it, and search only reads chunks of the current `knowledge` model, so vectors from two models are never compared.
+
+- **Same dimensions** (e.g. one 768-dimension model for another): just change the config and restart. On start-up, items with chunks from another model go back to `pending` and are re-embedded in the background.
+- **Different dimensions** (e.g. `text-embedding-3-small`, 1536, to `nomic-embed-text`, 768): pgvector's column has a fixed size, so the table is rebuilt and every item re-embedded. In development and test this happens on start-up (`KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` defaults to on there). Elsewhere start-up stops with the steps, which are:
+  1. Stop the admin (on AWS: `aws ecs update-service --cluster wizbot-production --service admin --desired-count 0`).
+  2. Set the new model (`MODEL_EMBEDDING_KNOWLEDGE`, `MODELS_CONFIG`, or the Terraform variables).
+  3. Run `python -m wizbot_admin.reembed` with the admin's settings (on AWS, as a one-off task from the admin task definition with the command overridden, like the deploy workflow's migration task). It drops and recreates `knowledge_chunks` with the new dimension and its HNSW index, and sets every item to `pending`. Add `--now` to re-embed right there (needs the model reachable; prints how many reached `ready`), and `--all` to re-embed every item even when nothing changed.
+  4. Start the admin again; it re-embeds the pending items in the background. Search returns results again as items reach `ready`.
+
+  Or set `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE=true` for one deploy to let the admin do steps 3 and 4 itself (run a single admin task while it does).
 
 ### Auth guard
 
@@ -173,11 +242,16 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `KNOWLEDGE_URL_TIMEOUT_SECONDS` | No | `15` | Timeout for fetching a URL item |
 | `KNOWLEDGE_WORKERS` | No | `2` | Background ingestion threads |
 | `KNOWLEDGE_VECTOR_STORE` | No | `auto` | `auto` (pgvector on Postgres, else `sql`), `pgvector` or `sql` |
-| `EMBEDDING_PROVIDER` | Yes for knowledge outside development | `hashing` in development, else none | `openai` (any OpenAI-compatible API) or `hashing` (offline, for development) |
-| `EMBEDDING_MODEL` | No | `text-embedding-3-small` | Model name sent to the provider |
-| `EMBEDDING_API_KEY` | Yes for `openai` | empty | API key, sent as `Authorization: Bearer` |
+| `MODELS_CONFIG` | No | the shipped `wizbot_admin/ai/default_models.yaml` | YAML file mapping tasks to models (see [Models](#models-wiz-32)) |
+| `MODEL_<KIND>_<TASK>` | No | none | Override one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct` |
+| `OLLAMA_BASE_URL` | No | `http://localhost:11434` (`http://ollama:11434` in compose) | Where Ollama listens |
+| `OLLAMA_TIMEOUT_SECONDS` | No | `120` | Timeout for each Ollama request (a 4B model on CPU is slow) |
+| `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` | No | `true` in development and test, else `false` | Rebuild the vector table and re-embed everything on start-up when the embedding dimensions change |
+| `EMBEDDING_PROVIDER` | No | empty (use the registry) | Older setting for the `knowledge` task: `ollama`, `openai`, `hashing` or `none`. A `MODELS_CONFIG` entry or `MODEL_EMBEDDING_KNOWLEDGE` wins over it |
+| `EMBEDDING_MODEL` | No | `text-embedding-3-small` | Model for `EMBEDDING_PROVIDER` |
+| `EMBEDDING_API_KEY` | Yes for `openai` on api.openai.com | empty | API key, sent as `Authorization: Bearer` |
 | `EMBEDDING_API_BASE_URL` | No | `https://api.openai.com/v1` | Base URL of the OpenAI-compatible API |
-| `EMBEDDING_DIMENSIONS` | No | `1536` for `openai`, `384` for `hashing` | Vector size; must match the model |
+| `EMBEDDING_DIMENSIONS` | No | `1536` for `openai`, `384` for `hashing`, `768` for nomic | Vector size; must match the model |
 | `EMBEDDING_SEND_DIMENSIONS` | No | `true` | Send `dimensions` in the request (turn off for models that reject it) |
 
 The app refuses to start outside development and test without a `SESSION_SECRET` of 32+ characters.
@@ -208,13 +282,13 @@ cd apps/admin
 pytest
 ```
 
-The tests use an in-memory SQLite database, a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page, and a fake ingestion pipeline (`tests/fake_knowledge_pipeline.py`) for the Knowledge page. The ingestion tests (`tests/test_ingestion_*.py`) run the real pipeline with the offline hashing embedder in place of a model, fake DNS and HTTP for URLs (nothing leaves the machine), and an OpenAI-style mock for the provider client.
+The tests use an in-memory SQLite database, a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page, and a fake ingestion pipeline (`tests/fake_knowledge_pipeline.py`) for the Knowledge page. The ingestion tests (`tests/test_ingestion_*.py`) run the real pipeline with the offline hashing embedder in place of a model, fake DNS and HTTP for URLs (nothing leaves the machine), and an OpenAI-style mock for the provider client. `conftest.make_settings` sets the `knowledge` model to `none`, so tests never call Ollama unless they configure a model. The model tests (`tests/test_models.py`, `tests/test_reembed.py`) run the real LangChain Ollama clients against a fake Ollama on an httpx mock transport (`tests/fake_ollama.py`); CI needs no Ollama.
 
 The pgvector tests run only when `KNOWLEDGE_TEST_DATABASE_URL` points at a Postgres with pgvector, and they empty the admin tables there:
 
 ```bash
 docker compose --profile test up -d postgres-test
-KNOWLEDGE_TEST_DATABASE_URL=postgresql+psycopg://wizbot:wizbot@localhost:5433/wizbot_test pytest tests/test_ingestion_pgvector.py
+KNOWLEDGE_TEST_DATABASE_URL=postgresql+psycopg://wizbot:wizbot@localhost:5433/wizbot_test pytest tests/test_ingestion_pgvector.py tests/test_reembed.py
 ```
 
 CI's `admin` job runs them against a `pgvector/pgvector:pg16` service. They cover sign-up, log-in success and failure, log-out (including replaying the old cookie), protected routes, password hashing and rate limiting.

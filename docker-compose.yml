@@ -1,8 +1,9 @@
-# Local development stack: the messaging API, the admin back office and Postgres.
+# Local development stack: the messaging API, the admin back office, Postgres and Ollama.
 #   cp .env.example .env   # optional: compose reads it for the API's settings
 #   docker compose up --build
 # The API applies Alembic migrations on start and serves http://localhost:8000 (docs at /docs).
 # The admin serves http://localhost:3000; Chats are at /chats and the Webhook log at /webhook-log after you sign up.
+# The first start pulls the Ollama models (about 3 GB) before the admin starts (WIZ-32).
 name: wizbot
 
 services:
@@ -83,11 +84,15 @@ services:
       # Chats page (WIZ-27) reads conversations from the API with a service key the API accepts.
       API_BASE_URL: http://api:8000
       API_SERVICE_KEY: ${API_SERVICE_KEY:-dev-admin-service-key}
+      # Models (WIZ-32): knowledge embeddings and the LLM run in the ollama service.
+      OLLAMA_BASE_URL: http://ollama:11434
     ports:
       - "${ADMIN_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
       interval: 5s
@@ -95,5 +100,34 @@ services:
       retries: 20
       start_period: 5s
 
+  # Ollama serves the embedding model and the LLM (WIZ-32). Models live in the ollama-models
+  # volume, so they are downloaded once. Port 11434 is published for `ollama` CLI use on the host.
+  ollama:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  # One-shot: pulls the models the default config uses (a no-op once they're in the volume),
+  # then exits. The admin waits for it.
+  ollama-pull:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_PULL_MODELS: ${OLLAMA_PULL_MODELS:-nomic-embed-text:latest qwen3:4b-instruct}
+    entrypoint: ["/bin/sh", "-c", "for m in $$OLLAMA_PULL_MODELS; do echo \"pulling $$m\"; ollama pull \"$$m\" || exit 1; done"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
 volumes:
   postgres-data:
+  ollama-models:

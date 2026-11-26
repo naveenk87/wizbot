@@ -4,8 +4,8 @@ Purpose:
     One frozen Settings object for the admin app: environment, database, session cookie, login
     rate limits, who may read the webhook call log, how to reach the messaging API for the
     Chats page (WIZ-27), the Knowledge page's text and file limits (WIZ-6), and knowledge
-    ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), with a check
-    that production has a real session secret.
+    ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), the model
+    registry and Ollama (WIZ-32), with a check that production has a real session secret.
 
 How it is used:
     wizbot_admin.main.create_app uses Settings.from_env() unless it is given Settings (tests
@@ -18,6 +18,7 @@ Contents:
     can_view_webhook_log(email) decides who sees the Webhook log page, and
     api_business_id_for(business_id) maps an admin business to the API's business id.
     parse_business_map(raw): reads CHATS_BUSINESS_MAP.
+    model_overrides_from_env(environ): the MODEL_<KIND>_<TASK> variables (WIZ-32).
 """
 
 from __future__ import annotations
@@ -47,6 +48,11 @@ def parse_business_map(raw: str) -> tuple[tuple[str, str], ...]:
         if sep and admin_id.strip() and api_id.strip():
             pairs.append((admin_id.strip(), api_id.strip()))
     return tuple(pairs)
+
+
+def model_overrides_from_env(environ) -> tuple[tuple[str, str], ...]:
+    """MODEL_<KIND>_<TASK>=provider:model variables, sorted by name (see wizbot_admin.ai)."""
+    return tuple(sorted((k, v) for k, v in environ.items() if k.startswith("MODEL_")))
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,17 @@ class Settings:
     # 0 means the provider's default (1536 for openai, 384 for hashing).
     embedding_dimensions: int = 0
     embedding_send_dimensions: bool = True
+    # Model registry (WIZ-32, wizbot_admin.ai): a YAML file of task -> provider/model (empty uses
+    # the shipped default_models.yaml), and MODEL_<KIND>_<TASK> overrides as (name, value) pairs.
+    # EMBEDDING_PROVIDER above, when set, still configures the "knowledge" embedding task.
+    models_config: str = ""
+    model_overrides: tuple[tuple[str, str], ...] = ()
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_timeout_seconds: float = 120.0
+    # When the knowledge embedding model changes dimensions, drop and rebuild the vector table
+    # on start-up and re-embed everything. Defaults to on in development and test only;
+    # elsewhere run `python -m wizbot_admin.reembed` (see README).
+    knowledge_reembed_on_model_change: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -158,6 +175,15 @@ class Settings:
             or cls.embedding_api_base_url,
             embedding_dimensions=_int("EMBEDDING_DIMENSIONS", 0),
             embedding_send_dimensions=_bool(os.environ.get("EMBEDDING_SEND_DIMENSIONS"), True),
+            models_config=os.environ.get("MODELS_CONFIG", ""),
+            model_overrides=model_overrides_from_env(os.environ),
+            ollama_base_url=(os.environ.get("OLLAMA_BASE_URL") or cls.ollama_base_url).rstrip("/"),
+            ollama_timeout_seconds=float(
+                os.environ.get("OLLAMA_TIMEOUT_SECONDS") or cls.ollama_timeout_seconds
+            ),
+            knowledge_reembed_on_model_change=_bool(
+                os.environ.get("KNOWLEDGE_REEMBED_ON_MODEL_CHANGE"), app_env in DEV_ENVS
+            ),
         )
 
     def validate(self) -> None:

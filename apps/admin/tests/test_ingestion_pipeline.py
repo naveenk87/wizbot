@@ -343,15 +343,18 @@ class TestBuild:
     def test_no_provider_outside_development_is_not_connected(self):
         assert isinstance(build_pipeline(make_settings()), kb.NotConnectedPipeline)
 
-    def test_development_uses_hashing(self):
-        pipeline = build_pipeline(make_settings(app_env="development"))
+    def test_default_registry_uses_ollama(self):
+        pipeline = build_pipeline(make_settings(app_env="development", model_overrides=()))
         assert isinstance(pipeline, IngestionPipeline)
-        assert pipeline.embedder.name.startswith("hashing")
+        # WIZ-32: the shipped registry embeds with Ollama (nomic prefixes wrap it).
+        assert pipeline.embedder.name == "nomic-embed-text:latest"
+        assert pipeline.embedder.dimensions == 768
 
     def test_settings_reach_the_chunker(self):
         pipeline = build_pipeline(
             make_settings(
                 embedding_provider="hashing",
+                model_overrides=(),
                 knowledge_chunk_tokens=300,
                 knowledge_chunk_overlap_tokens=40,
                 knowledge_max_text_chars=1234,
@@ -362,7 +365,7 @@ class TestBuild:
 
     def test_openai_needs_a_key(self):
         with pytest.raises(RuntimeError, match="EMBEDDING_API_KEY"):
-            build_pipeline(make_settings(embedding_provider="openai"))
+            build_pipeline(make_settings(embedding_provider="openai", model_overrides=()))
 
     def test_settings_from_env(self, monkeypatch):
         from wizbot_admin.config import Settings

@@ -10,6 +10,13 @@ Purpose:
     "pending" or "processing" (the app stopped part way) are queued again; re-ingesting is safe
     because writing an item's chunks replaces the old ones.
 
+    Switching the embedding model (WIZ-32): on attach, items whose chunks came from another
+    model are set back to "pending" and re-embedded (search ignores their old vectors
+    meanwhile). If the new model's vectors have another length, the pgvector table has to be
+    rebuilt: with reembed_on_model_change (KNOWLEDGE_REEMBED_ON_MODEL_CHANGE, on in development)
+    attach does it and re-queues every item; otherwise start-up stops with the steps to run
+    `python -m wizbot_admin.reembed`.
+
 How it is used:
     ingestion.build_pipeline(settings) builds one; main.create_app calls attach(engine,
     session_factory) (sets up the vector store), start() on start-up and close() on shutdown.
@@ -18,7 +25,8 @@ How it is used:
 
 Contents:
     IngestionError: a rule the content broke (message is shown on the item).
-    IngestionPipeline: submit, reingest, process, remove, search, attach, start, close.
+    IngestionPipeline: submit, reingest, process, remove, search, attach, start, close, and
+    requeue(item_ids) / rebuild_index() for switching embedding models.
 """
 
 from __future__ import annotations
@@ -27,7 +35,7 @@ import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session, undefer
 
 from .. import knowledge as kb
@@ -36,7 +44,7 @@ from .chunking import Chunk, Chunker, Section
 from .embeddings import Embedder, EmbeddingError
 from .extract import ExtractError, extract_fetched, extract_file, extract_text
 from .fetch import FetchError, UrlFetcher
-from .vector_store import VectorStore, VectorStoreError, make_vector_store
+from .vector_store import DimensionMismatch, VectorStore, VectorStoreError, make_vector_store
 
 log = logging.getLogger("wizbot_admin.ingestion")
 
@@ -70,11 +78,14 @@ class IngestionPipeline:
         vector_store_kind: str = "auto",
         workers: int = 2,
         inline: bool = False,
+        reembed_on_model_change: bool = False,
     ):
         """Build the chunker now; the vector store is made in attach() unless one is given.
 
         `vector_store` may be a store, or a function of the engine that makes one.
         `inline=True` processes each item inside submit() (tests, scripts).
+        `reembed_on_model_change=True` lets attach() rebuild the vector table when the model's
+        dimensions differ from it.
         """
         self.embedder = embedder
         self.chunker = Chunker(embedder.tokenizer, chunk_tokens, overlap_tokens)
@@ -87,6 +98,7 @@ class IngestionPipeline:
         self.session_factory: Callable[[], Session] | None = None
         self.inline = inline
         self._workers = workers
+        self.reembed_on_model_change = reembed_on_model_change
         self._executor: ThreadPoolExecutor | None = None
 
     # Lifecycle hooks (main.create_app).
@@ -101,7 +113,49 @@ class IngestionPipeline:
                 self.store = make_vector_store(
                     engine, self._store_kind, self.embedder.dimensions, self.embedder.name
                 )
-        self.store.setup()
+        try:
+            self.store.setup()
+        except DimensionMismatch as exc:
+            if not self.reembed_on_model_change:
+                raise
+            log.warning(
+                "knowledge vectors have %d dimensions, %s gives %d: rebuilding the index and "
+                "re-embedding every item",
+                exc.existing,
+                self.embedder.name,
+                exc.wanted,
+            )
+            self.rebuild_index()
+            return
+        stale = getattr(self.store, "stale_item_ids", None)
+        if callable(stale):
+            ids = stale()
+            if ids:
+                log.info(
+                    "%d knowledge items were embedded by another model; re-embedding them with %s",
+                    len(ids),
+                    self.embedder.name,
+                )
+                self.requeue(ids)
+
+    def rebuild_index(self) -> int:
+        """Recreate the vector table for this model and set every item back to pending."""
+        assert self.store is not None and self.session_factory is not None
+        self.store.rebuild()
+        return self.requeue(None)
+
+    def requeue(self, item_ids: list[str] | None) -> int:
+        """Set these items (None: all) to pending so start() re-embeds them. Returns the count."""
+        assert self.session_factory is not None
+        stmt = update(KnowledgeItem).values(status="pending", chunk_count=None, error=None)
+        if item_ids is not None:
+            if not item_ids:
+                return 0
+            stmt = stmt.where(KnowledgeItem.id.in_(item_ids))
+        with self.session_factory() as db:
+            count = db.execute(stmt).rowcount
+            db.commit()
+        return int(count or 0)
 
     def start(self) -> None:
         """Queue items the app stopped before finishing (pending or processing)."""

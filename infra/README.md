@@ -20,6 +20,7 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
         ┌──────┴─────────────────────────────────────┴──┐
         │ RDS Postgres 16 (private, encrypted, backups) │
         └───────────────────────────────────────────────┘
+   Ollama (ECS Fargate, private DNS, models on EFS) serves the admin's models (WIZ-32).
    Outbound to Meta's Graph API through one NAT gateway.
    Secrets in Secrets Manager. Logs and alarms in CloudWatch.
 ```
@@ -33,6 +34,7 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
 | `aws/secrets.tf` | `DATABASE_URL`, the admin `SESSION_SECRET`, and the WhatsApp credentials |
 | `aws/alb.tf` | Load balancer, ACM certificate, DNS records |
 | `aws/ecs.tf` | Cluster, task definitions and the two services |
+| `aws/ollama.tf` | Ollama (WIZ-32): an ECS service on private DNS `ollama.<name>.internal:11434`, reachable only from the app tasks, with models on EFS |
 | `aws/iam.tf`, `aws/github_oidc.tf` | Task roles, and the role GitHub Actions assumes through OIDC |
 | `aws/media.tf` | Private S3 bucket for inbound WhatsApp media (WIZ-10) |
 | `aws/monitoring.tf` | SNS topic and alarms for 5xx errors, unhealthy targets, latency, tasks and the database |
@@ -46,7 +48,21 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
 - **One NAT gateway.** This saves about $35 a month over one per zone. If that zone goes down, outbound calls to Meta stop until it recovers.
 - **Keep the admin app at one task** until its login rate limiter moves out of memory.
 
-Rough cost at the defaults: about $90 to $110 a month. The NAT gateway, load balancer and RDS `db.t4g.micro` make up most of it.
+Rough cost at the defaults: about $90 to $110 a month, plus about $170 for Ollama (one 4 vCPU, 8 GB Fargate task and a few GB of EFS). The NAT gateway, load balancer and RDS `db.t4g.micro` make up most of the rest.
+
+### Models on Ollama (WIZ-32)
+
+`ollama.tf` runs Ollama for the admin's knowledge embeddings (`nomic-embed-text:latest`) and the LLM (`qwen3:4b-instruct`). Fargate has no GPUs, so they run on CPU: embedding is fast enough, but a chat reply from a 4B model takes several seconds. Variables:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ollama_image` | `ollama/ollama:latest` | Image from Docker Hub; pin a version for repeatable deploys |
+| `ollama_cpu`, `ollama_memory` | `4096`, `8192` | Task size; raise the memory for bigger models |
+| `ollama_models` | `["nomic-embed-text:latest", "qwen3:4b-instruct"]` | Pulled on every start (a no-op once on EFS); the health check waits for all of them |
+| `knowledge_embedding_model`, `chat_reply_model` | `ollama:nomic-embed-text:latest`, `ollama:qwen3:4b-instruct` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE` and `MODEL_LLM_CHAT_REPLY` |
+| `ollama_keep_alive`, `ollama_timeout_seconds` | `24h`, `120` | How long a model stays loaded; the admin's request timeout |
+
+The admin and API tasks get `OLLAMA_BASE_URL=http://ollama.<name>.internal:11434`. The first start downloads about 3 GB, so knowledge items added in the first few minutes may fail with "Couldn't reach the embedding service"; add them again. Changing `knowledge_embedding_model` to a model with other dimensions needs the re-embed step in `apps/admin/README.md` ("Switching the embedding model"). The admin service ignores task definition changes made by Terraform, so after `terraform apply` run the deploy workflow to roll the new environment out to the admin.
 
 ## First-time setup
 

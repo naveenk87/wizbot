@@ -115,6 +115,33 @@ mock_provider "aws" {
     }
   }
 
+  mock_resource "aws_service_discovery_private_dns_namespace" {
+    defaults = {
+      arn = "arn:aws:servicediscovery:eu-west-2:123456789012:namespace/ns-0123456789abcdef"
+      id  = "ns-0123456789abcdef"
+    }
+  }
+
+  mock_resource "aws_service_discovery_service" {
+    defaults = {
+      arn = "arn:aws:servicediscovery:eu-west-2:123456789012:service/srv-0123456789abcdef"
+    }
+  }
+
+  mock_resource "aws_efs_file_system" {
+    defaults = {
+      arn = "arn:aws:elasticfilesystem:eu-west-2:123456789012:file-system/fs-0123456789abcdef"
+      id  = "fs-0123456789abcdef"
+    }
+  }
+
+  mock_resource "aws_efs_access_point" {
+    defaults = {
+      arn = "arn:aws:elasticfilesystem:eu-west-2:123456789012:access-point/fsap-0123456789abcdef"
+      id  = "fsap-0123456789abcdef"
+    }
+  }
+
   mock_resource "aws_ecs_cluster" {
     defaults = {
       arn = "arn:aws:ecs:eu-west-2:123456789012:cluster/wizbot-production"
@@ -160,5 +187,25 @@ run "plan" {
   assert {
     condition     = contains(keys(local.api_secrets), "WHATSAPP_APP_SECRET") && contains(keys(local.api_secrets), "DATABASE_URL")
     error_message = "The API must get its credentials from Secrets Manager."
+  }
+
+  assert {
+    condition     = local.admin_environment.OLLAMA_BASE_URL == "http://ollama.wizbot-production.internal:11434"
+    error_message = "The admin must reach Ollama at its private DNS name (WIZ-32)."
+  }
+
+  assert {
+    condition     = local.admin_environment.MODEL_EMBEDDING_KNOWLEDGE == "ollama:nomic-embed-text:latest" && local.admin_environment.MODEL_LLM_CHAT_REPLY == "ollama:qwen3:4b-instruct"
+    error_message = "The admin must get the model per task (WIZ-32)."
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.ollama_from_tasks.referenced_security_group_id == aws_security_group.tasks.id && aws_ecs_service.ollama.network_configuration[0].assign_public_ip == false
+    error_message = "Ollama must be private and reachable only from the app tasks."
+  }
+
+  assert {
+    condition     = aws_ecs_task_definition.ollama.memory >= 8192 && aws_efs_file_system.ollama.encrypted
+    error_message = "Ollama needs at least 8 GB for a 4B model on CPU, and an encrypted model store."
   }
 }

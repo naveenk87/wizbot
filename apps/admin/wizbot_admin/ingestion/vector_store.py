@@ -5,7 +5,8 @@ Purpose:
     carries business_id, item_id, chunk_index, text, heading, page, token_count, the embedding
     model's name and the vector. Writing an item's chunks replaces any it had (re-ingesting
     never duplicates), deleting an item removes all of its chunks, and search only ever reads
-    one business's rows.
+    one business's rows made by the current embedding model, so vectors from two models are
+    never compared (WIZ-32). stale_item_ids() finds items embedded by another model.
     - PgVectorStore (the default on Postgres): table knowledge_chunks with a vector(N) column,
       an HNSW cosine index and a business_id index, created on start-up with
       CREATE EXTENSION IF NOT EXISTS vector. Chunks reference knowledge_items with ON DELETE
@@ -15,10 +16,13 @@ Purpose:
 
 How it is used:
     ingestion.build_pipeline calls make_vector_store(engine, settings, dimensions) and setup().
-    The pipeline calls replace(), delete() and search(); tests also call count().
+    When the model's dimensions differ from the table's, setup() raises DimensionMismatch;
+    the pipeline (or `python -m wizbot_admin.reembed`) then calls rebuild(). The pipeline
+    calls replace(), delete(), search() and stale_item_ids(); tests also call count().
 
 Contents:
     VectorStoreError: the store couldn't be reached or set up.
+    DimensionMismatch: the table holds vectors of another length than the model gives.
     VectorStore: the interface.
     PgVectorStore, SqlVectorStore: the implementations.
     make_vector_store(engine, kind, dimensions, model): pick one for the database.
@@ -55,6 +59,20 @@ class VectorStoreError(RuntimeError):
     """The vector store couldn't be reached, set up or written."""
 
 
+class DimensionMismatch(VectorStoreError):
+    """knowledge_chunks.embedding has `existing` dimensions; the model gives `wanted`."""
+
+    def __init__(self, existing: int, wanted: int):
+        """Say how to switch models."""
+        super().__init__(
+            f"knowledge_chunks.embedding has {existing} dimensions but the embedding model "
+            f"gives {wanted}. Run `python -m wizbot_admin.reembed` to rebuild the table and "
+            "re-embed knowledge with the new model (or set KNOWLEDGE_REEMBED_ON_MODEL_CHANGE=true)."
+        )
+        self.existing = existing
+        self.wanted = wanted
+
+
 class VectorStore(Protocol):
     """Where chunk vectors live. Every read is scoped to one business."""
 
@@ -68,7 +86,10 @@ class VectorStore(Protocol):
         """Remove every chunk of the item."""
 
     def search(self, business_id: str, vector: list[float], limit: int) -> list[RetrievedChunk]:
-        """The `limit` chunks closest to `vector`, only from this business."""
+        """The `limit` chunks closest to `vector`, only this business's and this model's."""
+
+    def stale_item_ids(self) -> list[str]:
+        """Items with chunks embedded by a model other than this store's."""
 
     def count(self, item_id: str | None = None, business_id: str | None = None) -> int:
         """How many chunks are stored (for one item or business, or in total)."""
@@ -137,11 +158,7 @@ class PgVectorStore:
                 )
             ).scalar()
             if existing is not None and existing != n:
-                raise VectorStoreError(
-                    f"knowledge_chunks.embedding has {existing} dimensions but the embedding "
-                    f"model gives {n}. Drop the table (and re-add or re-ingest knowledge) to "
-                    "switch models."
-                )
+                raise DimensionMismatch(existing, n)
             conn.execute(
                 text(
                     "CREATE INDEX IF NOT EXISTS ix_knowledge_chunks_business "
@@ -161,6 +178,25 @@ class PgVectorStore:
         major_minor = tuple(int(p) for p in str(version or "0.0").split(".")[:2])
         # pgvector 0.8+ keeps scanning the index until enough rows pass the business filter.
         self.iterative_scan = major_minor >= (0, 8)
+
+    @_wrap
+    def rebuild(self) -> None:
+        """Drop knowledge_chunks and create it for this model's dimensions (loses every vector)."""
+        with self.engine.begin() as conn:
+            conn.execute(text("DROP TABLE IF EXISTS knowledge_chunks"))
+        self.setup()
+
+    @_wrap
+    def stale_item_ids(self) -> list[str]:
+        """Items with chunks from another embedding model."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT DISTINCT item_id FROM knowledge_chunks WHERE embedding_model <> :m"
+                ),
+                {"m": self.model},
+            )
+            return sorted(r.item_id for r in rows)
 
     @_wrap
     def replace(self, item_id: str, chunks: list[Chunk], vectors: list[list[float]]) -> bool:
@@ -214,9 +250,10 @@ class PgVectorStore:
                 text(
                     "SELECT item_id, text, heading, page, "
                     "1 - (embedding <=> CAST(:q AS vector)) AS score FROM knowledge_chunks "
-                    "WHERE business_id = :b ORDER BY embedding <=> CAST(:q AS vector) LIMIT :k"
+                    "WHERE business_id = :b AND embedding_model = :m "
+                    "ORDER BY embedding <=> CAST(:q AS vector) LIMIT :k"
                 ),
-                {"q": _literal(vector), "b": business_id, "k": limit},
+                {"q": _literal(vector), "b": business_id, "m": self.model, "k": limit},
             )
             return [
                 RetrievedChunk(r.item_id, r.text, float(r.score), heading=r.heading, page=r.page)
@@ -318,7 +355,7 @@ class SqlVectorStore:
             _chunks.c.heading,
             _chunks.c.page,
             _chunks.c.embedding,
-        ).where(_chunks.c.business_id == business_id)
+        ).where(_chunks.c.business_id == business_id, _chunks.c.embedding_model == self.model)
         scored = []
         with self.engine.connect() as conn:
             for row in conn.execute(stmt):
@@ -331,6 +368,19 @@ class SqlVectorStore:
             RetrievedChunk(r.item_id, r.text, score, heading=r.heading, page=r.page)
             for score, r in scored[:limit]
         ]
+
+    @_wrap
+    def rebuild(self) -> None:
+        """Drop and recreate the table (JSON vectors have no fixed length, so rarely needed)."""
+        _chunks.drop(self.engine, checkfirst=True)
+        self.setup()
+
+    @_wrap
+    def stale_item_ids(self) -> list[str]:
+        """Items with chunks from another embedding model."""
+        stmt = select(_chunks.c.item_id).where(_chunks.c.embedding_model != self.model).distinct()
+        with self.engine.connect() as conn:
+            return sorted(conn.execute(stmt).scalars())
 
     @_wrap
     def count(self, item_id: str | None = None, business_id: str | None = None) -> int:
