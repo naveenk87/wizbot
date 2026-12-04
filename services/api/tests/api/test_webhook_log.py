@@ -96,7 +96,10 @@ async def test_verification_call_is_logged(api_client, db_session):
 async def test_purge_deletes_expired_rows(app, api_client, db_session):
     log: WebhookLog = app.state.webhook_log
     now = datetime.now(UTC)
-    for days in (40, 1):
+    # Both rows are inside the 30 days, so the app's own purge loop (which may run at any
+    # moment during the test) never deletes one first; purging "15 days later" drops the
+    # 20-day-old row only.
+    for days in (20, 1):
         await log.insert(
             WebhookCall(
                 method="GET",
@@ -106,5 +109,5 @@ async def test_purge_deletes_expired_rows(app, api_client, db_session):
                 received_at=now - timedelta(days=days),
             )
         )
-    assert await log.purge(now) == 1
+    assert await log.purge(now + timedelta(days=15)) == 1
     await only_row(db_session)
