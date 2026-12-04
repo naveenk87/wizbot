@@ -49,6 +49,7 @@ PRIYA_CHAT = [
 ]
 PRIYA = {
     "name": "Priya",
+    "looking_for": None,
     "address": None,
     "travelling_from": "Manchester",
     "stay": {"check_in": "12 March", "check_out": "15 March", "nights": 3},
@@ -322,7 +323,7 @@ class TestAnswerPrompt:
         ask(db, business, pipeline, llm=llm, stage="enquirer",
             customer=cs.CustomerSummary(name="Priya", travelling_from="Leeds"))
         system = llm.calls[0][0][1]
-        assert "<still_to_ask>stay dates, party size, anything special they need</still_to_ask>" \
+        assert "<still_to_ask>what they are looking for, arrival date and number of nights, how many people are coming, anything special they need</still_to_ask>" \
             in system
         assert "travelling" not in system.split("<still_to_ask>")[1].split("</still_to_ask>")[0]
 

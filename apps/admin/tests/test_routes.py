@@ -34,6 +34,7 @@ EXPECTED_ROUTES = [
     ("/chats/_rows", ("GET",), "chats_rows"),
     ("/chats/media/{media_id}", ("GET",), "chats_media"),
     ("/chats/auto-replies", ("POST",), "chats_auto_replies_submit"),  # WIZ-40
+    ("/chats/greeting", ("POST",), "chats_greeting_submit"),  # WIZ-42
     ("/chats/{conversation_id}", ("GET",), "chat_page"),
     ("/chats/{conversation_id}/_older", ("GET",), "chat_older"),
     ("/chats/{conversation_id}/auto-reply", ("POST",), "chat_auto_reply_submit"),  # WIZ-40

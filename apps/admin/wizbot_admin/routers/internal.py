@@ -6,7 +6,10 @@ Purpose:
     context and asks here for the reply text: POST /internal/replies runs answer_question with
     the "chat_reply" model, the customer's history, stage and summary, logs it to
     knowledge_questions with source "whatsapp" (so it shows next to Ask answers), and returns
-    the text. It never sends anything. After a sent reply, POST /internal/contacts/{id}/summary/
+    the text. It never sends anything. On the conversation's first reply to an enquirer
+    (first_reply, WIZ-42) the business's welcome line opens the reply (wizbot_admin.greeting):
+    in front of an answer, or alone with status "greeted" instead of nothing_relevant /
+    no_answer. After a sent reply, POST /internal/contacts/{id}/summary/
     refresh refreshes the customer summary in the background when refresh_due() says so, with
     the same flow as the Chats Refresh button, and answers 202 straight away.
 
@@ -43,7 +46,9 @@ from starlette.concurrency import run_in_threadpool
 from .. import answering as ans
 from ..ai.call_log import llm_call_context, with_llm_call_context
 from ..customer_summary import CustomerSummary, SummaryConfig, refresh_if_due
+from ..greeting import business_greeting, greet, should_greet
 from ..models import Business
+from ..stages import normalise_stage
 
 log = logging.getLogger("wizbot_admin.internal")
 
@@ -78,6 +83,9 @@ class ReplyRequest(BaseModel):
     history: Annotated[list[HistoryTurn], Field(max_length=MAX_HISTORY_TURNS)] = []
     stage: Annotated[str, Field(max_length=32)] | None = None
     customer: dict[str, Any] | None = None
+    # WIZ-42: no outbound message in the conversation yet, so the reply opens with the welcome
+    # line (for enquirers).
+    first_reply: bool = False
 
 
 class RefreshRequest(BaseModel):
@@ -111,6 +119,11 @@ def _admin_business(request: Request, api_business: str) -> str | None:
     return settings.admin_business_id_for(api_business, ids)
 
 
+def _stage(stage: str | None, settings: Any) -> str | None:
+    """The stage as answer_question will use it: None when stages are off."""
+    return normalise_stage(stage) if settings.customer_stages_enabled else None
+
+
 def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
     """answer_question + save_question in this worker thread, with its own session."""
     settings = request.app.state.settings
@@ -126,6 +139,11 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
         stage=body.stage,
     )
     with context, request.app.state.session_factory() as db:
+        greeting = ""
+        if should_greet(body.first_reply, _stage(body.stage, settings)):
+            business = db.get(Business, business_id)
+            stored = business.greeting if business is not None else None
+            greeting = business_greeting(stored, settings.reply_greeting)
         answer = ans.answer_question(
             db,
             business_id,
@@ -137,11 +155,14 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             history=[ans.ChatTurn(t.role, t.text, t.at) for t in body.history],
             stage=body.stage,
             customer=customer,
+            greeting=greeting,
         )
         row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
+        text = answer.text if answer.status == "answered" else ""
+        status, text = greet(answer.status, text, greeting)
         return {
-            "status": answer.status,
-            "reply_text": answer.text if answer.status == "answered" else "",
+            "status": status,
+            "reply_text": text,
             "question_id": row.id,
             "model": answer.model,
             "sources": [

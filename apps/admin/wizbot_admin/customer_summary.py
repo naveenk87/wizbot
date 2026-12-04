@@ -80,6 +80,7 @@ MAX_TEXT = 200
 MAX_ITEMS = 10
 SUMMARY_FIELDS = (
     "name",
+    "looking_for",
     "address",
     "travelling_from",
     "stay",
@@ -91,6 +92,7 @@ SUMMARY_FIELDS = (
 # Panel labels, in panel order (language isn't shown on the panel, only sent to the model).
 FIELD_LABELS = {
     "name": "Name",
+    "looking_for": "Looking for",
     "address": "Address",
     "travelling_from": "Travelling from",
     "stay": "Stay (as mentioned)",
@@ -187,6 +189,7 @@ class CustomerSummary(BaseModel):
     model_config = ConfigDict(extra="ignore", from_attributes=True)
 
     name: str | None = None
+    looking_for: str | None = None  # WIZ-42: what they want (a room, an event...)
     address: str | None = None
     travelling_from: str | None = None
     stay: Stay | None = None
@@ -200,7 +203,9 @@ class CustomerSummary(BaseModel):
     model: str | None = None
     admin_edited_fields: list[str] = []
 
-    @field_validator("name", "address", "travelling_from", "language", mode="before")
+    @field_validator(
+        "name", "looking_for", "address", "travelling_from", "language", mode="before"
+    )
     @classmethod
     def _cut_strings(cls, value: Any) -> Any:
         return _cut(value)
@@ -513,6 +518,7 @@ def customer_lines(summary: CustomerSummary) -> list[str]:
     """One "label: value" line per non-empty field, defused."""
     values = [
         ("name", summary.name),
+        ("looking for", summary.looking_for),
         ("address", summary.address),
         ("travelling from", summary.travelling_from),
         ("stay (as mentioned)", summary.stay_text()),

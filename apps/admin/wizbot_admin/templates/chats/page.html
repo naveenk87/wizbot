@@ -11,7 +11,7 @@
       <a class="icon-btn" href="/" aria-label="Dashboard">&larr;</a>
       <h1 class="pane-title">Chats</h1>
     </header>
-    {% if auto_replies %}{% include "chats/_auto_replies.html" %}{% endif %}
+    {% if auto_replies %}{% include "chats/_auto_replies.html" %}{% include "chats/_greeting.html" %}{% endif %}
     <form class="chat-search" method="get" action="{{ '/chats/' ~ selected_id if selected and not not_found else '/chats' }}" role="search">
       <input type="search" name="q" value="{{ q }}" placeholder="Search name or number" aria-label="Search chats">
     </form>

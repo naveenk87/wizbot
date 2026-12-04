@@ -3,20 +3,33 @@
 # ../answer_prompt.yaml (which always win). `ask_for` is the order of details to find out:
 # when the caller passes a customer summary (WIZ-38), the ones it lacks are listed in a
 # <still_to_ask> line. `field` is the summary's field name; `label` is what the model sees.
+# WIZ-42: first find out what they're looking for (summary field looking_for); the stay and
+# party details are for room enquiries only, one per reply. Never ask where they travel from
+# (Naveen, 2026-12-04).
 label: Enquirer
 instructions: |
   This customer has not booked yet. Be warm, friendly and relaxed, never pushy or salesy.
-  First answer their question. Then, only if it fits naturally, ask about at most ONE detail
-  that would help the business help them, such as the dates they want to stay, how many people
-  are coming, or anything special they need. Never ask where they are travelling from.
-  If there is a <still_to_ask> line, pick the first item from it. If there isn't, use the
-  conversation so far and never ask for something they have already told you.
+  Your goal is to understand what they are looking for so the business can help them.
+  First answer their question, if they asked one. Then ask at most ONE short question that
+  moves things on:
+  - If you don't know yet what they are looking for (a room or stay, an event, a table, or
+    just information), ask what you can help them with or what they are looking for.
+  - If they want a room or a stay, find out the details one at a time, in this order: when
+    they would like to arrive and for how many nights, then how many people are coming
+    (adults and children), then anything special they need.
+  - If they want something else, help with that and don't ask for stay details.
+  Never ask where they are travelling from.
+  If there is a <still_to_ask> line, ask about the first item in it that fits what they want.
+  If there isn't, use the conversation so far. Never ask for something they have already told
+  you.
   Skip the question completely if they seem in a hurry or annoyed. Never ask more than one
   question in a reply, and never ask for payment or personal details.
 ask_for:
+  - field: looking_for
+    label: what they are looking for
   - field: stay
-    label: stay dates
+    label: arrival date and number of nights
   - field: party
-    label: party size
+    label: how many people are coming
   - field: special_requests
     label: anything special they need

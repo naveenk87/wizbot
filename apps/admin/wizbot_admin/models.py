@@ -66,6 +66,9 @@ class Business(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # The welcome line of the first reply to a new enquirer (WIZ-42, wizbot_admin.greeting):
+    # NULL uses REPLY_GREETING, "" turns it off.
+    greeting: Mapped[str | None] = mapped_column(String(300), nullable=True, default=None)
 
     users: Mapped[list[AdminUser]] = relationship(back_populates="business")
 
@@ -232,6 +235,7 @@ class LLMCall(Base):
 # Columns added to existing tables after they first shipped. create_all only creates missing
 # tables, so until the admin app has Alembic migrations, start-up adds these if they're absent.
 ADDED_COLUMNS = {
+    "businesses": {"greeting": "VARCHAR(300)"},  # WIZ-42
     "knowledge_questions": {  # WIZ-36
         "history_count": "INTEGER",
         "retrieval_query": "TEXT",

@@ -102,6 +102,12 @@ The `/internal/` routes have no session: the middleware lets them through and th
 
 On the Chats page, an Auto-replies On/Off switch above the chats list turns them on or off for the business (off by default; services/api's `AUTO_REPLY_ENABLED=false` overrides it and the switch says so), and the contact info panel has "Pause auto-replies for this chat" above Stage. Bot replies carry an "Auto-reply" tag, and a customer message that wasn't answered gets a muted line saying why ("Not answered: auto-replies off", "Sent fallback: nothing in the knowledge base").
 
+#### Welcome line and enquirer questions (WIZ-42)
+
+The first auto-reply in a conversation (services/api sends `first_reply` when the conversation has no outbound message yet) to an enquirer opens with the business's welcome line, added by code so it is word for word (`wizbot_admin/greeting.py`). An answer becomes "welcome line, blank line, answer"; `nothing_relevant` or `no_answer` (a first "Hi") becomes the welcome line alone with status `greeted`, which services/api sends instead of the fallback. The model is told the line is already there (`opening_note` in `ai/answer_prompt.yaml`) so it doesn't greet twice. Each business sets the line under "Welcome message" on the Chats page (`businesses.greeting`: never set uses `REPLY_GREETING`, empty turns it off).
+
+The enquirer prompt (`ai/stages/enquirer.yaml`) first finds out what the customer is looking for (summary field `looking_for`), then, for a room, the arrival date and number of nights, how many people, and anything special, one question per reply. It never asks where they are travelling from.
+
 ### Knowledge
 
 Admins add what the chatbot answers from as pasted text, an uploaded file (PDF, DOCX or TXT) or a URL. The text option is a full-width, resizable text area (18 rows, scrolls for long content) with a title and a live character count against `KNOWLEDGE_MAX_TEXT_CHARS` (200,000). Characters are counted as Unicode code points with `\n` line endings, the same way in the browser and on the server. The form blocks empty or over-limit text with a message, and the server rejects it too (`422` empty, `413` over the limit). Uploads are checked on the server by extension, by their first bytes (a `.pdf` must start `%PDF-`, a `.docx` must be a zip with `word/document.xml`, a `.txt` must be UTF-8) and against `KNOWLEDGE_MAX_FILE_MB`. URLs must be `http(s)` with a host and no credentials.
@@ -370,6 +376,7 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `CUSTOMER_SUMMARY_TIMEOUT_SECONDS` | No | `30` | How long the `summarise` model may take before the summary is left unchanged |
 | `CHAT_HISTORY_MESSAGES_WITH_SUMMARY` | No | `4` | Earlier messages sent with an answer when a customer summary is sent too |
 | `ADMIN_INTERNAL_KEYS` | Yes for auto-replies | empty (closed) | Comma-separated keys services/api may send to `/internal/` as `Authorization: Bearer` (its `ADMIN_INTERNAL_KEY`, WIZ-40) |
+| `REPLY_GREETING` | No | `Welcome to Grand Beach Villa. How may I assist you?` | Welcome line of the first reply to a new enquirer, for businesses that haven't set their own on the Chats page (WIZ-42) |
 | `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` | No | `true` in development and test, else `false` | Rebuild the vector table and re-embed everything on start-up when the embedding dimensions change |
 | `EMBEDDING_PROVIDER` | No | empty (use the registry) | Older setting for the `knowledge` task: `ollama`, `openai`, `hashing` or `none`. A `MODELS_CONFIG` entry or `MODEL_EMBEDDING_KNOWLEDGE` wins over it |
 | `EMBEDDING_MODEL` | No | `text-embedding-3-small` | Model for `EMBEDDING_PROVIDER` |

@@ -27,6 +27,10 @@ Purpose:
     summary lacks. No stage (the Ask page by default) leaves the prompt exactly as before; an
     unknown stage is answered as enquirer. The stage is never added to the retrieval query and
     nothing here writes it, so a customer saying "I've paid" changes nothing.
+    Welcome line (WIZ-42): on a conversation's first reply to an enquirer the caller passes the
+    business's welcome line as `greeting`. The code (wizbot_admin.greeting, in the caller) puts
+    it in front of the reply; here it only adds answer_prompt.yaml's opening_note to the system
+    message, so the model doesn't greet the customer again. "" (the default) adds nothing.
     Customer summary (WIZ-38): the caller can pass the customer's summary as `customer` (a
     customer_summary.CustomerSummary, or a dict with its fields; services/api stores it).
     build_messages renders it as a compact <customer> block (non-empty fields, one line each)
@@ -60,8 +64,9 @@ Contents:
     trim_history(history, ...), retrieval_query(question, history, turns): chat history helpers.
     SourceChunk: one chunk sent to the model, and whether the answer cited it.
     Answer: the result (status, text, sources, model, settings used, duration_ms).
-    load_prompt(), stage_section(stage, customer), build_messages(question, sources, history,
-        customer, stage): the grounded prompt.
+    load_prompt(), stage_section(stage, customer), opening_note(greeting),
+        build_messages(question, sources, history, customer, stage, greeting=): the grounded
+        prompt.
     answer_question(...): the service. save_question, get_question, recent_questions,
     rate_question, answer_from_row: the knowledge_questions log.
 """
@@ -282,11 +287,12 @@ class Answer:
 
 @lru_cache(maxsize=1)
 def load_prompt() -> dict[str, str]:
-    """The system, stage_section and user templates from ai/answer_prompt.yaml."""
+    """The system, stage_section, opening_note and user templates from ai/answer_prompt.yaml."""
     data = yaml.safe_load(PROMPT_FILE.read_text(encoding="utf-8"))
     return {
         "system": data["system"].strip(),
         "stage_section": data["stage_section"].strip(),
+        "opening_note": data["opening_note"].strip(),
         "user": data["user"].strip(),
     }
 
@@ -347,6 +353,14 @@ def stage_section(stage: str | None, customer: Any = None) -> str:
     return "\n".join(lines).strip() + "\n\n"
 
 
+def opening_note(greeting: str) -> str:
+    """The system message's note that the reply already opens with `greeting` (WIZ-42),
+    ending in a blank line; "" for no greeting."""
+    if not greeting.strip():
+        return ""
+    return load_prompt()["opening_note"].replace("{greeting}", _clean(greeting.strip())) + "\n\n"
+
+
 def build_messages(
     question: str,
     sources: list[SourceChunk],
@@ -354,6 +368,7 @@ def build_messages(
     customer: Any = None,
     stage: str | None = None,
     *,
+    greeting: str = "",
     customer_tokens: int = 300,
     tokenizer: Tokenizer | None = None,
 ) -> list[tuple[str, str]]:
@@ -361,7 +376,7 @@ def build_messages(
     turns (customer as human, business as ai), then the <customer> block (if there is a
     summary), the numbered <chunk> blocks and the question. No history gives the two messages;
     no stage gives the system message exactly as before; no summary gives the human message
-    exactly as before."""
+    exactly as before. A `greeting` adds the opening note after the stage section."""
     prompt = load_prompt()
     block = customer_block(
         CustomerSummary.coerce(customer), customer_tokens, tokenizer or ApproxTokenizer()
@@ -376,7 +391,8 @@ def build_messages(
         .replace("{context}", context)
         .replace("{question}", _clean(question))
     )
-    system = prompt["system"].replace("{stage_instructions}", stage_section(stage, customer))
+    section = stage_section(stage, customer) + opening_note(greeting)
+    system = prompt["system"].replace("{stage_instructions}", section)
     return [("system", system), *_history_messages(history), ("human", user)]
 
 
@@ -490,6 +506,7 @@ def answer_question(
     history: Sequence[Any] | None = None,
     stage: str | None = None,
     customer: Any = None,
+    greeting: str = "",
 ) -> Answer:
     """Answer `question` from this business's knowledge, whole, in one result.
 
@@ -504,7 +521,9 @@ def answer_question(
     ignored when config.stages_enabled is False. `customer` is the WIZ-38 customer summary
     (optional; the caller loads it): it is sent as the <customer> block, shrinks the history
     window to config.history_messages_with_summary and feeds the enquirer's <still_to_ask>
-    line. It is ignored when config.summary_enabled is False.
+    line. It is ignored when config.summary_enabled is False. `greeting` (WIZ-42) is the
+    welcome line the caller will put in front of the reply: the model is told not to greet
+    again. It is not added to the answer text here.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
@@ -572,6 +591,7 @@ def answer_question(
         turns,
         customer=customer,
         stage=stage,
+        greeting=greeting,
         customer_tokens=config.summary_tokens,
         tokenizer=tokenizer,
     )

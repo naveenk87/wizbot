@@ -27,6 +27,11 @@ Purpose:
     customer messages that weren't answered say why. After each sent reply services/api asks
     the admin to refresh the summary (routers/internal.py), with the same flow as Refresh.
 
+    Welcome line (WIZ-42): under the switch, "Welcome message" opens a form for the line that
+    starts the first auto-reply to a new enquirer (wizbot_admin.greeting). It is stored on the
+    admin's businesses row: never set shows and uses REPLY_GREETING; saved empty turns it off;
+    "Use the default" goes back to REPLY_GREETING.
+
 How it is used:
     main.create_app includes `router`. /chats/_rows and /chats/media/{media_id} are declared
     before /chats/{conversation_id} so they match first; keep that order.
@@ -34,7 +39,8 @@ How it is used:
 Contents:
     CHATS_PAGE_SIZE, MESSAGES_PAGE_SIZE: how many users and messages one page loads.
     router: GET /chats, /chats/_rows, /chats/media/{media_id}, /chats/{conversation_id},
-    /chats/{conversation_id}/_older, POST /chats/auto-replies, POST /chats/{conversation_id}/
+    /chats/{conversation_id}/_older, POST /chats/auto-replies, POST /chats/greeting (WIZ-42),
+    POST /chats/{conversation_id}/
     auto-reply, POST /chats/{conversation_id}/stage, and POST
     /chats/{conversation_id}/summary/refresh, /summary (edit) and /summary/clear.
     parse_stage_form(form): the Stage form's values, checked.
@@ -66,7 +72,8 @@ from ..customer_summary import (
     refresh_customer_summary,
 )
 from ..deps import current_user
-from ..models import AdminUser
+from ..greeting import MAX_GREETING_CHARS, business_greeting, clean_greeting
+from ..models import AdminUser, Business
 from ..stages import DATED_STAGES, STAGES
 from ..templating import render
 
@@ -95,6 +102,12 @@ AUTO_REPLY_NOTICES = {
     "paused": "Auto-replies paused for this chat.",
     "resumed": "Auto-replies resumed for this chat.",
     "failed": "That didn't work. Try again in a minute.",
+}
+# What the page says after saving the welcome line (?greeting=<key>).
+GREETING_NOTICES = {
+    "saved": "Welcome message saved.",
+    "off": "Welcome message turned off.",
+    "default": "Welcome message set back to the default.",
 }
 
 
@@ -200,6 +213,39 @@ async def chats_auto_replies_submit(request: Request, user: AdminUser = Depends(
     return RedirectResponse(f"{back}{sep}auto_replies={notice}", status_code=303)
 
 
+@router.post("/chats/greeting", response_class=HTMLResponse)
+async def chats_greeting_submit(request: Request, user: AdminUser = Depends(current_user)):
+    """Save the business's welcome line (WIZ-42), then show the page again."""
+    form = await request.form()
+    back = _safe_back(str(form.get("next") or ""))
+    if str(form.get("action") or "") == "default":
+        value, notice = None, "default"
+    else:
+        value = clean_greeting(str(form.get("greeting") or ""))
+        notice = "saved" if value else "off"
+    with request.app.state.session_factory() as db:
+        business = db.get(Business, user.business_id)
+        if business is None:
+            return HTMLResponse("Not found.", status_code=404)
+        business.greeting = value
+        db.commit()
+    sep = "&" if "?" in back else "?"
+    return RedirectResponse(f"{back}{sep}greeting={notice}", status_code=303)
+
+
+def _greeting_context(request: Request, user: AdminUser) -> dict:
+    """The welcome line form's values: the line in use and whether it is the default."""
+    with request.app.state.session_factory() as db:
+        business = db.get(Business, user.business_id)
+        stored = business.greeting if business is not None else None
+    return {
+        "greeting": business_greeting(stored, request.app.state.settings.reply_greeting),
+        "greeting_is_default": stored is None,
+        "greeting_max": MAX_GREETING_CHARS,
+        "greeting_notice": GREETING_NOTICES.get(request.query_params.get("greeting") or ""),
+    }
+
+
 @router.get("/chats/{conversation_id}", response_class=HTMLResponse)
 def chat_page(
     request: Request,
@@ -270,6 +316,7 @@ def chats_view(
     }
     if api_business is None:
         return _chats_render(request, not_connected=True, **ctx)
+    ctx.update(_greeting_context(request, user))
     try:
         ctx["auto_replies"] = conversations.auto_replies(api_business)
     except (ConversationNotFound, ConversationsUnavailable):
@@ -535,6 +582,7 @@ def parse_summary_form(form, current: CustomerSummary | None) -> dict:
     """
     values = {
         "name": _text(form, "name"),
+        "looking_for": _text(form, "looking_for"),
         "address": _text(form, "address"),
         "travelling_from": _text(form, "travelling_from"),
         "stay": {
