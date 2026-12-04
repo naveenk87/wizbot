@@ -5,7 +5,9 @@ Purpose:
     rate limits, who may read the webhook call log, how to reach the messaging API for the
     Chats page (WIZ-27), the Knowledge page's text and file limits (WIZ-6), and knowledge
     ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), the model
-    registry and Ollama (WIZ-32), answers from the knowledge (WIZ-34), with a check that production has a real session secret.
+    registry and Ollama (WIZ-32), answers from the knowledge (WIZ-34), chat history (WIZ-36),
+    customer stages (WIZ-39) and customer summaries (WIZ-38), with a check that production has
+    a real session secret.
 
 How it is used:
     wizbot_admin.main.create_app uses Settings.from_env() unless it is given Settings (tests
@@ -137,6 +139,17 @@ class Settings:
     # Stage section on the Chats panel and "Answer as" on the Ask page. The date job that
     # moves stages on runs in services/api (CUSTOMER_STAGE_AUTO_ADVANCE and friends).
     customer_stages_enabled: bool = True
+    # Customer summaries (WIZ-38, wizbot_admin.customer_summary): false turns generation, the
+    # Chats panel section and the <customer> block in answers off together. The background
+    # refresh after a reply (WIZ-12) runs at most once per min_interval; the block's token
+    # budget; the summarise model's timeout; and the history window used when a summary is
+    # sent (instead of chat_history_messages). Retention runs in services/api
+    # (CUSTOMER_SUMMARY_RETENTION_DAYS).
+    customer_summary_enabled: bool = True
+    customer_summary_min_interval_seconds: int = 120
+    customer_summary_tokens: int = 300
+    customer_summary_timeout_seconds: float = 30.0
+    chat_history_messages_with_summary: int = 4
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -225,6 +238,18 @@ class Settings:
                 "CHAT_HISTORY_RETRIEVAL_TURNS", cls.chat_history_retrieval_turns
             ),
             customer_stages_enabled=_bool(os.environ.get("CUSTOMER_STAGES_ENABLED"), True),
+            customer_summary_enabled=_bool(os.environ.get("CUSTOMER_SUMMARY_ENABLED"), True),
+            customer_summary_min_interval_seconds=_int(
+                "CUSTOMER_SUMMARY_MIN_INTERVAL_SECONDS", cls.customer_summary_min_interval_seconds
+            ),
+            customer_summary_tokens=_int("CUSTOMER_SUMMARY_TOKENS", cls.customer_summary_tokens),
+            customer_summary_timeout_seconds=float(
+                os.environ.get("CUSTOMER_SUMMARY_TIMEOUT_SECONDS")
+                or cls.customer_summary_timeout_seconds
+            ),
+            chat_history_messages_with_summary=_int(
+                "CHAT_HISTORY_MESSAGES_WITH_SUMMARY", cls.chat_history_messages_with_summary
+            ),
         )
 
     def validate(self) -> None:

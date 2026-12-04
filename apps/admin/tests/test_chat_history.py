@@ -323,6 +323,7 @@ class TestExistingDatabase:
             "knowledge_questions.history_count",
             "knowledge_questions.retrieval_query",
             "knowledge_questions.stage",  # WIZ-39
+            "knowledge_questions.customer_summary_used",  # WIZ-38
         ]
         columns = {c["name"] for c in inspect(engine).get_columns("knowledge_questions")}
         assert {"history_count", "retrieval_query"} <= columns

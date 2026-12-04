@@ -7,11 +7,11 @@ Purpose:
     ai/stages/<stage>.yaml. This module owns the stage keys and labels for the admin, loads
     and checks those files, and works out which details an enquirer hasn't given yet.
 
-    Customer summary seam (WIZ-38, not built yet): `customer` is whatever WIZ-38's summariser
-    returns (a CustomerSummary or a plain dict). missing_details() reads its fields by the
-    names in enquirer.yaml's ask_for (stay, party, special_requests) with
-    getattr or dict lookup, so WIZ-38 only has to pass its object through; nothing here
-    extracts details from messages.
+    Customer summary (WIZ-38): `customer` is a customer_summary.CustomerSummary (or a plain
+    dict with its fields). missing_details() reads its fields by the names in enquirer.yaml's
+    ask_for (stay, party, special_requests) with getattr or dict lookup; an empty stay or
+    party is None on a CustomerSummary, so it counts as missing. Nothing here extracts
+    details from messages.
 
 How it is used:
     main.create_app calls check_stage_prompts() so a missing or broken file stops start-up.

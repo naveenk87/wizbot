@@ -3,8 +3,9 @@
 Purpose:
     Builds the WizBot API app: settings, JSON logging, routes, the database engine, the
     webhook's business resolver and background processor, the webhook call log with its
-    hourly purge of expired rows, the hourly customer stage date job (WIZ-39), and the signed
-    media links of the conversations API.
+    hourly purge of expired rows, the hourly customer stage date job (WIZ-39), the daily
+    customer summary retention clean-up (WIZ-38), and the signed media links of the
+    conversations API.
 
 How it is used:
     uvicorn serves the module-level `app` (see the Makefile and Dockerfile). Tests call
@@ -36,6 +37,7 @@ from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.logging import RequestContextMiddleware, configure_logging
 from app.services.customer_stages import advance_loop
+from app.services.customer_summaries import purge_loop as summary_purge_loop
 from app.services.media import (
     GraphMediaClient,
     MediaDownloader,
@@ -119,8 +121,16 @@ def create_app(
                     interval_seconds=settings.customer_stage_check_interval_seconds,
                 )
             )
+        summary_task: asyncio.Task[None] | None = None
+        if settings.customer_summary_retention_days > 0:
+            summary_task = asyncio.create_task(
+                summary_purge_loop(
+                    app.state.sessionmaker,
+                    retention_days=settings.customer_summary_retention_days,
+                )
+            )
         yield
-        for task in (purge_task, stage_task):
+        for task in (purge_task, stage_task, summary_task):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

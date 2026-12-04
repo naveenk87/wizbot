@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Engine,
     Float,
@@ -159,6 +160,9 @@ class KnowledgeQuestion(Base):
     retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The customer stage the answer was written for (WIZ-39); null for no stage.
     stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Whether the answer prompt had a <customer> summary block (WIZ-38). Only the flag: the
+    # summary text is personal data and never stored here.
+    customer_summary_used: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer)
     rating: Mapped[str | None] = mapped_column(String(8), nullable=True)  # up | down
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
@@ -171,6 +175,7 @@ ADDED_COLUMNS = {
         "history_count": "INTEGER",
         "retrieval_query": "TEXT",
         "stage": "VARCHAR(16)",  # WIZ-39
+        "customer_summary_used": "BOOLEAN",  # WIZ-38
     },
 }
 

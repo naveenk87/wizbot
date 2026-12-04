@@ -11,7 +11,7 @@ How it is used:
 Contents:
     EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30,
     plus routes added on purpose since (the Knowledge page, WIZ-6; POST /theme, WIZ-31; the Ask page, WIZ-34;
-    the Chats Stage form, WIZ-39).
+    the Chats Stage form, WIZ-39; the Chats summary actions, WIZ-38).
     test_route_list_unchanged, test_chats_static_paths_match_before_conversation_id,
     test_main_has_no_route_handlers.
 """
@@ -35,6 +35,9 @@ EXPECTED_ROUTES = [
     ("/chats/{conversation_id}", ("GET",), "chat_page"),
     ("/chats/{conversation_id}/_older", ("GET",), "chat_older"),
     ("/chats/{conversation_id}/stage", ("POST",), "chat_stage_submit"),  # WIZ-39
+    ("/chats/{conversation_id}/summary/refresh", ("POST",), "chat_summary_refresh"),  # WIZ-38
+    ("/chats/{conversation_id}/summary", ("POST",), "chat_summary_edit"),
+    ("/chats/{conversation_id}/summary/clear", ("POST",), "chat_summary_clear"),
     ("/webhook-log", ("GET",), "webhook_log_page"),
     ("/webhook-log/{event_id}", ("GET",), "webhook_event_page"),
     ("/api/webhook-events", ("GET",), "api_webhook_events"),

@@ -2,12 +2,21 @@
 
 from fastapi import APIRouter
 
-from app.api import conversations, customer_stages, health, media, privacy, whatsapp
+from app.api import (
+    conversations,
+    customer_stages,
+    customer_summaries,
+    health,
+    media,
+    privacy,
+    whatsapp,
+)
 
 router = APIRouter()
 router.include_router(health.router)
 router.include_router(whatsapp.router)
 router.include_router(conversations.router)
 router.include_router(customer_stages.router)
+router.include_router(customer_summaries.router)
 router.include_router(media.router)
 router.include_router(privacy.router)

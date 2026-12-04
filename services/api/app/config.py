@@ -4,7 +4,7 @@ Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
     WhatsApp Cloud API credentials, the webhook call log,
     media storage, the conversations API's service keys, the privacy page, chat history
-    for answers and the customer stage date job.
+    for answers, the customer stage date job and customer summary retention.
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     customer_stage_auto_advance: bool = True
     customer_stage_timezone: str = "Europe/London"
     customer_stage_check_interval_seconds: int = 3600
+
+    # Customer summaries (WIZ-38, app.services.customer_summaries): a daily clean-up deletes a
+    # summary this many days after its contact was last seen (0 keeps them forever). The
+    # summary is generated and used by the admin (CUSTOMER_SUMMARY_* there, same names).
+    customer_summary_retention_days: int = 90
 
     @field_validator("customer_stage_timezone")
     @classmethod
