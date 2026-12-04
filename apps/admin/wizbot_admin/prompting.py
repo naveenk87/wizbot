@@ -18,16 +18,21 @@ Contents:
     PROMPT_TAGS: the tag names the prompts use. clean(text): defuse them in customer text.
     THINK: a model's <think>...</think> block, stripped from replies.
     ChatTurn: one earlier message of a conversation (customer or business).
-    invoke_with_timeout(llm, messages, timeout): the whole reply, or TimeoutError.
+    invoke_with_timeout(llm, messages, timeout): the whole reply, or TimeoutError (the worker
+        thread keeps the LLM call log context, WIZ-41).
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
+
+from .ai.call_log import capture
 
 if TYPE_CHECKING:
     from .ai.llm import ChatModel
@@ -56,13 +61,21 @@ class ChatTurn:
 
 
 def invoke_with_timeout(llm: ChatModel, messages: list, timeout: float, name: str = "llm") -> str:
-    """llm.invoke(messages) in a worker thread, raising TimeoutError after `timeout` seconds."""
+    """llm.invoke(messages) in a worker thread, raising TimeoutError after `timeout` seconds.
+
+    The worker runs in a copy of the caller's contextvars, so the LLM call log context
+    (ai.call_log.llm_call_context) reaches the model wrapper. On a timeout the call is recorded
+    as "timeout" at once; if the model answers later the wrapper updates it to "late".
+    """
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
+    started = time.monotonic()
     try:
-        future = pool.submit(llm.invoke, messages)
-        try:
-            return future.result(timeout=timeout)
-        except concurrent.futures.TimeoutError as exc:
-            raise TimeoutError(f"no reply within {timeout:g}s") from exc
+        with capture(timeout) as cap:
+            future = pool.submit(contextvars.copy_context().run, llm.invoke, messages)
+            try:
+                return future.result(timeout=timeout)
+            except concurrent.futures.TimeoutError as exc:
+                cap.give_up(int((time.monotonic() - started) * 1000))
+                raise TimeoutError(f"no reply within {timeout:g}s") from exc
     finally:
         pool.shutdown(wait=False)  # a timed-out call finishes in the background

@@ -69,6 +69,9 @@ class FakeOllama:
                     "message": {"role": "assistant", "content": self.reply[half:]},
                     "done": True,
                     "done_reason": "stop",
+                    # Token counts, as Ollama reports them (WIZ-41 records these).
+                    "prompt_eval_count": 42,
+                    "eval_count": 7,
                 },
             ]
             for line in lines:

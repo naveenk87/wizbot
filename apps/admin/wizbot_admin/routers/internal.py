@@ -41,6 +41,7 @@ from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from .. import answering as ans
+from ..ai.call_log import llm_call_context, with_llm_call_context
 from ..customer_summary import CustomerSummary, SummaryConfig, refresh_if_due
 from ..models import Business
 
@@ -117,7 +118,14 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
         customer = CustomerSummary.from_api(body.customer) if body.customer else None
     except ValueError:  # a malformed summary is left out rather than failing the reply
         customer = None
-    with request.app.state.session_factory() as db:
+    context = llm_call_context(
+        business_id=business_id,
+        source="auto_reply",
+        conversation_id=body.conversation_id,
+        contact_id=body.contact_id,
+        stage=body.stage,
+    )
+    with context, request.app.state.session_factory() as db:
         answer = ans.answer_question(
             db,
             business_id,
@@ -170,8 +178,15 @@ def internal_summary_refresh(
     settings = request.app.state.settings
     if not settings.customer_summary_enabled:
         return {"status": "disabled"}
+    business_id = _admin_business(request, body.business_id)
     tasks.add_task(
-        refresh_if_due,
+        with_llm_call_context(
+            refresh_if_due,
+            business_id=business_id,
+            source="summary_refresh",
+            conversation_id=body.conversation_id,
+            contact_id=contact_id,
+        ),
         request.app.state.conversations,
         request.app.state.models,
         body.business_id,

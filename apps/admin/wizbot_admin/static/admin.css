@@ -524,3 +524,32 @@ details.ask-source-text p { margin: 0; }
 .chip-auto-reply { padding: 0 6px; font-size: 10px; color: var(--chip-ok-fg); background: var(--accent-soft); }
 .msg-out .chip-auto-reply { background: var(--panel); }
 .msg-reply-note { margin-top: 2px !important; font-size: 12px; font-style: italic; color: var(--muted); }
+
+/* LLM call log (WIZ-41): totals strip, status chips, and the request as one card per message
+   with the prompt's tagged blocks marked. Theme colours only (WIZ-31). */
+.totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 0 0 20px; }
+.totals div { padding: 12px 14px; background: var(--canvas); border-radius: 8px; }
+.totals dt { font-size: 12px; color: var(--muted); }
+.totals dd { margin: 4px 0 0; font-size: 18px; font-weight: 500; color: var(--fg); }
+.totals dd.bad { color: var(--error-fg); }
+.chip-llm-ok { color: var(--chip-ok-fg); background: var(--accent-soft); }
+.chip-llm-error, .chip-llm-timeout { color: var(--error-fg); background: var(--error-bg); }
+.chip-llm-late { color: var(--chip-pending-fg); background: var(--chip-pending-bg); }
+table.llm-log td.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.llm-log .preview-cell { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.call-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
+.prompt-messages { display: grid; gap: 12px; margin: 0 0 24px; }
+.prompt-message { padding: 12px 14px; background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; }
+.prompt-message summary { margin: 0; }
+.prompt-message[open] summary { margin-bottom: 8px; }
+.prompt-message .role { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+.prompt-human { border-left: 3px solid var(--accent); }
+.prompt-ai { background: var(--panel); }
+pre.prompt-text { margin: 6px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; color: var(--fg); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-height: 70vh; overflow: auto; }
+pre.response-text { margin: 0 0 24px; padding: 14px; background: var(--canvas); border-radius: 8px; }
+.prompt-tag { padding: 0 3px; font-weight: 600; color: var(--chip-pending-fg); background: var(--chip-pending-bg); border-radius: 4px; }
+@media (max-width: 760px) {
+  .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .totals dd { font-size: 16px; }
+  table.llm-log .preview-cell { max-width: 180px; }
+}

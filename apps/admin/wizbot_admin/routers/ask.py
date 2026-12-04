@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from .. import answering as ans
 from .. import knowledge as kb
+from ..ai.call_log import llm_call_context
 from ..stages import STAGE_LABELS, STAGES
 from ..deps import current_user, get_db
 from ..models import AdminUser
@@ -107,18 +108,24 @@ def _stages_on(request: Request) -> bool:
 
 def _ask(request: Request, db: Session, user: AdminUser, parsed: dict):
     """Answer and log one question; returns (Answer, KnowledgeQuestion row)."""
-    answer = ans.answer_question(
-        db,
-        user.business_id,
-        parsed["question"],
-        retriever=request.app.state.knowledge,
-        config=_config(request),
-        top_k=parsed["top_k"],
-        min_score=parsed["min_score"],
-        model_task=parsed["model_task"],
-        registry=request.app.state.models,
-        stage=parsed.get("stage"),
-    )
+    with llm_call_context(
+        business_id=user.business_id,
+        source="ask",
+        admin_user_id=user.id,
+        stage=parsed.get("stage") or None,
+    ):
+        answer = ans.answer_question(
+            db,
+            user.business_id,
+            parsed["question"],
+            retriever=request.app.state.knowledge,
+            config=_config(request),
+            top_k=parsed["top_k"],
+            min_score=parsed["min_score"],
+            model_task=parsed["model_task"],
+            registry=request.app.state.models,
+            stage=parsed.get("stage"),
+        )
     row = ans.save_question(
         db, answer, business_id=user.business_id, source="admin", admin_user_id=user.id
     )

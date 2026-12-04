@@ -17,6 +17,9 @@
     {% if can_view_webhook_log %}
     <li><a class="todo-title" href="/webhook-log">Webhook log</a><span class="chip">Every call from WhatsApp</span></li>
     {% endif %}
+    {% if can_view_llm_log %}
+    <li><a class="todo-title" href="/llm-log">LLM calls</a><span class="chip">Every prompt and reply</span></li>
+    {% endif %}
   </ul>
 </section>
 {% endblock %}

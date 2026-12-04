@@ -30,7 +30,7 @@ How it is used:
 Contents:
     ModelConfigError: the model config is invalid.
     ModelSpec: one task's provider, model and options.
-    ModelRegistry: spec(), tasks(), embedder(task), llm(task), close().
+    ModelRegistry: spec(), tasks(), embedder(task), llm(task), use_call_log(recorder), close().
     load_registry(settings): read, merge and check the config.
     use_registry(registry), default_registry(): the process-wide registry.
     get_embedder(task), get_llm(task): models from the default registry.
@@ -393,6 +393,15 @@ class ModelRegistry:
         self._anthropic_transport = anthropic_transport
         self._built: dict[tuple[str, str], Any] = {}
         self._lock = threading.Lock()
+        self.recorder: Any = None  # the LLM call log (WIZ-41); set with use_call_log()
+
+    def use_call_log(self, recorder: Any) -> None:
+        """Record every chat model call to `recorder` (an LLMCallRecorder; None stops)."""
+        with self._lock:
+            self.recorder = recorder
+            for (kind, _task), model in self._built.items():
+                if kind == "llm" and hasattr(model, "recorder"):
+                    model.recorder = recorder
 
     def spec(self, kind: str, task: str) -> ModelSpec:
         """The spec for a task; ModelConfigError naming the known tasks if it has none."""
@@ -420,8 +429,15 @@ class ModelRegistry:
         return self._get("embedding", task, self._build_embedder)
 
     def llm(self, task: str) -> ChatModel:
-        """The chat model for a task."""
-        return self._get("llm", task, self._build_llm)
+        """The chat model for a task, tagged with the task and the call log (WIZ-41)."""
+        return self._get("llm", task, self._build_tagged_llm)
+
+    def _build_tagged_llm(self, spec: ModelSpec) -> ChatModel:
+        model = self._build_llm(spec)
+        if hasattr(model, "recorder"):
+            model.task = spec.task
+            model.recorder = self.recorder
+        return model
 
     def close(self) -> None:
         """Close the HTTP clients of the models built so far."""

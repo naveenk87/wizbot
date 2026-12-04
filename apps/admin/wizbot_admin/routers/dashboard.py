@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse
 from ..deps import current_user
 from ..models import AdminUser
 from ..templating import render
+from .llm_log import may_view_llm_log
 from .webhook_log import may_view_log
 
 health_router = APIRouter()
@@ -40,4 +41,5 @@ def dashboard(request: Request, user: AdminUser = Depends(current_user)):
         "dashboard.html",
         business=user.business,
         can_view_webhook_log=may_view_log(request, user),
+        can_view_llm_log=may_view_llm_log(request, user),
     )

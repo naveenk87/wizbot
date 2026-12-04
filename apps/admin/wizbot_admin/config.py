@@ -7,8 +7,8 @@ Purpose:
     ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), the model
     registry and Ollama (WIZ-32), answers from the knowledge (WIZ-34), chat history (WIZ-36),
     customer stages (WIZ-39), customer summaries (WIZ-38) and the internal keys services/api
-    uses to ask for auto-replies (WIZ-40), with a check that production has
-    a real session secret.
+    uses to ask for auto-replies (WIZ-40), and the LLM call log (WIZ-41), with a check that
+    production has a real session secret.
 
 How it is used:
     wizbot_admin.main.create_app uses Settings.from_env() unless it is given Settings (tests
@@ -21,7 +21,10 @@ Contents:
     can_view_webhook_log(email) decides who sees the Webhook log page, and
     api_business_id_for(business_id) maps an admin business to the API's business id, and
     admin_business_id_for(api_business_id, business_ids) maps back (WIZ-40 auto-replies).
+    can_view_llm_log(email) and can_view_all_llm_calls(email) decide who sees the LLM call
+    log and every business's calls in it (WIZ-41).
     parse_business_map(raw): reads CHATS_BUSINESS_MAP.
+    parse_prices(raw): reads LLM_PRICES (USD per million input/output tokens per model).
     model_overrides_from_env(environ): the MODEL_<KIND>_<TASK> variables (WIZ-32).
 """
 
@@ -52,6 +55,29 @@ def parse_business_map(raw: str) -> tuple[tuple[str, str], ...]:
         if sep and admin_id.strip() and api_id.strip():
             pairs.append((admin_id.strip(), api_id.strip()))
     return tuple(pairs)
+
+
+def parse_prices(raw: str) -> tuple[tuple[str, float, float], ...]:
+    """Parse "provider:model=in/out,..." (USD per million tokens) into (key, in, out) triples.
+
+    The key is "provider:model" as written (a model with colons, like qwen3:4b-instruct, keeps
+    them). Blank and malformed parts are skipped.
+    """
+    prices = []
+    for part in raw.split(","):
+        key, sep, value = part.strip().rpartition("=")
+        if not sep or ":" not in key:
+            continue
+        inp, slash, out = value.partition("/")
+        try:
+            prices.append((key.strip(), float(inp), float(out) if slash else float(inp)))
+        except ValueError:
+            continue
+    return tuple(prices)
+
+
+def _emails(name: str) -> frozenset[str]:
+    return frozenset(e.strip().lower() for e in os.environ.get(name, "").split(",") if e.strip())
 
 
 def model_overrides_from_env(environ) -> tuple[tuple[str, str], ...]:
@@ -155,6 +181,22 @@ class Settings:
     # Auto-replies (WIZ-40): keys services/api may send to /internal/... as a bearer token
     # (its ADMIN_INTERNAL_KEY). Empty closes the internal endpoints (401). Never logged.
     admin_internal_keys: tuple[str, ...] = field(default=(), repr=False)
+    # LLM call log (WIZ-41, wizbot_admin.llm_log): one row per chat model call with the full
+    # prompt and reply. ENABLED false records nothing; STORE_TEXT false keeps only metadata
+    # (tokens, latency, model, status). Rows older than RETENTION_DAYS (0 = forever) are purged
+    # every PURGE_INTERVAL_SECONDS; each text field is cut at MAX_CHARS.
+    llm_call_log_enabled: bool = True
+    llm_call_log_store_text: bool = True
+    llm_call_log_retention_days: int = 14
+    llm_call_log_purge_interval_seconds: int = 3600
+    llm_call_log_max_chars: int = 200_000
+    # Who may read it (same rules as the webhook log), and who sees every business's calls
+    # (operators; empty: nobody, everyone else sees their own business's calls only).
+    llm_log_admin_emails: frozenset[str] = frozenset()
+    llm_log_all_businesses_emails: frozenset[str] = frozenset()
+    # LLM_PRICES: (provider:model, USD per million input tokens, per million output tokens).
+    # Ollama is always 0; a model not listed gets no estimate.
+    llm_prices: tuple[tuple[str, float, float], ...] = ()
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -258,6 +300,18 @@ class Settings:
             admin_internal_keys=tuple(
                 k.strip() for k in os.environ.get("ADMIN_INTERNAL_KEYS", "").split(",") if k.strip()
             ),
+            llm_call_log_enabled=_bool(os.environ.get("LLM_CALL_LOG_ENABLED"), True),
+            llm_call_log_store_text=_bool(os.environ.get("LLM_CALL_LOG_STORE_TEXT"), True),
+            llm_call_log_retention_days=_int(
+                "LLM_CALL_LOG_RETENTION_DAYS", cls.llm_call_log_retention_days
+            ),
+            llm_call_log_purge_interval_seconds=_int(
+                "LLM_CALL_LOG_PURGE_INTERVAL_SECONDS", cls.llm_call_log_purge_interval_seconds
+            ),
+            llm_call_log_max_chars=_int("LLM_CALL_LOG_MAX_CHARS", cls.llm_call_log_max_chars),
+            llm_log_admin_emails=_emails("LLM_LOG_ADMIN_EMAILS"),
+            llm_log_all_businesses_emails=_emails("LLM_LOG_ALL_BUSINESSES_EMAILS"),
+            llm_prices=parse_prices(os.environ.get("LLM_PRICES", "")),
         )
 
     def validate(self) -> None:
@@ -278,6 +332,16 @@ class Settings:
         if self.webhook_log_admin_emails:
             return email.strip().lower() in self.webhook_log_admin_emails
         return self.app_env in DEV_ENVS
+
+    def can_view_llm_log(self, email: str) -> bool:
+        """Whether this admin may see the LLM call log (see llm_log_admin_emails, WIZ-41)."""
+        if self.llm_log_admin_emails:
+            return email.strip().lower() in self.llm_log_admin_emails
+        return self.app_env in DEV_ENVS
+
+    def can_view_all_llm_calls(self, email: str) -> bool:
+        """Whether this admin sees every business's calls, not only their own (operators)."""
+        return email.strip().lower() in self.llm_log_all_businesses_emails
 
     def api_business_id_for(self, business_id: str) -> str | None:
         """The API's business id for this admin business, or None if it has no chats yet."""

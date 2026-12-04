@@ -25,11 +25,14 @@ from fastapi.templating import Jinja2Templates
 from . import chats
 from .stages import STAGE_LABELS, stage_label
 from .theme import THEME_LABELS, next_theme, theme_for
+from .llm_log import highlight_tags, pretty
 from .webhook_log import pretty_json
 
 BASE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.filters["pretty_json"] = pretty_json
+templates.env.filters["highlight_tags"] = highlight_tags  # WIZ-41
+templates.env.filters["pretty"] = pretty
 for _name in (
     "display_name",
     "initial",
