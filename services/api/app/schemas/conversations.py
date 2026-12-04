@@ -11,7 +11,8 @@ How it is used:
 
 Contents:
     ContactOut, MessagePreview, ConversationOut, ConversationPage: GET /v1/conversations.
-    MessageError, MediaSummary, MessageOut, MessagePage: GET /v1/conversations/{id}/messages.
+    MessageError, MediaSummary, MessageOut, MessagePage: GET /v1/conversations/{id}/messages
+        (MessageOut.reply and auto_reply: WIZ-40).
     MediaLink: GET /v1/media/{id}.
     utc(dt): an aware UTC datetime (SQLite returns naive ones).
 """
@@ -23,6 +24,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
+from app.models.auto_reply import ReplyJob
 from app.models.customer_stage import CustomerStageKey
 from app.models.messaging import (
     Contact,
@@ -34,6 +36,7 @@ from app.models.messaging import (
     MessageStatus,
     StoredMessageType,
 )
+from app.schemas.auto_replies import ReplyInfo
 
 
 def utc(dt: datetime) -> datetime:
@@ -71,6 +74,9 @@ class ConversationOut(BaseModel):
     contact: ContactOut
     last_message_at: datetime
     last_message: MessagePreview | None
+    auto_reply_paused: bool = Field(
+        default=False, description="Auto-replies are paused for this conversation (WIZ-40)."
+    )
     created_at: datetime
 
     @classmethod
@@ -102,6 +108,7 @@ class ConversationOut(BaseModel):
             ),
             last_message_at=utc(conversation.last_message_at),
             last_message=preview,
+            auto_reply_paused=bool(conversation.auto_reply_paused),
             created_at=utc(conversation.created_at),
         )
 
@@ -154,10 +161,23 @@ class MessageOut(BaseModel):
     status_updated_at: datetime | None
     error: MessageError | None
     media: MediaSummary | None
+    reply: ReplyInfo | None = Field(
+        default=None, description="An inbound message's auto-reply (WIZ-40), when it has one."
+    )
+    auto_reply: bool = Field(
+        default=False, description="An outbound message sent by auto-reply (WIZ-40)."
+    )
 
     @classmethod
-    def from_rows(cls, message: Message, media: Media | None) -> MessageOut:
-        """Build from a message and its media row, if it has one."""
+    def from_rows(
+        cls,
+        message: Message,
+        media: Media | None,
+        job: ReplyJob | None = None,
+        auto_reply: bool = False,
+    ) -> MessageOut:
+        """Build from a message, its media row, its reply job (inbound) and whether an
+        auto-reply sent it (outbound)."""
         error = None
         if message.error_code is not None or message.error_title is not None:
             error = MessageError(code=message.error_code, title=message.error_title)
@@ -172,6 +192,8 @@ class MessageOut(BaseModel):
             status_updated_at=utc(message.status_updated_at) if message.status_updated_at else None,
             error=error,
             media=MediaSummary.from_row(media) if media is not None else None,
+            reply=ReplyInfo.from_row(job) if job is not None else None,
+            auto_reply=auto_reply,
         )
 
 

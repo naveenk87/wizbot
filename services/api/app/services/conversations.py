@@ -31,10 +31,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import ColumnElement, Select, and_, or_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 
+from app.models.auto_reply import ReplyJob
 from app.models.customer_stage import CustomerStage, CustomerStageKey
 from app.models.messaging import Contact, Conversation, Media, Message
 from app.schemas.conversations import utc
@@ -190,19 +191,34 @@ class ConversationReader:
         limit: int = DEFAULT_PAGE_SIZE,
         cursor: str | None = None,
         order: Order = "asc",
-    ) -> tuple[list[tuple[Message, Media | None]], str | None]:
-        """A page of a conversation's messages with their media, and the next page's cursor.
+    ) -> tuple[list[tuple[Message, Media | None, ReplyJob | None, bool]], str | None]:
+        """A page of a conversation's messages with their media, reply job (inbound, WIZ-40)
+        and whether an auto-reply sent them (outbound), and the next page's cursor.
 
         order "asc" is oldest to newest; "desc" is newest first, for loading a chat's latest
         messages and then older ones. The caller checks the conversation exists first.
         """
         descending = order == "desc"
         kind = f"messages-{order}"
+        sender = aliased(ReplyJob)
+        sent_by_auto_reply = (
+            exists()
+            .where(
+                sender.business_id == Message.business_id, sender.outbound_message_id == Message.id
+            )
+            .correlate(Message)
+        )
         stmt = (
-            select(Message, Media)
+            select(Message, Media, ReplyJob, sent_by_auto_reply)
             .outerjoin(
                 Media,
                 and_(Media.business_id == Message.business_id, Media.message_id == Message.id),
+            )
+            .outerjoin(
+                ReplyJob,
+                and_(
+                    ReplyJob.business_id == Message.business_id, ReplyJob.message_id == Message.id
+                ),
             )
             .where(
                 Message.business_id == self.business_id,
@@ -224,4 +240,6 @@ class ConversationReader:
             rows = rows[:limit]
             last = rows[-1][0]
             next_cursor = encode_cursor(kind, last.sent_at, last.id)
-        return [(message, media) for message, media in rows], next_cursor
+        return [
+            (message, media, job, bool(auto)) for message, media, job, auto in rows
+        ], next_cursor

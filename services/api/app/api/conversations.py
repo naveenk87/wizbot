@@ -120,5 +120,5 @@ async def list_messages(
         )
     except InvalidCursor as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    items = [MessageOut.from_rows(message, media) for message, media in rows]
+    items = [MessageOut.from_rows(*row) for row in rows]
     return MessagePage(items=items, next_cursor=next_cursor)
