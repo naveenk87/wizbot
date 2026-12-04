@@ -1,5 +1,7 @@
 {#- One page of a conversation, oldest to newest (WIZ-27). Used by page.html and returned alone
-    by /chats/{id}/_older. The first item is a sentinel for loading older messages. -#}
+    by /chats/{id}/_older. The first item is a sentinel for loading older messages. Bot replies
+    carry an "Auto-reply" tag, and a customer message whose auto-reply was skipped or sent the
+    fallback gets a muted line saying why (WIZ-40). -#}
 {%- if messages.next_cursor %}
 <li class="more more-older" data-more="/chats/{{ conversation_id }}/_older?cursor={{ messages.next_cursor | urlencode }}">
   <button type="button" class="btn-link">Load older messages</button>
@@ -24,6 +26,7 @@
     {%- if m.text %}<p class="msg-text">{{ m.text }}</p>{% endif %}
     <p class="msg-meta">
       <time datetime="{{ m.sent_at | iso }}" data-format="message">{{ m.sent_at | short_time }}</time>
+      {%- if out and m.auto_reply %}<span class="chip chip-auto-reply">Auto-reply</span>{% endif %}
       {%- set status = m | status_label %}
       {%- if status %}
       <span class="msg-status status-{{ m.status }}" title="{{ status }}">{{ status }}</span>
@@ -32,6 +35,8 @@
     {%- if out and m.status == 'failed' and m.error %}
     <p class="msg-error">{{ m.error.title or 'Not delivered' }}{% if m.error.code %} ({{ m.error.code }}){% endif %}</p>
     {%- endif %}
+    {%- set note = m | reply_note %}
+    {%- if not out and note %}<p class="msg-reply-note">{{ note }}</p>{% endif %}
   </div>
 </li>
 {%- endfor %}

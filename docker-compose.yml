@@ -56,6 +56,10 @@ services:
       API_PORT: "8000"
       # Accept the admin's service key for the conversations API (WIZ-11, used by WIZ-27 Chats).
       API_SERVICE_KEYS: ${API_SERVICE_KEY:-dev-admin-service-key}
+      # Auto-replies (WIZ-40): the API asks the admin for answers with a key the admin accepts.
+      # Still off until AUTO_REPLY_ENABLED=true and the business turns them on in Chats.
+      ADMIN_BASE_URL: http://admin:3000
+      ADMIN_INTERNAL_KEY: ${ADMIN_INTERNAL_KEY:-dev-admin-internal-key}
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -84,6 +88,8 @@ services:
       # Chats page (WIZ-27) reads conversations from the API with a service key the API accepts.
       API_BASE_URL: http://api:8000
       API_SERVICE_KEY: ${API_SERVICE_KEY:-dev-admin-service-key}
+      # Auto-replies (WIZ-40): keys the API may use for POST /internal/replies.
+      ADMIN_INTERNAL_KEYS: ${ADMIN_INTERNAL_KEY:-dev-admin-internal-key}
       # Models (WIZ-32): knowledge embeddings and the LLM run in the ollama service.
       OLLAMA_BASE_URL: http://ollama:11434
       # Claude (WIZ-35): empty unless set in .env or the shell; only used by tasks switched to

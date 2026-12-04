@@ -4,8 +4,8 @@ Purpose:
     Builds the WizBot API app: settings, JSON logging, routes, the database engine, the
     webhook's business resolver and background processor, the webhook call log with its
     hourly purge of expired rows, the hourly customer stage date job (WIZ-39), the daily
-    customer summary retention clean-up (WIZ-38), and the signed media links of the
-    conversations API.
+    customer summary retention clean-up (WIZ-38), the auto-reply worker (WIZ-40, only when
+    AUTO_REPLY_ENABLED), and the signed media links of the conversations API.
 
 How it is used:
     uvicorn serves the module-level `app` (see the Makefile and Dockerfile). Tests call
@@ -13,7 +13,8 @@ How it is used:
     webhook_processor (see tests/conftest.py and tests/test_whatsapp_webhook.py).
 
 Contents:
-    create_app(settings, *, business_resolver, webhook_processor): build and wire the app.
+    create_app(settings, *, business_resolver, webhook_processor, reply_sender): build and
+        wire the app.
     app: the app built from environment settings, for uvicorn.
 """
 
@@ -36,6 +37,14 @@ from app.api.whatsapp import add_webhook_schemas
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.logging import RequestContextMiddleware, configure_logging
+from app.services.admin_client import TIMEOUT_MARGIN_SECONDS, AdminClient
+from app.services.auto_reply import (
+    AutoReplyConfig,
+    ReplySender,
+    ReplyWorker,
+    UnavailableSender,
+    reply_loop,
+)
 from app.services.customer_stages import advance_loop
 from app.services.customer_summaries import purge_loop as summary_purge_loop
 from app.services.media import (
@@ -67,14 +76,18 @@ def create_app(
     *,
     business_resolver: BusinessResolver | None = None,
     webhook_processor: WebhookProcessor | None = None,
+    reply_sender: ReplySender | None = None,
 ) -> FastAPI:
     """Build the API app.
 
     With no arguments everything comes from the environment. Tests pass their own Settings, and
     can replace the business resolver or the webhook processor (MessageStore by default).
+    reply_sender is how auto-replies are sent (WIZ-40): WIZ-12's send service once it exists;
+    until then UnavailableSender, which refuses.
     """
     settings = settings or get_settings()
     configure_logging(settings.log_level)
+    auto_reply = AutoReplyConfig.from_settings(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -99,7 +112,9 @@ def create_app(
                 attempts=settings.media_download_attempts,
                 backoff_seconds=settings.media_download_backoff_seconds,
             )
-            app.state.webhook_processor = MessageStore(app.state.sessionmaker, media=media)
+            app.state.webhook_processor = MessageStore(
+                app.state.sessionmaker, media=media, auto_reply=auto_reply
+            )
         purge_task: asyncio.Task[None] | None = None
         if settings.webhook_log_enabled:
             webhook_log = WebhookLog(
@@ -129,8 +144,24 @@ def create_app(
                     retention_days=settings.customer_summary_retention_days,
                 )
             )
+        reply_task: asyncio.Task[None] | None = None
+        if auto_reply.enabled:
+            worker = ReplyWorker(
+                app.state.sessionmaker,
+                auto_reply,
+                admin=AdminClient(
+                    http,
+                    base_url=settings.admin_base_url,
+                    key=settings.admin_internal_key,
+                    timeout=settings.answer_timeout_seconds + TIMEOUT_MARGIN_SECONDS,
+                ),
+                sender=app.state.reply_sender,
+            )
+            reply_task = asyncio.create_task(
+                reply_loop(worker, interval_seconds=auto_reply.poll_interval_seconds)
+            )
         yield
-        for task in (purge_task, stage_task, summary_task):
+        for task in (purge_task, stage_task, summary_task, reply_task):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -145,6 +176,7 @@ def create_app(
     )
     # Replaced by MessageStore when the lifespan starts, unless a processor was passed in.
     app.state.webhook_processor = webhook_processor or LoggingProcessor()
+    app.state.reply_sender = reply_sender or UnavailableSender()
     # Disabled until the lifespan has a database to write to (and stays so when
     # WEBHOOK_LOG_ENABLED is false).
     app.state.webhook_log = WebhookLog(None)

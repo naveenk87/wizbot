@@ -3,6 +3,13 @@
 Re-exports Base and the messaging models, so callers can write `from app.models import Message`.
 """
 
+from app.models.auto_reply import (
+    AutoReplySetting,
+    ReplyJob,
+    ReplyJobStatus,
+    ReplyKind,
+    SkipReason,
+)
 from app.models.base import Base
 from app.models.customer_stage import (
     STAGE_LABELS,
@@ -35,6 +42,7 @@ from app.models.webhook_log import (
 __all__ = [
     "MEDIA_MESSAGE_TYPES",
     "STAGE_LABELS",
+    "AutoReplySetting",
     "Base",
     "Contact",
     "Conversation",
@@ -50,7 +58,11 @@ __all__ = [
     "MessageStatus",
     "MessageStatusEvent",
     "ProcessingResult",
+    "ReplyJob",
+    "ReplyJobStatus",
+    "ReplyKind",
     "SignatureResult",
+    "SkipReason",
     "StageSource",
     "StoredMessageType",
     "WebhookEvent",

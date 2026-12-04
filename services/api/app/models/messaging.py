@@ -16,7 +16,8 @@ How it is used:
 Contents:
     MessageDirection, StoredMessageType, MessageStatus: enums stored as checked VARCHAR columns.
     Contact: a customer, one row per (business, WhatsApp number).
-    Conversation: a business's conversation with one contact.
+    Conversation: a business's conversation with one contact (auto_reply_paused: WIZ-40,
+        migration 0008).
     Message: one inbound or outbound message, with Meta's raw JSON.
 """
 
@@ -39,6 +40,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -172,6 +174,12 @@ class Conversation(Base):
     business_id: Mapped[str] = mapped_column(String(BUSINESS_ID_LENGTH))
     contact_id: Mapped[uuid.UUID]
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    auto_reply_paused: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=false(),
+        comment="An admin paused auto-replies for this conversation (WIZ-40).",
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

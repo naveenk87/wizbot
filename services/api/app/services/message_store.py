@@ -11,7 +11,9 @@ Purpose:
 
     Media messages (image, audio, video, document, sticker) also get a pending media row in the
     same transaction. Once the message is committed, the MediaDownloader fetches the file, so a
-    failed download never loses the message.
+    failed download never loses the message. With auto-replies enabled (WIZ-40) each new
+    message also gets its reply_jobs row in that transaction (app.services.auto_reply), so a
+    repeated delivery, rolled back above, never queues a second reply.
 
     Statuses (WIZ-10) move a message's current status forward only: sent < delivered < read,
     with failed ranked alongside read, so neither replaces the other and nothing replaces
@@ -60,6 +62,7 @@ from app.models.messaging import (
 )
 from app.schemas.whatsapp_webhook import MediaContent, MessageType
 from app.schemas.whatsapp_webhook import Message as WebhookMessage
+from app.services.auto_reply import AutoReplyConfig, queue_reply_job
 from app.services.media import MediaDownloader
 from app.services.whatsapp_webhook import InboundMessage, StatusUpdate
 
@@ -136,7 +139,9 @@ def _earlier(new: Any, current: Any) -> ColumnElement[Any]:
 class MessageStore:
     """WebhookProcessor that stores inbound messages and their media, and applies statuses.
 
-    Without a media downloader, media messages still get their pending media row.
+    Without a media downloader, media messages still get their pending media row. With an
+    enabled auto_reply config (WIZ-40), every new inbound message also gets a reply job in
+    the same transaction; with none, or AUTO_REPLY_ENABLED=false, no jobs are made.
     """
 
     def __init__(
@@ -144,9 +149,11 @@ class MessageStore:
         sessionmaker: async_sessionmaker[AsyncSession],
         *,
         media: MediaDownloader | None = None,
+        auto_reply: AutoReplyConfig | None = None,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.media = media
+        self.auto_reply = auto_reply
 
     async def process_message(self, item: InboundMessage) -> None:
         """Store the message, then download its media when it has any."""
@@ -249,6 +256,16 @@ class MessageStore:
                         status=MediaStatus.PENDING,
                         attempts=0,
                     )
+                )
+
+            if self.auto_reply is not None and self.auto_reply.enabled:
+                queue_reply_job(
+                    session,
+                    business_id=business_id,
+                    conversation_id=conversation_id,
+                    contact_id=contact_id,
+                    message_id=message_id,
+                    config=self.auto_reply,
                 )
 
         logger.info(

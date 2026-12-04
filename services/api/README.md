@@ -109,6 +109,22 @@ Read-only routes for the admin interface and the chatbot, grouped under the `con
 
 **Pagination.** `limit` is 1 to 200 (default 50). Each page has `next_cursor`; pass it back as `cursor` until it is `null`. Cursors are keyset positions on (timestamp, id), so pages never overlap, and a cursor only works for the list and order that produced it (`400` otherwise).
 
+## Auto-replies (WIZ-40)
+
+Every new inbound message gets a `reply_jobs` row in the same transaction as the message, so a repeated delivery never queues a second reply and a restart never loses one. A worker in the lifespan (only when `AUTO_REPLY_ENABLED=true`) claims due jobs with `SELECT ... FOR UPDATE SKIP LOCKED`, so two API tasks never answer the same message, and puts jobs whose worker died back in the queue after `AUTO_REPLY_LEASE_SECONDS`.
+
+For each job it skips (and records why) when auto-replies are off for the business or paused for the chat, the message has no text, it is older than `AUTO_REPLY_MAX_AGE_SECONDS`, a newer message in the same burst will answer it (`superseded`), or the chat reached `AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR`. Otherwise it builds the context here (the burst joined as the question, the stage, the summary and `recent_history`), asks the admin for the reply with `POST /internal/replies` (`ADMIN_BASE_URL`, `ADMIN_INTERNAL_KEY`), and sends the answer, or `AUTO_REPLY_FALLBACK_TEXT` for `no_answer` / `nothing_relevant` (once per chat per `AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES`). Timeouts and an unreachable admin are retried with backoff up to `AUTO_REPLY_MAX_ATTEMPTS`, then get the fallback. After a sent reply it asks the admin to refresh the customer summary. Logs carry ids and statuses, never message or reply text.
+
+Sending goes through a `ReplySender` (`create_app(reply_sender=...)`): WIZ-12's send service. Until that exists the default `UnavailableSender` refuses, so jobs fail visibly; keep `AUTO_REPLY_ENABLED=false` until then.
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/auto-replies` | The business's switch: `enabled` (off until set), `globally_enabled` (`AUTO_REPLY_ENABLED`), who changed it and when. |
+| `PUT /v1/auto-replies` | `{enabled, updated_by}` turns it on or off. |
+| `PUT /v1/conversations/{id}/auto-reply` | `{paused}` pauses or resumes one chat; another business's chat is a `404`. |
+
+Messages in `GET /v1/conversations/{id}/messages` carry `reply` (an inbound message's job: status, skip reason, answer status, fallback or answer, the outbound message) and `auto_reply` (an outbound message a job sent); conversations carry `auto_reply_paused`.
+
 ### Register the webhook with Meta
 
 1. Deploy the API somewhere Meta can reach over HTTPS. For local testing, expose it with a tunnel such as `cloudflared tunnel --url http://localhost:8000` or `ngrok http 8000`.

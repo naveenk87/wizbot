@@ -20,7 +20,8 @@ Contents:
     ConversationsClient: conversations(), conversation(), messages(), media(), open_media(),
         the customer stage calls stage(), set_stage(), stage_events() (WIZ-39), and the
         customer summary calls summary(), put_summary(), patch_summary(), delete_summary()
-        and messages_since() (WIZ-38).
+        and messages_since() (WIZ-38), and the auto-reply switch calls auto_replies(),
+        set_auto_replies() and set_auto_reply_paused() (WIZ-40).
     is_uuid(value): whether a path segment is a UUID, checked before it goes into an API URL.
 """
 
@@ -275,6 +276,29 @@ class ConversationsClient:
         if not is_uuid(contact_id):
             raise ConversationNotFound(contact_id)
         self._send("DELETE", business_id, f"/v1/contacts/{contact_id}/summary")
+
+    # ----- Auto-replies (WIZ-40) -----
+
+    def auto_replies(self, business_id: str) -> dict:
+        """The business's auto-reply switch: {enabled, globally_enabled, updated_at,
+        updated_by}; off when never set."""
+        return self._get(business_id, "/v1/auto-replies")
+
+    def set_auto_replies(
+        self, business_id: str, enabled: bool, updated_by: str | None = None
+    ) -> dict:
+        """Turn the business's auto-replies on or off; returns the switch."""
+        return self._put(
+            business_id, "/v1/auto-replies", {"enabled": enabled, "updated_by": updated_by}
+        )
+
+    def set_auto_reply_paused(self, business_id: str, conversation_id: str, paused: bool) -> dict:
+        """Pause or resume auto-replies for one conversation; returns {conversation_id, paused}."""
+        if not is_uuid(conversation_id):
+            raise ConversationNotFound(conversation_id)
+        return self._put(
+            business_id, f"/v1/conversations/{conversation_id}/auto-reply", {"paused": paused}
+        )
 
     def open_media(self, url: str) -> httpx.Response:
         """Start streaming a media file the API serves itself (local storage).

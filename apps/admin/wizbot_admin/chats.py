@@ -19,6 +19,8 @@ Contents:
     format_number(wa_id): a WhatsApp number with a leading "+".
     ago(value, now): "just now", "5 minutes ago", "2 days ago" (the Stage section, WIZ-39).
     nice_date(value): an ISO date as "12 Mar 2027".
+    reply_note(message): the muted line under a customer message whose auto-reply was skipped,
+        failed or sent the fallback (WIZ-40), or "".
 """
 
 from __future__ import annotations
@@ -162,3 +164,34 @@ def nice_date(value: str | date | None) -> str:
     except ValueError:
         return ""
     return d.strftime("%-d %b %Y")
+
+
+# The muted line under a customer message (WIZ-40), by the auto-reply job's skip reason.
+SKIP_NOTES = {
+    "disabled": "Not answered: auto-replies off",
+    "paused": "Not answered: auto-replies paused for this chat",
+    "unsupported_type": "Not answered: no text to answer",
+    "stale": "Not answered: too old when picked up",
+    "rate_limited": "Not answered: reply limit for this chat reached",
+    "fallback_cooldown": "Not answered: nothing in the knowledge base (fallback sent recently)",
+}
+FALLBACK_NOTES = {
+    "nothing_relevant": "Sent fallback: nothing in the knowledge base",
+    "no_answer": "Sent fallback: the knowledge base doesn't cover this",
+}
+
+
+def reply_note(message: dict[str, Any] | None) -> str:
+    """Why a customer message got no auto-reply, or got the fallback; "" when it was answered,
+    is still waiting, or was answered together with a later message (superseded)."""
+    reply = (message or {}).get("reply") or {}
+    status = reply.get("status")
+    if status == "skipped":
+        return SKIP_NOTES.get(reply.get("skip_reason") or "", "")
+    if reply.get("reply_kind") == "fallback":
+        return FALLBACK_NOTES.get(
+            reply.get("answer_status") or "", "Sent fallback: answers were unavailable"
+        )
+    if status == "failed":
+        return "Not answered: auto-reply failed"
+    return ""

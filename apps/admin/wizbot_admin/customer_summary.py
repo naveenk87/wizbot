@@ -541,3 +541,106 @@ def customer_block(summary: CustomerSummary | None, max_tokens: int, tokenizer: 
             current = current.model_copy(update={name: getattr(current, name)[:-1]})
             block = render(current)
     return block
+
+
+# ----- The refresh flow (Chats Refresh button and the post-reply refresh, WIZ-40) -----
+
+# Most new messages one refresh reads (the newest ones).
+REFRESH_MAX_NEW_MESSAGES = 200
+
+
+def refresh_customer_summary(
+    conversations: Any,
+    models: Any,
+    api_business: str,
+    conversation_id: str,
+    contact_id: str,
+    *,
+    config: SummaryConfig,
+    max_messages: int = REFRESH_MAX_NEW_MESSAGES,
+) -> str:
+    """Update a contact's stored summary with the messages since it was made.
+
+    Loads the summary and the newer messages from services/api (`conversations`, a
+    ConversationsClient), runs the "summarise" model from `models` and PUTs the result. Returns
+    "updated", "current" (nothing new from the customer) or "failed"; never raises for API or
+    model failures. Used by the Chats Refresh button and by POST /internal/contacts/{id}/
+    summary/refresh after an auto-reply, so both run exactly the same flow.
+    """
+    from .ai.registry import ModelConfigError
+    from .conversations import ConversationNotFound, ConversationsUnavailable
+
+    try:
+        stored = conversations.summary(api_business, contact_id)
+        previous = CustomerSummary.from_api(stored) if stored else None
+        through = previous.summarised_through_message_id if previous else None
+        items, _ = conversations.messages_since(
+            api_business, conversation_id, through, max_messages=max_messages
+        )
+    except (ConversationNotFound, ConversationsUnavailable):
+        log.exception("summary refresh: API unavailable conversation_id=%s", conversation_id)
+        return "failed"
+    if not items:
+        return "current"
+    try:
+        llm = models.llm("summarise")
+    except ModelConfigError:
+        log.exception("summary refresh: no summarise model")
+        return "failed"
+    outcome = run_summariser(
+        previous,
+        turns_from_messages(items),
+        llm=llm,
+        timeout=config.timeout_seconds,
+        through_message_id=items[-1].get("id"),
+    )
+    if outcome.status == "unchanged" and previous is None:
+        return "current"
+    if outcome.status not in ("updated", "unchanged"):
+        return "failed"
+    # "unchanged" (only business messages since) still moves the marker on, so they stop
+    # counting as new; the summary itself stays as it was.
+    summary = outcome.summary if outcome.changed else previous
+    if summary is None:
+        return "failed"
+    try:
+        conversations.put_summary(
+            api_business,
+            contact_id,
+            summary.api_data(),
+            summarised_through_message_id=items[-1].get("id"),
+            model=summary.model,
+        )
+    except (ConversationNotFound, ConversationsUnavailable):
+        log.exception("summary refresh: store failed conversation_id=%s", conversation_id)
+        return "failed"
+    return "updated" if outcome.changed else "current"
+
+
+def refresh_if_due(
+    conversations: Any,
+    models: Any,
+    api_business: str,
+    conversation_id: str,
+    contact_id: str,
+    *,
+    new_inbound: int,
+    config: SummaryConfig,
+) -> str:
+    """The post-reply refresh (WIZ-40): refresh_customer_summary only when refresh_due() says
+    so for the stored summary. Returns "not_due" otherwise; never raises."""
+    from .conversations import ConversationNotFound, ConversationsUnavailable
+
+    try:
+        stored = conversations.summary(api_business, contact_id)
+    except (ConversationNotFound, ConversationsUnavailable):
+        log.exception("summary refresh: API unavailable contact_id=%s", contact_id)
+        return "failed"
+    previous = CustomerSummary.from_api(stored) if stored else None
+    if not refresh_due(
+        previous, new_inbound=new_inbound, min_interval_seconds=config.min_interval_seconds
+    ):
+        return "not_due"
+    return refresh_customer_summary(
+        conversations, models, api_business, conversation_id, contact_id, config=config
+    )

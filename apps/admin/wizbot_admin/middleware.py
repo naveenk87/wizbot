@@ -38,7 +38,8 @@ PUBLIC_PATHS = {
     "/api/auth/logout",
     "/theme",
 }
-PUBLIC_PREFIXES = ("/static/",)
+# /internal/ is services/api's (WIZ-40): those routes check their own bearer key instead.
+PUBLIC_PREFIXES = ("/static/", "/internal/")
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 

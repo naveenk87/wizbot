@@ -51,6 +51,24 @@ resource "aws_secretsmanager_secret_version" "api_service_key" {
   secret_string = random_password.api_service_key.result
 }
 
+# Auto-replies (WIZ-40): the API sends this to the admin's /internal/ endpoints as
+# ADMIN_INTERNAL_KEY; the admin accepts it as ADMIN_INTERNAL_KEYS.
+resource "random_password" "admin_internal_key" {
+  length  = 48
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "admin_internal_key" {
+  name                    = "${local.name}/admin-internal-key"
+  description             = "ADMIN_INTERNAL_KEYS for the WizBot admin (the API sends it as ADMIN_INTERNAL_KEY)"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "admin_internal_key" {
+  secret_id     = aws_secretsmanager_secret.admin_internal_key.id
+  secret_string = random_password.admin_internal_key.result
+}
+
 resource "random_password" "media_url_secret" {
   length  = 48
   special = false

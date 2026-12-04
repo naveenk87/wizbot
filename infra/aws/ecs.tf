@@ -65,6 +65,22 @@ locals {
     CHAT_HISTORY_MESSAGES_WITH_SUMMARY    = tostring(var.chat_history_messages_with_summary)
   }
 
+  # Auto-replies (WIZ-40): the API's worker builds the context and asks the admin for the
+  # reply through the admin's own HTTPS host (/internal/ routes need ADMIN_INTERNAL_KEY).
+  # AUTO_REPLY_ENABLED stays false until WIZ-12 can send; each business also has its own
+  # switch on the Chats page, off by default.
+  auto_reply_environment = {
+    AUTO_REPLY_ENABLED                       = tostring(var.auto_reply_enabled)
+    AUTO_REPLY_DEBOUNCE_SECONDS              = tostring(var.auto_reply_debounce_seconds)
+    AUTO_REPLY_MAX_AGE_SECONDS               = tostring(var.auto_reply_max_age_seconds)
+    AUTO_REPLY_MAX_ATTEMPTS                  = tostring(var.auto_reply_max_attempts)
+    AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR = tostring(var.auto_reply_max_per_conversation_per_hour)
+    AUTO_REPLY_FALLBACK_TEXT                 = var.auto_reply_fallback_text
+    AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES     = tostring(var.auto_reply_fallback_cooldown_minutes)
+    AUTO_REPLY_POLL_INTERVAL_SECONDS         = tostring(var.auto_reply_poll_interval_seconds)
+    ADMIN_BASE_URL                           = "https://${local.admin_fqdn}"
+  }
+
   api_environment = merge({
     APP_ENV        = var.environment
     LOG_LEVEL      = var.log_level
@@ -80,13 +96,15 @@ locals {
     MEDIA_S3_REGION       = var.region
     # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
     OLLAMA_BASE_URL = local.ollama_url
-  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment)
+  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment)
 
   api_secrets = merge(
     {
       DATABASE_URL     = aws_secretsmanager_secret.database_url.arn
       API_SERVICE_KEYS = aws_secretsmanager_secret.api_service_key.arn
       MEDIA_URL_SECRET = aws_secretsmanager_secret.media_url_secret.arn
+      # Auto-replies (WIZ-40): the key for the admin's /internal/ endpoints.
+      ADMIN_INTERNAL_KEY = aws_secretsmanager_secret.admin_internal_key.arn
       # Claude (WIZ-35), for reply generation (WIZ-12).
       ANTHROPIC_API_KEY = aws_secretsmanager_secret.anthropic_api_key.arn
     },
@@ -112,6 +130,8 @@ locals {
     DATABASE_URL    = aws_secretsmanager_secret.database_url.arn
     SESSION_SECRET  = aws_secretsmanager_secret.session_secret.arn
     API_SERVICE_KEY = aws_secretsmanager_secret.api_service_key.arn
+    # Auto-replies (WIZ-40): the key the API sends to /internal/.
+    ADMIN_INTERNAL_KEYS = aws_secretsmanager_secret.admin_internal_key.arn
     # Claude (WIZ-35) for the anthropic model tasks.
     ANTHROPIC_API_KEY = aws_secretsmanager_secret.anthropic_api_key.arn
   }

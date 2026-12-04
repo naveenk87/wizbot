@@ -88,7 +88,14 @@ async def test_lists_only_the_callers_conversations_newest_first(auth_client, db
     assert first["last_message"]["text"] == "latest"
     assert first["last_message"]["direction"] == "inbound"
     assert first["last_message"]["status"] == "received"
-    assert set(first) == {"id", "contact", "last_message_at", "last_message", "created_at"}
+    assert set(first) == {
+        "id",
+        "contact",
+        "last_message_at",
+        "last_message",
+        "auto_reply_paused",
+        "created_at",
+    }
 
     rival = await auth_client.get("/v1/conversations", headers=auth_headers(business_id="rival"))
     assert [item["id"] for item in rival.json()["items"]] == [str(other.id)]
@@ -226,6 +233,8 @@ async def test_message_shape_with_status_error_and_media(auth_client, db_session
         "status_updated_at": None,
         "error": None,
         "media": None,
+        "reply": None,
+        "auto_reply": False,
     }
     assert failed["direction"] == "outbound"
     assert failed["status"] == "failed"

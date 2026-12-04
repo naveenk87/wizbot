@@ -4,7 +4,7 @@ Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
     WhatsApp Cloud API credentials, the webhook call log,
     media storage, the conversations API's service keys, the privacy page, chat history
-    for answers, the customer stage date job and customer summary retention.
+    for answers, the customer stage date job, customer summary retention and auto-replies.
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -110,6 +110,33 @@ class Settings(BaseSettings):
     # summary this many days after its contact was last seen (0 keeps them forever). The
     # summary is generated and used by the admin (CUSTOMER_SUMMARY_* there, same names).
     customer_summary_retention_days: int = 90
+    # False leaves the summary out of auto-reply context (the admin's flag of the same name
+    # also turns generation off).
+    customer_summary_enabled: bool = True
+
+    # Auto-replies to inbound messages (WIZ-40, app.services.auto_reply). AUTO_REPLY_ENABLED is
+    # the global kill switch over every business's own switch (which starts off). A job waits
+    # DEBOUNCE seconds so a burst gets one reply; messages older than MAX_AGE (by WhatsApp's
+    # timestamp) are skipped; the admin call is retried up to MAX_ATTEMPTS; at most
+    # MAX_PER_CONVERSATION_PER_HOUR replies per chat; the fallback text goes out at most once
+    # per chat per FALLBACK_COOLDOWN_MINUTES. The worker polls every POLL_INTERVAL seconds.
+    auto_reply_enabled: bool = False
+    auto_reply_debounce_seconds: float = 5.0
+    auto_reply_max_age_seconds: int = 600
+    auto_reply_max_attempts: int = 3
+    auto_reply_max_per_conversation_per_hour: int = 20
+    auto_reply_fallback_text: str = (
+        "Thanks for your message. I'll check with the team and get back to you shortly."
+    )
+    auto_reply_fallback_cooldown_minutes: int = 60
+    auto_reply_poll_interval_seconds: float = 1.0
+    # A running job whose worker went away is retried after this long.
+    auto_reply_lease_seconds: int = 120
+    # The admin app that writes the answers (POST /internal/replies), and one of its
+    # ADMIN_INTERNAL_KEYS. The admin's ANSWER_TIMEOUT_SECONDS, plus a margin.
+    admin_base_url: str = "http://localhost:3000"
+    admin_internal_key: str = ""
+    answer_timeout_seconds: float = 30.0
 
     @field_validator("customer_stage_timezone")
     @classmethod

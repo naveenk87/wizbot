@@ -1,0 +1,183 @@
+"""Internal endpoints services/api calls for WhatsApp auto-replies (WIZ-40).
+
+Purpose:
+    services/api owns the messages, stages and summaries; the admin owns the knowledge base,
+    the model registry and answer_question. When a customer writes, services/api builds the
+    context and asks here for the reply text: POST /internal/replies runs answer_question with
+    the "chat_reply" model, the customer's history, stage and summary, logs it to
+    knowledge_questions with source "whatsapp" (so it shows next to Ask answers), and returns
+    the text. It never sends anything. After a sent reply, POST /internal/contacts/{id}/summary/
+    refresh refreshes the customer summary in the background when refresh_due() says so, with
+    the same flow as the Chats Refresh button, and answers 202 straight away.
+
+    These are not admin pages: there is no session. The middleware lets /internal/ through,
+    and every route here checks `Authorization: Bearer <key>` in constant time against
+    ADMIN_INTERNAL_KEYS; with no key configured they are closed (401). Bodies are validated
+    and size-capped. Nothing here logs the question or the reply.
+
+How it is used:
+    main.create_app includes `router` (via ROUTERS). services/api's AdminClient
+    (app.services.admin_client) is the caller.
+
+Contents:
+    MAX_QUESTION_CHARS, MAX_HISTORY_TURNS, MAX_TURN_CHARS: the body caps.
+    HistoryTurn, ReplyRequest, RefreshRequest: the request bodies.
+    require_internal_key(request): the bearer key check.
+    router: POST /internal/replies, POST /internal/contacts/{contact_id}/summary/refresh.
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import uuid
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
+
+from .. import answering as ans
+from ..customer_summary import CustomerSummary, SummaryConfig, refresh_if_due
+from ..models import Business
+
+log = logging.getLogger("wizbot_admin.internal")
+
+router = APIRouter()
+
+MAX_QUESTION_CHARS = 4000
+MAX_HISTORY_TURNS = 50
+MAX_TURN_CHARS = 4000
+MAX_MESSAGE_IDS = 50
+
+
+class HistoryTurn(BaseModel):
+    """One earlier message of the conversation, as services/api's recent_history gives it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["customer", "business"]
+    text: Annotated[str, Field(max_length=MAX_TURN_CHARS)]
+    at: datetime | None = None
+
+
+class ReplyRequest(BaseModel):
+    """POST /internal/replies: one burst of customer messages and what services/api knows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    business_id: Annotated[str, Field(min_length=1, max_length=64)]
+    conversation_id: uuid.UUID
+    contact_id: uuid.UUID | None = None
+    message_ids: Annotated[list[uuid.UUID], Field(max_length=MAX_MESSAGE_IDS)] = []
+    question: Annotated[str, Field(min_length=1, max_length=MAX_QUESTION_CHARS)]
+    history: Annotated[list[HistoryTurn], Field(max_length=MAX_HISTORY_TURNS)] = []
+    stage: Annotated[str, Field(max_length=32)] | None = None
+    customer: dict[str, Any] | None = None
+
+
+class RefreshRequest(BaseModel):
+    """POST /internal/contacts/{id}/summary/refresh, after an auto-reply was sent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    business_id: Annotated[str, Field(min_length=1, max_length=64)]
+    conversation_id: uuid.UUID
+    new_inbound: Annotated[int, Field(ge=0, le=1000)] = 1
+
+
+def require_internal_key(request: Request) -> None:
+    """Check `Authorization: Bearer <key>` against ADMIN_INTERNAL_KEYS, or raise 401."""
+    keys = request.app.state.settings.admin_internal_keys
+    scheme, _, presented = (request.headers.get("authorization") or "").partition(" ")
+    matched = False
+    for key in keys:  # compare with every key, so timing doesn't say which nearly matched
+        matched |= hmac.compare_digest(key.encode(), presented.strip().encode())
+    if not keys or scheme.lower() != "bearer" or not matched:
+        raise HTTPException(401, detail="Not authenticated.", headers={"WWW-Authenticate": "Bearer"})
+
+
+Internal = Depends(require_internal_key)
+
+
+def _admin_business(request: Request, api_business: str) -> str | None:
+    settings = request.app.state.settings
+    with request.app.state.session_factory() as db:
+        ids = list(db.scalars(select(Business.id).limit(2)))
+    return settings.admin_business_id_for(api_business, ids)
+
+
+def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
+    """answer_question + save_question in this worker thread, with its own session."""
+    settings = request.app.state.settings
+    try:
+        customer = CustomerSummary.from_api(body.customer) if body.customer else None
+    except ValueError:  # a malformed summary is left out rather than failing the reply
+        customer = None
+    with request.app.state.session_factory() as db:
+        answer = ans.answer_question(
+            db,
+            business_id,
+            body.question,
+            retriever=request.app.state.knowledge,
+            config=ans.AnswerConfig.from_settings(settings),
+            model_task="chat_reply",
+            registry=request.app.state.models,
+            history=[ans.ChatTurn(t.role, t.text, t.at) for t in body.history],
+            stage=body.stage,
+            customer=customer,
+        )
+        row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
+        return {
+            "status": answer.status,
+            "reply_text": answer.text if answer.status == "answered" else "",
+            "question_id": row.id,
+            "model": answer.model,
+            "sources": [
+                {"number": s.number, "item_id": s.item_id, "title": s.title, "cited": s.cited}
+                for s in answer.sources
+            ],
+        }
+
+
+@router.post("/internal/replies", dependencies=[Internal])
+async def internal_reply(request: Request, body: ReplyRequest):
+    """The reply text for a burst of customer messages: {status, reply_text, question_id,
+    model, sources}. Nothing is sent from here."""
+    business_id = await run_in_threadpool(_admin_business, request, body.business_id)
+    if business_id is None:
+        return JSONResponse({"detail": "Unknown business."}, status_code=404)
+    result = await run_in_threadpool(_answer, request, body, business_id)
+    log.info(
+        "whatsapp answer %s question_id=%s conversation_id=%s",
+        result["status"],
+        result["question_id"],
+        body.conversation_id,
+    )
+    return result
+
+
+@router.post(
+    "/internal/contacts/{contact_id}/summary/refresh", status_code=202, dependencies=[Internal]
+)
+def internal_summary_refresh(
+    request: Request, contact_id: uuid.UUID, body: RefreshRequest, tasks: BackgroundTasks
+):
+    """Refresh the customer summary in the background when it is due; answers 202 at once."""
+    settings = request.app.state.settings
+    if not settings.customer_summary_enabled:
+        return {"status": "disabled"}
+    tasks.add_task(
+        refresh_if_due,
+        request.app.state.conversations,
+        request.app.state.models,
+        body.business_id,
+        str(body.conversation_id),
+        str(contact_id),
+        new_inbound=body.new_inbound,
+        config=SummaryConfig.from_settings(settings),
+    )
+    return {"status": "accepted"}

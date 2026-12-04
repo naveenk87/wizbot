@@ -1,0 +1,756 @@
+"""Auto-replies to inbound WhatsApp messages: the queue, the worker and the switches (WIZ-40).
+
+Purpose:
+    The webhook stays fast: MessageStore writes a reply_jobs row (queue_reply_job) in the same
+    transaction as each new inbound message, so a repeated delivery never makes a second job.
+    ReplyWorker, a loop in the lifespan, then claims due jobs with SELECT ... FOR UPDATE SKIP
+    LOCKED (so two API tasks never answer the same message), and for each one:
+
+    1. Skips it, recording why, when auto-replies are off for the business (or globally),
+       paused for the conversation, the message has no text (image, audio, ...), it is older
+       than AUTO_REPLY_MAX_AGE_SECONDS, a newer text message in the same chat has a job (that
+       job answers the whole burst), or the chat had AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR
+       replies in the last hour.
+    2. Builds the context here, where the data lives: the burst (every customer message since
+       the last one that was handled on its own, joined in order as the question), the stage
+       (WIZ-39), the summary (WIZ-38) and recent_history before the burst (WIZ-36). Every read
+       uses the job's business_id.
+    3. Asks the admin for the reply (app.services.admin_client, POST /internal/replies), which
+       runs answer_question(model_task="chat_reply") and logs it to knowledge_questions.
+    4. answered: sends the reply. no_answer / nothing_relevant: sends AUTO_REPLY_FALLBACK_TEXT,
+       at most once per chat per AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES (else skipped,
+       fallback_cooldown). timeout / unavailable / admin down: retried with backoff up to
+       AUTO_REPLY_MAX_ATTEMPTS, then the fallback (same cooldown) and the job is failed.
+    5. Sends through a ReplySender: WIZ-12's send service, which saves the outbound message
+       first (WIZ-28) and calls the Graph API. Until WIZ-12 merges the default sender refuses
+       (SendNotAvailable), so everything stays behind AUTO_REPLY_ENABLED=false.
+    6. After a sent reply, asks the admin to refresh the customer summary when due. A failed
+       refresh never touches the job.
+
+    The switches are checked again just before sending, so turning auto-replies off or pausing
+    a chat stops a reply that is still being written. Nothing here logs message or reply text:
+    logs carry ids, statuses and timings only.
+
+How it is used:
+    app.main builds AutoReplyConfig.from_settings(settings), passes it to MessageStore, and
+    when AUTO_REPLY_ENABLED runs reply_loop(ReplyWorker(...)). app.api.auto_replies uses
+    AutoReplyStore for the switches. Tested in tests/test_auto_reply.py (SQLite) and
+    tests/api/test_auto_reply.py (Postgres: SKIP LOCKED, the unique message_id).
+
+Contents:
+    AutoReplyConfig: the AUTO_REPLY_* settings and the context flags.
+    ANSWERABLE_TYPES, is_answerable(message): which stored messages have text to answer.
+    queue_reply_job(session, ...): add the job for a new inbound message.
+    AutoReplyStore: the business switch and the per-conversation pause.
+    OutgoingReply, ReplySender, SendNotAvailable, UnavailableSender: the WIZ-12 seam.
+    ReplyWorker: claim(), process(job_id), run_once().
+    reply_loop(worker, interval_seconds): run the worker until cancelled.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings
+from app.models.auto_reply import (
+    AutoReplySetting,
+    ReplyJob,
+    ReplyJobStatus,
+    ReplyKind,
+    SkipReason,
+)
+from app.models.customer_stage import DEFAULT_STAGE, CustomerStage, CustomerStageKey
+from app.models.messaging import (
+    Conversation,
+    Message,
+    MessageDirection,
+    StoredMessageType,
+)
+from app.schemas.conversations import utc
+from app.services.admin_client import AdminAnswer, AdminUnavailable, AnswerSource
+from app.services.chat_history import recent_history
+from app.services.customer_stages import ContactNotFound
+from app.services.customer_summaries import SummaryStore
+
+logger = logging.getLogger(__name__)
+
+# Text messages, and interactive/button replies (stored as interactive, with the title).
+ANSWERABLE_TYPES = (StoredMessageType.TEXT, StoredMessageType.INTERACTIVE)
+# Most customer messages joined into one question, and its size cap (the admin caps too).
+MAX_BURST_MESSAGES = 10
+MAX_QUESTION_CHARS = 4000
+# Answer statuses that send the fallback straight away, and those that are retried first.
+FALLBACK_STATUSES = ("no_answer", "nothing_relevant")
+RETRY_BACKOFF_SECONDS = 2.0
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class AutoReplyConfig:
+    """How auto-replies behave; see the AUTO_REPLY_* settings in app.config."""
+
+    enabled: bool = False
+    debounce_seconds: float = 5.0
+    max_age_seconds: int = 600
+    max_attempts: int = 3
+    max_per_conversation_per_hour: int = 20
+    fallback_text: str = (
+        "Thanks for your message. I'll check with the team and get back to you shortly."
+    )
+    fallback_cooldown_minutes: int = 60
+    poll_interval_seconds: float = 1.0
+    lease_seconds: int = 120
+    retry_backoff_seconds: float = RETRY_BACKOFF_SECONDS
+    stages_enabled: bool = True
+    summary_enabled: bool = True
+    history_messages: int = 10
+    history_max_age_hours: float = 24.0
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> AutoReplyConfig:
+        """The config from the API's Settings."""
+        return cls(
+            enabled=settings.auto_reply_enabled,
+            debounce_seconds=settings.auto_reply_debounce_seconds,
+            max_age_seconds=settings.auto_reply_max_age_seconds,
+            max_attempts=max(1, settings.auto_reply_max_attempts),
+            max_per_conversation_per_hour=settings.auto_reply_max_per_conversation_per_hour,
+            fallback_text=settings.auto_reply_fallback_text,
+            fallback_cooldown_minutes=settings.auto_reply_fallback_cooldown_minutes,
+            poll_interval_seconds=settings.auto_reply_poll_interval_seconds,
+            lease_seconds=settings.auto_reply_lease_seconds,
+            stages_enabled=settings.customer_stages_enabled,
+            summary_enabled=settings.customer_summary_enabled,
+            history_messages=settings.chat_history_messages,
+            history_max_age_hours=settings.chat_history_max_age_hours,
+        )
+
+
+def is_answerable(message: Message) -> bool:
+    """Whether the message has text to answer: a text message or an interactive reply."""
+    return message.type in ANSWERABLE_TYPES and bool((message.text_body or "").strip())
+
+
+def queue_reply_job(
+    session: AsyncSession,
+    *,
+    business_id: str,
+    conversation_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    message_id: uuid.UUID,
+    config: AutoReplyConfig,
+    now: datetime | None = None,
+) -> ReplyJob:
+    """Add the reply job for a new inbound message to the caller's transaction.
+
+    It is due after the debounce. Every inbound message gets one, whatever its type; the
+    worker decides whether to answer, so a skipped job still says why.
+    """
+    job = ReplyJob(
+        id=uuid.uuid4(),
+        business_id=business_id,
+        conversation_id=conversation_id,
+        contact_id=contact_id,
+        message_id=message_id,
+        status=ReplyJobStatus.QUEUED,
+        attempts=0,
+        not_before=(now or _now()) + timedelta(seconds=config.debounce_seconds),
+    )
+    session.add(job)
+    return job
+
+
+class ConversationNotFound(LookupError):
+    """The business has no conversation with this id."""
+
+
+class AutoReplyStore:
+    """One business's auto-reply switch and per-conversation pauses."""
+
+    def __init__(self, session: AsyncSession, business_id: str) -> None:
+        self.session = session
+        self.business_id = business_id
+
+    async def get(self) -> AutoReplySetting | None:
+        """The business's setting row, or None (which means off)."""
+        return await self.session.get(AutoReplySetting, self.business_id)
+
+    async def set(self, enabled: bool, *, updated_by: str | None = None) -> AutoReplySetting:
+        """Turn auto-replies on or off for the business, and commit."""
+        row = await self.get()
+        if row is None:
+            row = AutoReplySetting(business_id=self.business_id)
+            self.session.add(row)
+        row.enabled = enabled
+        row.updated_by = updated_by
+        row.updated_at = _now()
+        await self.session.commit()
+        await self.session.refresh(row)
+        return row
+
+    async def set_paused(self, conversation_id: uuid.UUID, paused: bool) -> bool:
+        """Pause or resume auto-replies for one conversation, and commit. Raises
+        ConversationNotFound for another business's (or no) conversation."""
+        conversation = (
+            await self.session.execute(
+                select(Conversation).where(
+                    Conversation.business_id == self.business_id,
+                    Conversation.id == conversation_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if conversation is None:
+            raise ConversationNotFound(str(conversation_id))
+        conversation.auto_reply_paused = paused
+        await self.session.commit()
+        return paused
+
+
+# ----- The send seam (WIZ-12) -----
+
+
+@dataclass(frozen=True)
+class OutgoingReply:
+    """One reply to send: the text goes only to the sender, never to a log."""
+
+    business_id: str
+    conversation_id: uuid.UUID
+    contact_id: uuid.UUID
+    reply_to_message_id: uuid.UUID
+    text: str
+    kind: ReplyKind
+
+
+class ReplySender(Protocol):
+    """WIZ-12's send function: saves the outbound message first (WIZ-28), checks the 24-hour
+    window, calls the Graph API with retries, and returns the stored message id. Raises on a
+    failed send (the outbound row then shows failed in Chats)."""
+
+    async def send_reply(self, reply: OutgoingReply) -> uuid.UUID:
+        """Send the reply and return the outbound message id."""
+        ...
+
+
+class SendNotAvailable(RuntimeError):
+    """No send service is wired in yet."""
+
+
+class UnavailableSender:
+    """The default sender until WIZ-12 merges: it refuses, so jobs fail visibly."""
+
+    async def send_reply(self, reply: OutgoingReply) -> uuid.UUID:
+        """Refuse: sending replies needs the WIZ-12 send service."""
+        raise SendNotAvailable("sending replies needs the WIZ-12 send service")
+
+
+# ----- The worker -----
+
+
+@dataclass
+class _Work:
+    """What process() loaded for one job before calling the admin."""
+
+    job_id: uuid.UUID
+    attempts: int
+    business_id: str
+    conversation_id: uuid.UUID
+    contact_id: uuid.UUID
+    message_id: uuid.UUID
+    burst: list[Message]
+    body: dict[str, Any]
+
+
+class ReplyWorker:
+    """Claims due reply jobs and answers them (see the module docstring)."""
+
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        config: AutoReplyConfig,
+        *,
+        admin: AnswerSource,
+        sender: ReplySender,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
+        self.sessionmaker = sessionmaker
+        self.config = config
+        self.admin = admin
+        self.sender = sender
+        self.clock = clock
+
+    async def run_once(self, limit: int = 10) -> int:
+        """Claim up to `limit` due jobs and process them one by one. Returns how many."""
+        claimed = await self.claim(limit)
+        for job_id, attempts in claimed:
+            try:
+                await self.process(job_id, attempts)
+            except Exception:
+                logger.exception("auto-reply job crashed", extra={"reply_job_id": str(job_id)})
+        return len(claimed)
+
+    async def claim(self, limit: int = 10) -> list[tuple[uuid.UUID, int]]:
+        """Mark up to `limit` due jobs running, with a lease; returns (id, attempts) pairs.
+
+        Running jobs whose lease ran out (their worker went away) go back to queued first, or
+        fail once they have used every attempt. Rows another worker holds are skipped (SKIP
+        LOCKED), so a job is only ever claimed by one worker at a time.
+        """
+        now = self.clock()
+        async with self.sessionmaker() as session, session.begin():
+            expired = (
+                select(ReplyJob)
+                .where(
+                    ReplyJob.status == ReplyJobStatus.RUNNING,
+                    ReplyJob.lease_expires_at < now,
+                )
+                .with_for_update(skip_locked=True)
+            )
+            for job in (await session.execute(expired)).scalars():
+                job.lease_expires_at = None
+                if job.attempts >= self.config.max_attempts:
+                    job.status = ReplyJobStatus.FAILED
+                    job.error = "worker stopped while answering; attempts used up"
+                    job.finished_at = now
+                else:
+                    job.status = ReplyJobStatus.QUEUED
+                    job.not_before = now
+            due = (
+                select(ReplyJob)
+                .where(ReplyJob.status == ReplyJobStatus.QUEUED, ReplyJob.not_before <= now)
+                .order_by(ReplyJob.not_before, ReplyJob.id)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+            claimed = []
+            for job in (await session.execute(due)).scalars():
+                job.status = ReplyJobStatus.RUNNING
+                job.attempts += 1
+                job.lease_expires_at = now + timedelta(seconds=self.config.lease_seconds)
+                claimed.append((job.id, job.attempts))
+        return claimed
+
+    async def process(self, job_id: uuid.UUID, attempts: int) -> None:
+        """Answer one claimed job: filter, build the context, ask the admin, send."""
+        started = time.monotonic()
+        work = await self._prepare(job_id, attempts)
+        if work is None:
+            return
+        log_extra = {
+            "reply_job_id": str(job_id),
+            "business_id": work.business_id,
+            "conversation_id": str(work.conversation_id),
+            "burst_size": len(work.burst),
+            "attempt": attempts,
+        }
+        answer: AdminAnswer | None = None
+        error = ""
+        try:
+            answer = await self.admin.reply(work.body)
+        except AdminUnavailable as exc:
+            error = f"admin: {exc}"
+        status = answer.status if answer else "unavailable"
+        logger.info(
+            "auto-reply answer received",
+            extra={
+                **log_extra,
+                "answer_status": status,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            },
+        )
+        await self._decide(work, answer, error)
+
+    # ----- Steps -----
+
+    async def _prepare(self, job_id: uuid.UUID, attempts: int) -> _Work | None:
+        """Load the job, apply the filters (finishing skipped jobs), and build the context.
+        Returns None when there is nothing to ask the admin."""
+        now = self.clock()
+        async with self.sessionmaker() as session:
+            job = await self._own(session, job_id, attempts)
+            if job is None:
+                return None
+            message = (
+                await session.execute(
+                    select(Message).where(
+                        Message.business_id == job.business_id, Message.id == job.message_id
+                    )
+                )
+            ).scalar_one()
+            reason = await self._skip_reason(session, job, message, now)
+            if reason is not None:
+                await self._finish(session, job, ReplyJobStatus.SKIPPED, skip_reason=reason)
+                return None
+            burst = await self._burst(session, job, message, now)
+            body = await self._body(session, job, burst)
+            return _Work(
+                job_id=job.id,
+                attempts=attempts,
+                business_id=job.business_id,
+                conversation_id=job.conversation_id,
+                contact_id=job.contact_id,
+                message_id=job.message_id,
+                burst=burst,
+                body=body,
+            )
+
+    async def _own(
+        self, session: AsyncSession, job_id: uuid.UUID, attempts: int
+    ) -> ReplyJob | None:
+        """The job, if this worker still holds it (running, same attempt)."""
+        job = await session.get(ReplyJob, job_id, populate_existing=True)
+        if job is None or job.status != ReplyJobStatus.RUNNING or job.attempts != attempts:
+            return None
+        return job
+
+    async def _switch_reason(self, session: AsyncSession, job: ReplyJob) -> SkipReason | None:
+        """disabled or paused when the switches say no, else None."""
+        if not self.config.enabled:
+            return SkipReason.DISABLED
+        setting = await session.get(AutoReplySetting, job.business_id, populate_existing=True)
+        if setting is None or not setting.enabled:
+            return SkipReason.DISABLED
+        paused = await session.scalar(
+            select(Conversation.auto_reply_paused)
+            .where(
+                Conversation.business_id == job.business_id,
+                Conversation.id == job.conversation_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        return SkipReason.PAUSED if paused else None
+
+    async def _skip_reason(
+        self, session: AsyncSession, job: ReplyJob, message: Message, now: datetime
+    ) -> SkipReason | None:
+        """Why this job gets no reply, or None to answer it."""
+        reason = await self._switch_reason(session, job)
+        if reason is not None:
+            return reason
+        if not is_answerable(message):
+            return SkipReason.UNSUPPORTED_TYPE
+        if (now - utc(message.sent_at)).total_seconds() > self.config.max_age_seconds:
+            return SkipReason.STALE
+        if await self._has_newer_text_job(session, job, message):
+            return SkipReason.SUPERSEDED
+        sent_last_hour = await session.scalar(
+            select(func.count(ReplyJob.id)).where(
+                ReplyJob.business_id == job.business_id,
+                ReplyJob.conversation_id == job.conversation_id,
+                ReplyJob.outbound_message_id.is_not(None),
+                ReplyJob.finished_at >= now - timedelta(hours=1),
+            )
+        )
+        if (sent_last_hour or 0) >= self.config.max_per_conversation_per_hour:
+            return SkipReason.RATE_LIMITED
+        return None
+
+    async def _has_newer_text_job(
+        self, session: AsyncSession, job: ReplyJob, message: Message
+    ) -> bool:
+        """Whether a later text message in the same chat has a job, with none of our messages
+        in between (that job's burst then includes this message)."""
+        later = or_(
+            Message.sent_at > message.sent_at,
+            and_(Message.sent_at == message.sent_at, Message.created_at > message.created_at),
+        )
+        stmt = (
+            select(Message.sent_at)
+            .join(
+                ReplyJob,
+                and_(
+                    ReplyJob.business_id == Message.business_id, ReplyJob.message_id == Message.id
+                ),
+            )
+            .where(
+                ReplyJob.business_id == job.business_id,
+                ReplyJob.conversation_id == job.conversation_id,
+                ReplyJob.id != job.id,
+                Message.type.in_(ANSWERABLE_TYPES),
+                Message.text_body.is_not(None),
+                later,
+            )
+            .order_by(Message.sent_at, Message.created_at)
+            .limit(1)
+        )
+        newer_at = await session.scalar(stmt)
+        if newer_at is None:
+            return False
+        between = await session.scalar(
+            select(func.count(Message.id)).where(
+                Message.business_id == job.business_id,
+                Message.conversation_id == job.conversation_id,
+                Message.direction == MessageDirection.OUTBOUND,
+                later,
+                Message.sent_at <= newer_at,
+            )
+        )
+        return not between
+
+    async def _burst(
+        self, session: AsyncSession, job: ReplyJob, message: Message, now: datetime
+    ) -> list[Message]:
+        """The customer messages this job answers, oldest first: this one, plus the earlier
+        ones whose jobs it superseded, back to the first message that was handled on its own
+        (or had no job), within AUTO_REPLY_MAX_AGE_SECONDS and MAX_BURST_MESSAGES."""
+        stmt = (
+            select(Message, ReplyJob)
+            .outerjoin(
+                ReplyJob,
+                and_(
+                    ReplyJob.business_id == Message.business_id, ReplyJob.message_id == Message.id
+                ),
+            )
+            .where(
+                Message.business_id == job.business_id,
+                Message.conversation_id == job.conversation_id,
+                Message.direction == MessageDirection.INBOUND,
+                Message.id != message.id,
+                or_(
+                    Message.sent_at < message.sent_at,
+                    and_(
+                        Message.sent_at == message.sent_at, Message.created_at < message.created_at
+                    ),
+                ),
+                Message.sent_at >= now - timedelta(seconds=self.config.max_age_seconds),
+            )
+            .order_by(Message.sent_at.desc(), Message.created_at.desc())
+            .limit(MAX_BURST_MESSAGES * 3)
+        )
+        burst = [message]
+        for earlier, earlier_job in (await session.execute(stmt)).all():
+            if earlier_job is None or earlier_job.skip_reason != SkipReason.SUPERSEDED:
+                break
+            if is_answerable(earlier):
+                burst.append(earlier)
+            if len(burst) >= MAX_BURST_MESSAGES:
+                break
+        burst.reverse()
+        return burst
+
+    async def _body(
+        self, session: AsyncSession, job: ReplyJob, burst: list[Message]
+    ) -> dict[str, Any]:
+        """The POST /internal/replies body: the question, history, stage and summary."""
+        question = "\n".join(" ".join((m.text_body or "").split()) for m in burst)
+        stage: str | None = None
+        customer: dict[str, Any] | None = None
+        try:
+            if self.config.stages_enabled:
+                # Read-only: nothing on the reply path may write a stage (WIZ-39).
+                stored = await session.scalar(
+                    select(CustomerStage.stage).where(
+                        CustomerStage.business_id == job.business_id,
+                        CustomerStage.contact_id == job.contact_id,
+                    )
+                )
+                stage = CustomerStageKey(stored or DEFAULT_STAGE).value
+            if self.config.summary_enabled:
+                row = await SummaryStore(session, job.business_id).get(job.contact_id)
+                if row is not None:
+                    customer = {
+                        "data": row.data,
+                        "summarised_through_message_id": (
+                            str(row.summarised_through_message_id)
+                            if row.summarised_through_message_id
+                            else None
+                        ),
+                        "summarised_at": (
+                            utc(row.summarised_at).isoformat() if row.summarised_at else None
+                        ),
+                        "model": row.model,
+                        "admin_edited_fields": list(row.admin_edited_fields or []),
+                    }
+        except ContactNotFound:
+            stage, customer = None, None
+        history = await recent_history(
+            session,
+            job.business_id,
+            job.conversation_id,
+            before_message_id=burst[0].id,
+            limit=self.config.history_messages,
+            max_age=timedelta(hours=self.config.history_max_age_hours),
+        )
+        return {
+            "business_id": job.business_id,
+            "conversation_id": str(job.conversation_id),
+            "contact_id": str(job.contact_id),
+            "message_ids": [str(m.id) for m in burst],
+            "question": question[:MAX_QUESTION_CHARS],
+            "history": [
+                {
+                    "role": turn.role,
+                    "text": turn.text,
+                    "at": turn.sent_at.isoformat() if turn.sent_at else None,
+                }
+                for turn in history
+            ],
+            "stage": stage,
+            "customer": customer,
+        }
+
+    async def _decide(self, work: _Work, answer: AdminAnswer | None, error: str) -> None:
+        """Choose the answer, the fallback, a retry or the end; then send outside any
+        database transaction and record what happened."""
+        now = self.clock()
+        status = answer.status if answer else "unavailable"
+        async with self.sessionmaker() as session:
+            job = await self._own(session, work.job_id, work.attempts)
+            if job is None:
+                return
+            job.answer_status = status
+            job.question_id = answer.question_id if answer else job.question_id
+            final = ReplyJobStatus.SENT
+            if status == "answered" and answer and answer.reply_text.strip():
+                text, kind = answer.reply_text, ReplyKind.ANSWER
+            elif status in FALLBACK_STATUSES:
+                text, kind = self.config.fallback_text, ReplyKind.FALLBACK
+            elif work.attempts < self.config.max_attempts:
+                backoff = self.config.retry_backoff_seconds * (2 ** (work.attempts - 1))
+                job.status = ReplyJobStatus.QUEUED
+                job.lease_expires_at = None
+                job.error = error or f"answer status {status}"
+                job.not_before = now + timedelta(seconds=backoff)
+                await session.commit()
+                logger.info(
+                    "auto-reply retry queued",
+                    extra={"reply_job_id": str(job.id), "attempt": work.attempts},
+                )
+                return
+            else:
+                job.error = error or f"answer status {status}"
+                text, kind, final = (
+                    self.config.fallback_text,
+                    ReplyKind.FALLBACK,
+                    ReplyJobStatus.FAILED,
+                )
+            if kind == ReplyKind.FALLBACK and await self._fallback_cooling_down(session, job):
+                await self._finish(
+                    session,
+                    job,
+                    ReplyJobStatus.FAILED
+                    if final == ReplyJobStatus.FAILED
+                    else ReplyJobStatus.SKIPPED,
+                    skip_reason=SkipReason.FALLBACK_COOLDOWN,
+                    error=job.error,
+                )
+                return
+            # The switches again: turning auto-replies off stops a reply still being written.
+            reason = await self._switch_reason(session, job)
+            if reason is not None:
+                await self._finish(session, job, ReplyJobStatus.SKIPPED, skip_reason=reason)
+                return
+            job.lease_expires_at = now + timedelta(seconds=self.config.lease_seconds)
+            await session.commit()
+            reply = OutgoingReply(
+                business_id=job.business_id,
+                conversation_id=job.conversation_id,
+                contact_id=job.contact_id,
+                reply_to_message_id=job.message_id,
+                text=text,
+                kind=kind,
+            )
+        outbound_id: uuid.UUID | None = None
+        send_error = ""
+        try:
+            outbound_id = await self.sender.send_reply(reply)
+        except Exception as exc:
+            send_error = f"send: {type(exc).__name__}: {exc}"
+        async with self.sessionmaker() as session:
+            job = await self._own(session, work.job_id, work.attempts)
+            if job is None:
+                return
+            if outbound_id is None:
+                await self._finish(session, job, ReplyJobStatus.FAILED, error=send_error)
+                return
+            job.reply_kind = kind
+            job.outbound_message_id = outbound_id
+            await self._finish(
+                session, job, final, error=job.error if final == ReplyJobStatus.FAILED else None
+            )
+        await self._refresh_summary(work)
+
+    async def _fallback_cooling_down(self, session: AsyncSession, job: ReplyJob) -> bool:
+        """Whether the chat got the fallback within AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES."""
+        cutoff = self.clock() - timedelta(minutes=self.config.fallback_cooldown_minutes)
+        recent = await session.scalar(
+            select(func.count(ReplyJob.id)).where(
+                ReplyJob.business_id == job.business_id,
+                ReplyJob.conversation_id == job.conversation_id,
+                ReplyJob.reply_kind == ReplyKind.FALLBACK,
+                ReplyJob.outbound_message_id.is_not(None),
+                ReplyJob.finished_at >= cutoff,
+            )
+        )
+        return bool(recent)
+
+    async def _refresh_summary(self, work: _Work) -> None:
+        """Ask the admin to refresh the summary when due; failures are only logged."""
+        if not self.config.summary_enabled:
+            return
+        try:
+            await self.admin.refresh_summary(
+                str(work.contact_id),
+                {
+                    "business_id": work.business_id,
+                    "conversation_id": str(work.conversation_id),
+                    "new_inbound": len(work.burst),
+                },
+            )
+        except Exception:
+            logger.warning(
+                "auto-reply summary refresh request failed",
+                extra={"reply_job_id": str(work.job_id)},
+                exc_info=True,
+            )
+
+    async def _finish(
+        self,
+        session: AsyncSession,
+        job: ReplyJob,
+        status: ReplyJobStatus,
+        *,
+        skip_reason: SkipReason | None = None,
+        error: str | None = None,
+    ) -> None:
+        job.status = status
+        job.skip_reason = skip_reason
+        job.error = error
+        job.lease_expires_at = None
+        job.finished_at = self.clock()
+        await session.commit()
+        logger.info(
+            "auto-reply job finished",
+            extra={
+                "reply_job_id": str(job.id),
+                "business_id": job.business_id,
+                "status": status.value,
+                "skip_reason": skip_reason.value if skip_reason else None,
+                "answer_status": job.answer_status,
+                "reply_kind": job.reply_kind.value if job.reply_kind else None,
+            },
+        )
+
+
+async def reply_loop(worker: ReplyWorker, *, interval_seconds: float) -> None:
+    """Run the worker until cancelled: straight on while there is work, else every interval."""
+    while True:
+        try:
+            busy = await worker.run_once()
+        except Exception:
+            logger.exception("auto-reply worker failed")
+            busy = 0
+        if not busy:
+            await asyncio.sleep(interval_seconds)

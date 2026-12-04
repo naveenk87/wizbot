@@ -220,6 +220,16 @@ run "plan" {
   }
 
   assert {
+    condition     = local.api_environment.AUTO_REPLY_ENABLED == "false" && local.api_environment.AUTO_REPLY_DEBOUNCE_SECONDS == "5" && local.api_environment.AUTO_REPLY_MAX_ATTEMPTS == "3" && local.api_environment.ADMIN_BASE_URL == "https://admin.example.com"
+    error_message = "Auto-replies (WIZ-40) ship switched off, and the API reaches the admin over its HTTPS host."
+  }
+
+  assert {
+    condition     = local.api_secrets.ADMIN_INTERNAL_KEY == aws_secretsmanager_secret.admin_internal_key.arn && local.admin_secrets.ADMIN_INTERNAL_KEYS == aws_secretsmanager_secret.admin_internal_key.arn && !contains(keys(local.api_environment), "ADMIN_INTERNAL_KEY")
+    error_message = "The internal key is a secret shared by the API (ADMIN_INTERNAL_KEY) and the admin (ADMIN_INTERNAL_KEYS)."
+  }
+
+  assert {
     condition     = local.admin_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn && local.api_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn
     error_message = "The admin and API must read ANTHROPIC_API_KEY from Secrets Manager, never from plain environment (WIZ-35)."
   }
