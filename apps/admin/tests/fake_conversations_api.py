@@ -245,7 +245,7 @@ class FakeConversationsApi:
 
     # ----- Customer summaries (WIZ-38) -----
 
-    FIELDS = ("name", "address", "travelling_from", "stay", "party", "special_requests",
+    FIELDS = ("name", "looking_for", "address", "travelling_from", "stay", "party", "special_requests",
               "other_details", "language")
 
     def contact_id(self, conversation_id: str) -> str:

@@ -513,6 +513,14 @@ details.ask-source-text p { margin: 0; }
    Theme colours only (WIZ-31). */
 .auto-reply-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 10px 16px; font-size: 14px; color: var(--fg); background: var(--panel); border-bottom: 1px solid var(--line); }
 .auto-reply-label { font-weight: 500; }
+/* Welcome line under the switch (WIZ-42). */
+.greeting-edit { padding: 8px 16px 10px; font-size: 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.greeting-edit summary { font-weight: 500; cursor: pointer; }
+.greeting-form { display: grid; gap: 6px; margin: 8px 0 0; }
+.greeting-form textarea { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; color: var(--fg); background: var(--canvas); border: 1px solid var(--field-line); border-radius: 8px; padding: 6px 8px; resize: vertical; }
+.greeting-form p { margin: 0; font-size: 13px; }
+.greeting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.greeting-notice { color: var(--chip-ok-fg); }
 .toggle { position: relative; display: inline-flex; align-items: center; min-width: 64px; height: 28px; padding: 0 10px 0 30px; font: inherit; font-size: 13px; font-weight: 500; color: var(--muted); background: var(--canvas); border: 1px solid var(--field-line); border-radius: 14px; cursor: pointer; }
 .toggle::before { content: ""; position: absolute; left: 4px; top: 50%; width: 20px; height: 20px; margin-top: -10px; background: var(--muted); border-radius: 50%; transition: left .15s, background .15s; }
 .toggle-on { padding: 0 30px 0 10px; color: var(--chip-ok-fg); background: var(--accent-soft); border-color: var(--accent); }

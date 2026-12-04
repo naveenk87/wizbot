@@ -50,6 +50,7 @@ class Summary:
     tests/test_customer_summary.py)."""
 
     name: str | None = None
+    looking_for: str | None = None
     stay: str | None = None
     party: str | None = None
     travelling_from: str | None = None
@@ -82,17 +83,18 @@ class TestPromptSection:
         summary = Summary(name="Ana", travelling_from="Leeds")
         system = system_of(ans.build_messages("Parking?", SOURCES, customer=summary,
                                               stage="enquirer"))
-        assert "<still_to_ask>stay dates, party size, anything special they need</still_to_ask>" \
+        assert "<still_to_ask>what they are looking for, arrival date and number of nights, how many people are coming, anything special they need</still_to_ask>" \
             in system
         assert system.index("<still_to_ask>") < system.index(RULES)
 
     def test_still_to_ask_accepts_a_dict_summary(self):
         system = system_of(ans.build_messages(
             "Parking?", SOURCES, customer={"stay": "12-15 March", "party": ""}, stage="enquirer"))
-        assert "<still_to_ask>party size, anything special they need</still_to_ask>" in system
+        assert "<still_to_ask>what they are looking for, how many people are coming, anything " \
+            "special they need</still_to_ask>" in system
 
     def test_no_still_to_ask_without_a_summary_or_when_nothing_is_missing(self):
-        full = Summary(stay="12-15 March", party="2 adults", travelling_from="Leeds",
+        full = Summary(looking_for="a room", stay="12-15 March", party="2 adults", travelling_from="Leeds",
                        special_requests="ground floor")
         for customer in (None, full):
             system = system_of(ans.build_messages("Parking?", SOURCES, customer=customer,
@@ -127,7 +129,8 @@ class TestPromptFiles:
     def test_enquirer_asks_for_details_in_order(self):
         fields = [e["field"] for e in stages.load_stage_prompt("enquirer")["ask_for"]]
         # Naveen (2026-12-04): never ask enquirers where they are travelling from.
-        assert fields == ["stay", "party", "special_requests"]
+        # WIZ-42: what they're looking for comes first.
+        assert fields == ["looking_for", "stay", "party", "special_requests"]
         enquirer = stages.load_stage_prompt("enquirer")["instructions"]
         assert "Never ask where they are travelling from." in enquirer
 
@@ -416,10 +419,12 @@ class TestAcceptance:
         llm = FakeLLM("Yes, there's free parking behind the house [1]. When are you thinking "
                       "of staying?")
         answer = ask(db, business, pipeline, llm=llm, question="Do you have parking?",
-                     stage="enquirer", customer=Summary(special_requests="none"))
+                     stage="enquirer",
+                     customer=Summary(looking_for="a room", special_requests="none"))
         system = system_of(llm.calls[-1])
-        assert "<still_to_ask>stay dates, party size</still_to_ask>" in system
-        assert "at most ONE detail" in system
+        assert "<still_to_ask>arrival date and number of nights, how many people are coming" \
+            "</still_to_ask>" in system
+        assert "at most ONE short question" in system
         assert answer.status == "answered" and answer.cited
 
     @pytest.mark.parametrize("stage", ["booked", "staying", "past"])

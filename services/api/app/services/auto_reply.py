@@ -13,11 +13,13 @@ Purpose:
        replies in the last hour.
     2. Builds the context here, where the data lives: the burst (every customer message since
        the last one that was handled on its own, joined in order as the question), the stage
-       (WIZ-39), the summary (WIZ-38) and recent_history before the burst (WIZ-36). Every read
-       uses the job's business_id.
+       (WIZ-39), the summary (WIZ-38), recent_history before the burst (WIZ-36) and first_reply
+       (WIZ-42: no outbound message in the conversation yet, so the admin can open with the
+       business's welcome line). Every read uses the job's business_id.
     3. Asks the admin for the reply (app.services.admin_client, POST /internal/replies), which
        runs answer_question(model_task="chat_reply") and logs it to knowledge_questions.
-    4. answered: sends the reply. no_answer / nothing_relevant: sends AUTO_REPLY_FALLBACK_TEXT,
+    4. answered / greeted (WIZ-42: the welcome line alone, for a first message such as "Hi"):
+       sends the reply. no_answer / nothing_relevant: sends AUTO_REPLY_FALLBACK_TEXT,
        at most once per chat per AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES (else skipped,
        fallback_cooldown). timeout / unavailable / admin down: retried with backoff up to
        AUTO_REPLY_MAX_ATTEMPTS, then the fallback (same cooldown) and the job is failed.
@@ -90,7 +92,9 @@ ANSWERABLE_TYPES = (StoredMessageType.TEXT, StoredMessageType.INTERACTIVE)
 # Most customer messages joined into one question, and its size cap (the admin caps too).
 MAX_BURST_MESSAGES = 10
 MAX_QUESTION_CHARS = 4000
-# Answer statuses that send the fallback straight away, and those that are retried first.
+# Answer statuses whose reply_text is sent (greeted: the welcome line alone, WIZ-42), and those
+# that send the fallback straight away; anything else is retried first.
+REPLY_STATUSES = ("answered", "greeted")
 FALLBACK_STATUSES = ("no_answer", "nothing_relevant")
 RETRY_BACKOFF_SECONDS = 2.0
 
@@ -544,7 +548,8 @@ class ReplyWorker:
     async def _body(
         self, session: AsyncSession, job: ReplyJob, burst: list[Message]
     ) -> dict[str, Any]:
-        """The POST /internal/replies body: the question, history, stage and summary."""
+        """The POST /internal/replies body: the question, history, stage, summary and whether
+        this is the conversation's first reply (no outbound message yet, WIZ-42)."""
         question = "\n".join(" ".join((m.text_body or "").split()) for m in burst)
         stage: str | None = None
         customer: dict[str, Any] | None = None
@@ -584,11 +589,19 @@ class ReplyWorker:
             limit=self.config.history_messages,
             max_age=timedelta(hours=self.config.history_max_age_hours),
         )
+        outbound = await session.scalar(
+            select(func.count(Message.id)).where(
+                Message.business_id == job.business_id,
+                Message.conversation_id == job.conversation_id,
+                Message.direction == MessageDirection.OUTBOUND,
+            )
+        )
         return {
             "business_id": job.business_id,
             "conversation_id": str(job.conversation_id),
             "contact_id": str(job.contact_id),
             "message_ids": [str(m.id) for m in burst],
+            "first_reply": not outbound,
             "question": question[:MAX_QUESTION_CHARS],
             "history": [
                 {
@@ -614,7 +627,7 @@ class ReplyWorker:
             job.answer_status = status
             job.question_id = answer.question_id if answer else job.question_id
             final = ReplyJobStatus.SENT
-            if status == "answered" and answer and answer.reply_text.strip():
+            if status in REPLY_STATUSES and answer and answer.reply_text.strip():
                 text, kind = answer.reply_text, ReplyKind.ANSWER
             elif status in FALLBACK_STATUSES:
                 text, kind = self.config.fallback_text, ReplyKind.FALLBACK

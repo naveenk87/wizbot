@@ -1,0 +1,19 @@
+{#- The business's welcome line under the auto-reply switch (WIZ-42, wizbot_admin.greeting):
+    the exact line that opens the first auto-reply to a new enquirer. Saved empty turns it off;
+    "Use the default" goes back to REPLY_GREETING. POST /chats/greeting. -#}
+<details class="greeting-edit"{% if greeting_notice %} open{% endif %}>
+  <summary>Welcome message{% if not greeting %} <span class="muted">(off)</span>{% endif %}</summary>
+  <form class="greeting-form" method="post" action="/chats/greeting" data-greeting-form>
+    <input type="hidden" name="next" value="{{ request.url.path }}">
+    <label for="greeting-text">Opens the first reply to a new customer</label>
+    <textarea id="greeting-text" name="greeting" rows="2" maxlength="{{ greeting_max }}" aria-describedby="greeting-help">{{ greeting }}</textarea>
+    <p class="muted" id="greeting-help">Sent word for word. Leave it empty to send no welcome message.{% if greeting_is_default %} This is the default.{% endif %}</p>
+    <div class="greeting-actions">
+      <button type="submit" class="btn btn-small" name="action" value="save">Save</button>
+      {%- if not greeting_is_default %}
+      <button type="submit" class="btn-link" name="action" value="default">Use the default</button>
+      {%- endif %}
+      {%- if greeting_notice %}<span class="greeting-notice" role="status">{{ greeting_notice }}</span>{% endif %}
+    </div>
+  </form>
+</details>

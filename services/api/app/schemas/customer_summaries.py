@@ -29,6 +29,7 @@ MAX_TEXT = 200
 MAX_ITEMS = 10
 SUMMARY_FIELDS = (
     "name",
+    "looking_for",
     "address",
     "travelling_from",
     "stay",
@@ -68,6 +69,9 @@ class SummaryData(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: Text | None = Field(default=None, description="The name the customer gave.")
+    looking_for: Text | None = Field(
+        default=None, description="What they want (a room, an event...), in their words (WIZ-42)."
+    )
     address: Text | None = None
     travelling_from: Text | None = Field(
         default=None, description="Where they're coming from, only if they said so."

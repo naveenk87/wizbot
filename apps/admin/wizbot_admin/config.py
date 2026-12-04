@@ -7,7 +7,8 @@ Purpose:
     ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), the model
     registry and Ollama (WIZ-32), answers from the knowledge (WIZ-34), chat history (WIZ-36),
     customer stages (WIZ-39), customer summaries (WIZ-38) and the internal keys services/api
-    uses to ask for auto-replies (WIZ-40), and the LLM call log (WIZ-41), with a check that
+    uses to ask for auto-replies (WIZ-40), the default welcome line for first replies (WIZ-42),
+    and the LLM call log (WIZ-41), with a check that
     production has a real session secret.
 
 How it is used:
@@ -32,6 +33,8 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+
+from .greeting import DEFAULT_GREETING
 
 DEV_ENVS = {"development", "test"}
 
@@ -181,6 +184,9 @@ class Settings:
     # Auto-replies (WIZ-40): keys services/api may send to /internal/... as a bearer token
     # (its ADMIN_INTERNAL_KEY). Empty closes the internal endpoints (401). Never logged.
     admin_internal_keys: tuple[str, ...] = field(default=(), repr=False)
+    # Welcome line (WIZ-42, wizbot_admin.greeting): the default opening of the first reply to a
+    # new enquirer, for businesses that haven't set their own on the Chats page.
+    reply_greeting: str = DEFAULT_GREETING
     # LLM call log (WIZ-41, wizbot_admin.llm_log): one row per chat model call with the full
     # prompt and reply. ENABLED false records nothing; STORE_TEXT false keeps only metadata
     # (tokens, latency, model, status). Rows older than RETENTION_DAYS (0 = forever) are purged
@@ -300,6 +306,7 @@ class Settings:
             admin_internal_keys=tuple(
                 k.strip() for k in os.environ.get("ADMIN_INTERNAL_KEYS", "").split(",") if k.strip()
             ),
+            reply_greeting=os.environ.get("REPLY_GREETING", cls.reply_greeting),
             llm_call_log_enabled=_bool(os.environ.get("LLM_CALL_LOG_ENABLED"), True),
             llm_call_log_store_text=_bool(os.environ.get("LLM_CALL_LOG_STORE_TEXT"), True),
             llm_call_log_retention_days=_int(

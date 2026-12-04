@@ -31,6 +31,7 @@ from app.models import (
     CustomerStage,
     CustomerStageKey,
     CustomerSummary,
+    MessageDirection,
     ReplyJob,
     ReplyJobStatus,
     ReplyKind,
@@ -200,6 +201,43 @@ async def test_answered_sends_the_reply_and_records_the_job(sessionmaker):
             {"business_id": "shop", "conversation_id": str(conversation.id), "new_inbound": 1},
         )
     ]
+
+
+async def test_first_reply_is_true_only_before_any_outbound_message(sessionmaker):
+    # WIZ-42: the admin opens the first reply of a conversation with the welcome line.
+    await chat(sessionmaker, [Msg(0, "Hi")])
+    worker, admin, _, _ = worker_for(sessionmaker)
+    await worker.run_once()
+    assert admin.bodies[0]["first_reply"] is True
+
+    await chat(
+        sessionmaker,
+        [
+            Msg(0, "Hi"),
+            Msg(1, "Welcome!", direction=MessageDirection.OUTBOUND),
+            Msg(2, "Do you have parking?"),
+        ],
+        wa_id="447700900002",
+        enabled=None,
+    )
+    worker, admin, _, _ = worker_for(sessionmaker, 4)
+    await worker.run_once()
+    assert admin.bodies[-1]["first_reply"] is False
+
+
+async def test_greeted_sends_the_welcome_line_as_an_answer(sessionmaker):
+    # WIZ-42: "greeted" (the welcome line alone, e.g. for "Hi") is sent, not the fallback.
+    await chat(sessionmaker, [Msg(0, "Hi")])
+    welcome = AdminAnswer(status="greeted", reply_text="Welcome!", question_id="q2")
+    worker, _, sender, _ = worker_for(sessionmaker, 3, CONFIG, welcome)
+    await worker.run_once()
+    [job] = await jobs(sessionmaker)
+    assert (job.status, job.reply_kind, job.answer_status) == (
+        ReplyJobStatus.SENT,
+        ReplyKind.ANSWER,
+        "greeted",
+    )
+    assert [r.text for r in sender.sent] == ["Welcome!"]
 
 
 async def test_nothing_is_claimed_before_the_debounce(sessionmaker):

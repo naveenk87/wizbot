@@ -17,6 +17,7 @@
   <dl class="details-facts summary-facts">
     {%- set values = {
       "name": summary.name,
+      "looking_for": summary.looking_for,
       "address": summary.address,
       "travelling_from": summary.travelling_from,
       "stay": summary.stay_text(),
@@ -59,6 +60,8 @@
     <form class="summary-form" method="post" action="/chats/{{ conversation.id }}/summary" data-summary-form>
       <div class="field"><label for="summary-name">Name</label>
         <input id="summary-name" name="name" maxlength="200" value="{{ s.name if s and s.name else '' }}"></div>
+      <div class="field"><label for="summary-looking-for">Looking for</label>
+        <input id="summary-looking-for" name="looking_for" maxlength="200" value="{{ s.looking_for if s and s.looking_for else '' }}"></div>
       <div class="field"><label for="summary-address">Address</label>
         <input id="summary-address" name="address" maxlength="200" value="{{ s.address if s and s.address else '' }}"></div>
       <div class="field"><label for="summary-from">Travelling from</label>
