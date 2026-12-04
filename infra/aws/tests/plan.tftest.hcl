@@ -210,6 +210,11 @@ run "plan" {
   }
 
   assert {
+    condition     = local.admin_environment.CUSTOMER_STAGES_ENABLED == "true" && local.api_environment.CUSTOMER_STAGES_ENABLED == "true" && local.api_environment.CUSTOMER_STAGE_AUTO_ADVANCE == "true" && local.api_environment.CUSTOMER_STAGE_TIMEZONE == "Europe/London" && local.api_environment.CUSTOMER_STAGE_CHECK_INTERVAL_SECONDS == "3600"
+    error_message = "The admin and API must get the customer stage settings with their defaults (WIZ-39)."
+  }
+
+  assert {
     condition     = local.admin_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn && local.api_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn
     error_message = "The admin and API must read ANTHROPIC_API_KEY from Secrets Manager, never from plain environment (WIZ-35)."
   }

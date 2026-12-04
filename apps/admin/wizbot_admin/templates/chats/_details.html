@@ -1,5 +1,6 @@
 {#- The user details panel (WIZ-27): a component of its own so more sections can be added.
-    For now it shows only the name and phone number; add new sections inside .details-sections. -#}
+    Name and phone number, then .details-sections: the Stage section (WIZ-39) first; add new
+    sections inside .details-sections. -#}
 <header class="pane-head">
   <a class="icon-btn details-close" href="#" aria-label="Close details">&times;</a>
   <h2 class="pane-title">Contact info</h2>
@@ -14,5 +15,7 @@
       <dd class="details-number">{{ conversation.contact.wa_id | format_number }}</dd>
     </dl>
   </div>
-  <div class="details-sections"></div>
+  <div class="details-sections">
+    {%- if stages_enabled %}{% include "chats/_stage.html" %}{% endif %}
+  </div>
 </div>

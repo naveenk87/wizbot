@@ -1,0 +1,64 @@
+{#- The Stage section of the details panel (WIZ-39): where this customer is in their journey,
+    the business's confirmed stay dates ("Booked stay"), who changed it and when, a form to set
+    it (POST /chats/{id}/stage) and the history. The stage comes only from the admin or the
+    API's date job, never from what the customer writes. -#}
+{%- set by_names = {"schedule": "by schedule", "booking": "by a booking"} -%}
+{%- macro who(item) -%}
+  {%- if item.source == "admin" -%}by {{ stage_admins.get(item.changed_by) or "an admin" }}
+  {%- else -%}{{ by_names.get(item.source, "") }}{%- endif -%}
+{%- endmacro -%}
+<section class="details-section stage-section" aria-labelledby="stage-heading" data-stage-section>
+  <h3 class="details-section-title" id="stage-heading">Stage</h3>
+  {% if stage_unavailable %}
+  <p class="alert" role="alert">The stage isn't available right now.</p>
+  {% elif stage %}
+  {%- set form_stage = (stage_form.stage if stage_form else stage.stage) -%}
+  <p class="stage-current">
+    <span class="chip chip-stage chip-stage-{{ stage.stage }}" data-stage="{{ stage.stage }}">{{ stage.stage | stage_label }}</span>
+    {% if stage.changed_at %}<span class="muted stage-changed">Changed <time datetime="{{ stage.changed_at | iso }}" title="{{ stage.changed_at | short_time }}">{{ stage.changed_at | ago }}</time> {{ who(stage) }}</span>
+    {% else %}<span class="muted stage-changed">Not set yet</span>{% endif %}
+  </p>
+  {% if stage.check_in or stage.check_out %}
+  <dl class="details-facts stage-dates">
+    <dt>Booked stay</dt>
+    <dd>{{ stage.check_in | nice_date or "?" }} to {{ stage.check_out | nice_date or "?" }}</dd>
+  </dl>
+  {% endif %}
+  {% if stage_saved %}<p class="stage-saved" role="status">Stage saved.</p>{% endif %}
+  {% if stage_error %}<p class="field-error" id="stage-error" role="alert">{{ stage_error }}</p>{% endif %}
+  <form class="stage-form" method="post" action="/chats/{{ conversation.id }}/stage" data-stage-form>
+    <div class="field">
+      <label for="stage-select">Set stage</label>
+      <select id="stage-select" name="stage"{% if stage_error %} aria-describedby="stage-error"{% endif %}>
+        {% for key, label in stage_labels.items() %}<option value="{{ key }}" {{ "selected" if form_stage == key }}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <fieldset class="stage-dates-fields">
+      <legend>Booked stay <span class="muted">(confirmed dates, optional)</span></legend>
+      <div class="stage-date-row">
+        <div class="field">
+          <label for="stage-check-in">Check-in</label>
+          <input id="stage-check-in" name="check_in" type="date" value="{{ stage_form.check_in if stage_form else (stage.check_in or '') }}">
+        </div>
+        <div class="field">
+          <label for="stage-check-out">Check-out</label>
+          <input id="stage-check-out" name="check_out" type="date" value="{{ stage_form.check_out if stage_form else (stage.check_out or '') }}">
+        </div>
+      </div>
+      <p class="hint">With dates, a booked guest becomes a current occupant on check-in day and a past guest the day after check-out. Ignored for enquirers.</p>
+    </fieldset>
+    <button type="submit" class="btn btn-small">Save stage</button>
+  </form>
+  {% if stage_events %}
+  <details class="stage-history">
+    <summary>History ({{ stage_events | length }})</summary>
+    <ol class="stage-history-list">
+      {% for e in stage_events %}
+      <li><span>{{ e.from_stage | stage_label }} &rarr; {{ e.to_stage | stage_label }}</span>
+        <span class="muted"><time datetime="{{ e.at | iso }}">{{ e.at | short_time }}</time> {{ who(e) }}</span></li>
+      {% endfor %}
+    </ol>
+  </details>
+  {% endif %}
+  {% endif %}
+</section>

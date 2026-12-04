@@ -33,6 +33,18 @@
           {% if errors.question %}<p class="field-error" id="ask-question-error" role="alert">{{ errors.question }}</p>{% endif %}
         </div>
 
+        {% if stages_enabled %}
+        <div class="field ask-stage">
+          <label for="ask-stage">Answer as</label>
+          <select id="ask-stage" name="stage" aria-describedby="ask-stage-hint{{ ' ask-stage-error' if errors.stage }}" data-ask-stage>
+            <option value="" {{ "selected" if not form.stage }}>None</option>
+            {% for key, label in stage_labels.items() %}<option value="{{ key }}" {{ "selected" if form.stage == key }}>{{ label }}</option>{% endfor %}
+          </select>
+          <p class="hint" id="ask-stage-hint">Preview the reply for a customer at this stage. None answers without a stage, as before.</p>
+          {% if errors.stage %}<p class="field-error" id="ask-stage-error" role="alert">{{ errors.stage }}</p>{% endif %}
+        </div>
+        {% endif %}
+
         <details class="ask-settings" {{ "open" if settings_open }}>
           <summary>Settings</summary>
           <div class="ask-settings-grid">
@@ -73,7 +85,7 @@
       {% if answer is none %}
         <p class="empty">Ask a question to see WizBot's answer here.</p>
       {% else %}
-        <p class="ask-asked"><span class="muted">You asked</span> {{ answer.question }}</p>
+        <p class="ask-asked"><span class="muted">You asked</span> {{ answer.question }}{% if answer.stage %} <span class="chip chip-stage chip-stage-{{ answer.stage }}">as {{ stage_labels.get(answer.stage, answer.stage) }}</span>{% endif %}</p>
         {% if answer.status == "answered" %}
         <div class="ask-answer-text">{{ answer.text }}</div>
         {% else %}

@@ -256,3 +256,27 @@ variable "chat_history_retrieval_turns" {
   type        = number
   default     = 1
 }
+
+variable "customer_stages_enabled" {
+  description = "CUSTOMER_STAGES_ENABLED (WIZ-39): pick the answer prompt by customer stage and show stages on the Chats and Ask pages. false turns stages off."
+  type        = bool
+  default     = true
+}
+
+variable "customer_stage_auto_advance" {
+  description = "CUSTOMER_STAGE_AUTO_ADVANCE (WIZ-39): the API moves booked guests to current occupant and past guest by their confirmed dates."
+  type        = bool
+  default     = true
+}
+
+variable "customer_stage_timezone" {
+  description = "CUSTOMER_STAGE_TIMEZONE (WIZ-39): IANA timezone whose date the stage job uses, until businesses have their own."
+  type        = string
+  default     = "Europe/London"
+}
+
+variable "customer_stage_check_interval_seconds" {
+  description = "CUSTOMER_STAGE_CHECK_INTERVAL_SECONDS (WIZ-39): how often the API checks stage dates."
+  type        = number
+  default     = 3600
+}

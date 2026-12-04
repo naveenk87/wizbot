@@ -267,7 +267,9 @@ class TestConversationPanel:
         page = signed_in.get(f"/chats/{cid}").text
         shown = message_ids(page)
         assert shown == all_ids[-50:]
-        assert api.requests[-1].url.params["order"] == "desc"
+        # The last messages call (the Stage section's calls come after it, WIZ-39).
+        messages_calls = [r for r in api.requests if r.url.path.endswith("/messages")]
+        assert messages_calls[-1].url.params["order"] == "desc"
         while (more := re.search(r'data-more="(/chats/[^"]+/_older[^"]*)"', page)):
             resp = signed_in.get(html.unescape(more.group(1)))
             assert resp.status_code == 200
@@ -355,16 +357,20 @@ class TestNonTextMessages:
 
 
 class TestDetailsPanel:
-    """AC3: only the name and phone number."""
+    """AC3: the name and phone number, then the sections (only Stage so far, WIZ-39)."""
 
     def test_name_and_number_only(self, signed_in, api):
         cid = api.add_contact("default", "447700900001", "Ann")
         page = signed_in.get(f"/chats/{cid}").text
         details = page[page.index('id="details"'):page.index("</aside>")]
-        assert '<dd class="details-name">Ann</dd>' in details
-        assert '<dd class="details-number">+447700900001</dd>' in details
-        assert re.findall(r"<dt>([^<]+)</dt>", details) == ["Name", "Phone number"]
-        assert '<div class="details-sections"></div>' in details
+        contact_info = details[:details.index('class="details-sections"')]
+        assert '<dd class="details-name">Ann</dd>' in contact_info
+        assert '<dd class="details-number">+447700900001</dd>' in contact_info
+        assert re.findall(r"<dt>([^<]+)</dt>", contact_info) == ["Name", "Phone number"]
+        sections = details[details.index('class="details-sections"'):]
+        assert re.findall(r'<section class="details-section ([\w-]+)', sections) == [
+            "stage-section"
+        ]
 
     def test_no_details_without_a_selection(self, signed_in, api):
         api.add_contact("default", "447700900001", "Ann")

@@ -303,6 +303,34 @@ main.page-chats { max-width: 1600px; padding: 0 16px 16px; }
 .details-facts dt { margin-top: 10px; font-size: 13px; color: var(--accent); }
 .details-facts dd { margin: 0; font-size: 16px; color: var(--fg); overflow-wrap: anywhere; }
 
+/* Customer stage (WIZ-39): the Stage section of the details panel and the chip on each row. */
+.chat-row-bottom { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-row-bottom .chat-row-preview { flex: 1; min-width: 0; }
+.chat-row-bottom .chip-stage { flex: none; padding: 0 8px; font-size: 11px; }
+.chip-stage-booked { color: var(--chip-pending-fg); background: var(--chip-pending-bg); }
+.chip-stage-staying { color: var(--chip-ok-fg); background: var(--accent-soft); }
+.chip-stage-enquirer, .chip-stage-past { color: var(--muted); background: var(--canvas); }
+.details-section { display: grid; gap: 12px; padding: 20px 24px; border-bottom: 1px solid var(--line); }
+.details-section-title { margin: 0; font-size: 13px; font-weight: 500; color: var(--accent); }
+.stage-current { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
+.stage-current .chip-stage { font-size: 13px; }
+.stage-dates dt { margin-top: 0; }
+.stage-saved { margin: 0; font-size: 14px; color: var(--chip-ok-fg); }
+.stage-form { display: grid; gap: 12px; }
+.stage-form .field { margin: 0; }
+.stage-form select, .stage-form input { width: 100%; }
+.stage-dates-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
+.stage-dates-fields legend { padding: 0; margin-bottom: 8px; font-size: 14px; color: var(--fg); }
+.stage-date-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.stage-dates-fields .hint { margin: 8px 0 0; }
+.stage-form .btn { justify-self: start; }
+.stage-history summary { cursor: pointer; font-size: 14px; color: var(--accent); }
+.stage-history-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.stage-history-list li { display: grid; gap: 2px; }
+.stage-history-list .muted { font-size: 12px; }
+.ask-stage select { max-width: 320px; }
+@media (max-width: 420px) { .stage-date-row { grid-template-columns: 1fr; } }
+
 /* Medium screens: users and conversation; contact info opens over the conversation. */
 @media (max-width: 1100px) {
   .chats, .chats:not(.has-selection) { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); position: relative; }

@@ -10,7 +10,11 @@
         <span class="chat-row-name">{{ c.contact | display_name }}</span>
         {% if c.last_message_at %}<time class="chat-row-time" datetime="{{ c.last_message_at | iso }}" data-format="list">{{ c.last_message_at | list_time }}</time>{% endif %}
       </span>
-      <span class="chat-row-preview">{{ c.last_message | preview }}</span>
+      <span class="chat-row-bottom">
+        <span class="chat-row-preview">{{ c.last_message | preview }}</span>
+        {%- if stages_enabled is not defined or stages_enabled %}{% set st = c.contact.stage or "enquirer" %}
+        <span class="chip chip-stage chip-stage-{{ st }}" data-stage="{{ st }}">{{ st | stage_label }}</span>{% endif %}
+      </span>
     </span>
   </a>
 </li>

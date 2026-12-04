@@ -126,6 +126,18 @@ On WhatsApp a follow-up ("And for kids?") only makes sense with the earlier mess
 
 The Ask page passes no history, so its prompt, retrieval and results are unchanged.
 
+#### Customer stages (WIZ-39)
+
+What WizBot should do depends on where the customer is with the business, so each customer (WhatsApp contact) has a **stage**: `enquirer` (Enquirer, the default), `booked` (Booked guest), `staying` (Current occupant) or `past` (Past guest). Labels are display text in `wizbot_admin/stages.py` `STAGE_LABELS` (and the API's `app.models.customer_stage.STAGE_LABELS`); the keys never change.
+
+- **Who changes it.** The admin, on the Chats page's details panel (Stage section: select, optional confirmed "Booked stay" dates, Save, plus who changed it, when, and the history). With dates, the API's hourly job moves a booked guest to current occupant on the check-in day and to past guest the day after check-out (see services/api's README). The customer and the model never change it: nothing in `answer_question` writes a stage, so "I've already paid" is just text. A returning past guest is set back to Enquirer by the admin. The stage is stored in services/api (`customer_stages`), never in the admin's database.
+- **The prompt.** `answer_question(..., stage="booked")` (the caller loads it, like `history`; WIZ-12 reads `GET /v1/contacts/{id}/stage`) fills `{stage_instructions}` in `ai/answer_prompt.yaml` with `stage_section`, using `ai/stages/<stage>.yaml` (`label`, `instructions`, and for enquirers `ask_for`). The stage section goes **before** the shared rules, and ends by saying the rules still apply, so a stage can change tone and goal but never let the model answer without chunks, promise prices or availability, or take a booking. No stage leaves the prompt exactly as before; an unknown key is logged and answered as `enquirer`. Tune the wording in the YAML files; start-up fails if a stage has no file or no `instructions`.
+- **Enquirers and the customer summary (WIZ-38).** Pass the summary as `customer=` (WIZ-38's `CustomerSummary` or a dict). For enquirers, the `ask_for` fields it has no value for (`stay`, `party`, `travelling_from`, `special_requests`, in that order) go in a `<still_to_ask>` line, and the instructions say to answer first and then ask about at most one of them. Without a summary (WIZ-38 isn't built yet) there is no `<still_to_ask>` line and the model uses the chat history to avoid asking again. Other stages never get one, and their instructions say not to ask for booking details.
+- The stage is not added to the retrieval query, and every stage uses the caller's model task (`chat_reply` for WhatsApp, `answer` on the Ask page). `Answer.stage` and a nullable `knowledge_questions.stage` column (added on start-up) record which stage an answer was written for. `<still_to_ask>`, `<customer>` and `<stage>` tags in customer or chunk text are defused like `<chunk>`.
+- **Ask page.** "Answer as" (None, Enquirer, Booked guest, Current occupant, Past guest; default None, which is the old behaviour) previews the reply for a stage; `POST /api/ask` takes an optional `stage`.
+- **Out of scope.** Stage prompts change tone, not what retrieval can return: keep private details such as door codes out of the knowledge until a follow-up adds stage audiences to knowledge items.
+- `CUSTOMER_STAGES_ENABLED=false` sends no stage section and hides the Stage section and "Answer as".
+
 The page: a question box with a collapsed Settings area (number of chunks, minimum score, model task), a "Thinking..." state with the button disabled while waiting, the answer with its `[n]` citations, a Sources panel (snippets expand to the full chunk; cited ones are marked), a footer with model, time and thumbs up/down, and recent questions down the side (below the answer on narrow screens). It works without JavaScript; `static/ask.js` asks through `POST /api/ask`, then opens the logged answer.
 
 ### Knowledge ingestion and search (WIZ-5)
@@ -323,6 +335,7 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `CHAT_HISTORY_TOKENS` | No | `1000` | Token budget for those messages; the oldest are dropped first |
 | `CHAT_HISTORY_MAX_AGE_HOURS` | No | `24` | Messages older than this before the question aren't used |
 | `CHAT_HISTORY_RETRIEVAL_TURNS` | No | `1` | Previous customer messages joined to the question when searching the knowledge |
+| `CUSTOMER_STAGES_ENABLED` | No | `true` | Customer stages (WIZ-39): `false` sends no stage section in answers and hides the Chats Stage section and the Ask page's "Answer as" |
 | `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` | No | `true` in development and test, else `false` | Rebuild the vector table and re-embed everything on start-up when the embedding dimensions change |
 | `EMBEDDING_PROVIDER` | No | empty (use the registry) | Older setting for the `knowledge` task: `ollama`, `openai`, `hashing` or `none`. A `MODELS_CONFIG` entry or `MODEL_EMBEDDING_KNOWLEDGE` wins over it |
 | `EMBEDDING_MODEL` | No | `text-embedding-3-small` | Model for `EMBEDDING_PROVIDER` |
