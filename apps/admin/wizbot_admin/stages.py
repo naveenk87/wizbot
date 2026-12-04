@@ -9,7 +9,7 @@ Purpose:
 
     Customer summary seam (WIZ-38, not built yet): `customer` is whatever WIZ-38's summariser
     returns (a CustomerSummary or a plain dict). missing_details() reads its fields by the
-    names in enquirer.yaml's ask_for (stay, party, travelling_from, special_requests) with
+    names in enquirer.yaml's ask_for (stay, party, special_requests) with
     getattr or dict lookup, so WIZ-38 only has to pass its object through; nothing here
     extracts details from messages.
 

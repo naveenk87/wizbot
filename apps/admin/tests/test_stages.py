@@ -88,7 +88,7 @@ class TestPromptSection:
     def test_still_to_ask_accepts_a_dict_summary(self):
         system = system_of(ans.build_messages(
             "Parking?", SOURCES, customer={"stay": "12-15 March", "party": ""}, stage="enquirer"))
-        assert "<still_to_ask>party size, where they are travelling from" in system
+        assert "<still_to_ask>party size, anything special they need</still_to_ask>" in system
 
     def test_no_still_to_ask_without_a_summary_or_when_nothing_is_missing(self):
         full = Summary(stay="12-15 March", party="2 adults", travelling_from="Leeds",
@@ -125,7 +125,14 @@ class TestPromptFiles:
 
     def test_enquirer_asks_for_details_in_order(self):
         fields = [e["field"] for e in stages.load_stage_prompt("enquirer")["ask_for"]]
-        assert fields == ["stay", "party", "travelling_from", "special_requests"]
+        # Naveen (2026-12-04): never ask enquirers where they are travelling from.
+        assert fields == ["stay", "party", "special_requests"]
+        enquirer = stages.load_stage_prompt("enquirer")["instructions"]
+        assert "Never ask where they are travelling from." in enquirer
+
+    def test_past_guests_are_asked_for_a_google_review(self):
+        past = stages.load_stage_prompt("past")["instructions"]
+        assert "Google review" in past and "never make up" in past
 
     def test_missing_file_fails_at_start_up(self, tmp_path, monkeypatch):
         for stage in ("enquirer", "booked", "staying"):
@@ -408,8 +415,7 @@ class TestAcceptance:
         llm = FakeLLM("Yes, there's free parking behind the house [1]. When are you thinking "
                       "of staying?")
         answer = ask(db, business, pipeline, llm=llm, question="Do you have parking?",
-                     stage="enquirer", customer=Summary(travelling_from="York",
-                                                        special_requests="none"))
+                     stage="enquirer", customer=Summary(special_requests="none"))
         system = system_of(llm.calls[-1])
         assert "<still_to_ask>stay dates, party size</still_to_ask>" in system
         assert "at most ONE detail" in system
