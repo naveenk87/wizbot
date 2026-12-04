@@ -81,6 +81,19 @@ locals {
     ADMIN_BASE_URL                           = "https://${local.admin_fqdn}"
   }
 
+  # LLM call log (WIZ-41): the admin records every chat model call (full prompt and reply)
+  # and purges it after the retention; the API only needs the retention for its /privacy page.
+  llm_call_log_environment = {
+    LLM_CALL_LOG_ENABLED                = tostring(var.llm_call_log_enabled)
+    LLM_CALL_LOG_STORE_TEXT             = tostring(var.llm_call_log_store_text)
+    LLM_CALL_LOG_RETENTION_DAYS         = tostring(var.llm_call_log_retention_days)
+    LLM_CALL_LOG_PURGE_INTERVAL_SECONDS = tostring(var.llm_call_log_purge_interval_seconds)
+    LLM_CALL_LOG_MAX_CHARS              = tostring(var.llm_call_log_max_chars)
+    LLM_LOG_ADMIN_EMAILS                = join(",", var.llm_log_admin_emails)
+    LLM_LOG_ALL_BUSINESSES_EMAILS       = join(",", var.llm_log_all_businesses_emails)
+    LLM_PRICES                          = var.llm_prices
+  }
+
   api_environment = merge({
     APP_ENV        = var.environment
     LOG_LEVEL      = var.log_level
@@ -96,7 +109,7 @@ locals {
     MEDIA_S3_REGION       = var.region
     # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
     OLLAMA_BASE_URL = local.ollama_url
-  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment)
+  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment, { LLM_CALL_LOG_RETENTION_DAYS = local.llm_call_log_environment.LLM_CALL_LOG_RETENTION_DAYS })
 
   api_secrets = merge(
     {
@@ -124,6 +137,7 @@ locals {
     local.chat_history_environment,
     { CUSTOMER_STAGES_ENABLED = local.customer_stage_environment.CUSTOMER_STAGES_ENABLED },
     local.customer_summary_environment,
+    local.llm_call_log_environment,
   )
 
   admin_secrets = {

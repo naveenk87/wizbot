@@ -364,3 +364,51 @@ variable "auto_reply_poll_interval_seconds" {
   type        = number
   default     = 1
 }
+
+variable "llm_call_log_enabled" {
+  description = "LLM_CALL_LOG_ENABLED (WIZ-41): record every chat model call (prompt, reply, tokens, latency) in the admin's llm_calls table."
+  type        = bool
+  default     = true
+}
+
+variable "llm_call_log_store_text" {
+  description = "LLM_CALL_LOG_STORE_TEXT (WIZ-41): false keeps only metadata (tokens, latency, model, status), no prompt or reply text."
+  type        = bool
+  default     = true
+}
+
+variable "llm_call_log_retention_days" {
+  description = "LLM_CALL_LOG_RETENTION_DAYS (WIZ-41): the admin deletes logged LLM calls after this many days (0 keeps them forever). The API's /privacy page states it."
+  type        = number
+  default     = 14
+}
+
+variable "llm_call_log_purge_interval_seconds" {
+  description = "LLM_CALL_LOG_PURGE_INTERVAL_SECONDS (WIZ-41): how often the admin purges old LLM calls."
+  type        = number
+  default     = 3600
+}
+
+variable "llm_call_log_max_chars" {
+  description = "LLM_CALL_LOG_MAX_CHARS (WIZ-41): each stored prompt message and reply is cut at this many characters."
+  type        = number
+  default     = 200000
+}
+
+variable "llm_log_admin_emails" {
+  description = "LLM_LOG_ADMIN_EMAILS (WIZ-41): admins allowed to open the LLM call log. Empty means nobody outside development and test."
+  type        = list(string)
+  default     = []
+}
+
+variable "llm_log_all_businesses_emails" {
+  description = "LLM_LOG_ALL_BUSINESSES_EMAILS (WIZ-41): operators who see every business's LLM calls (others see their own business only)."
+  type        = list(string)
+  default     = []
+}
+
+variable "llm_prices" {
+  description = "LLM_PRICES (WIZ-41): provider:model=input/output USD per million tokens, comma separated, for the cost estimate. Haiku 5.5 is $0.10/$0.50 for prompts up to 100K tokens (platform.claude.com pricing, checked 2026-12-04). Ollama is always 0."
+  type        = string
+  default     = "anthropic:claude-haiku-5-5=0.10/0.50"
+}

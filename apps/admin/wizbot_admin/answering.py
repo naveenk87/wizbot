@@ -36,7 +36,10 @@ Purpose:
     CHAT_HISTORY_MESSAGES_WITH_SUMMARY (4): the recent turns carry the follow-up and the
     summary carries the long-lived facts. The summary is never added to the retrieval query
     (personal details aren't embedded or searched), never a source for facts about the
-    business, and only the flag customer_summary_used is logged, never its text.
+    business, and only the flag customer_summary_used is kept in knowledge_questions, never
+    its text: summary and history are never in application logs, the webhook log or
+    knowledge_questions; the LLM call log (WIZ-41) keeps the full prompt for
+    LLM_CALL_LOG_RETENTION_DAYS, and the answer's llm_call_id links to that call.
     CUSTOMER_SUMMARY_ENABLED false ignores any summary passed in.
     Failures never raise: search unavailable, LLMError, an unknown model task and a timeout each
     come back as a status with a friendly message.
@@ -79,10 +82,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import knowledge as kb
+from .ai import call_log
 from .ai.llm import LLMError
 from .ai.registry import ModelConfigError, get_llm
 from .customer_summary import CustomerSummary, customer_block
 from .ingestion.embeddings import ApproxTokenizer
+from .llm_log import link_question
 from .models import KnowledgeQuestion
 from .prompting import THINK, ChatTurn, clean, invoke_with_timeout  # noqa: F401 (ChatTurn re-exported)
 from .stages import load_stage_prompt, missing_details, normalise_stage, stage_label
@@ -239,6 +244,8 @@ class Answer:
     stage: str | None = None
     # Whether a <customer> block (WIZ-38) was sent; the summary itself is never kept.
     customer_summary_used: bool = False
+    # The LLM call log row of the model call (WIZ-41), when the model was called and logged.
+    llm_call_id: str | None = field(default=None, compare=False)
     detail: str = field(default="", compare=False)  # internal reason, logged, never shown
 
     @property
@@ -568,12 +575,16 @@ def answer_question(
         customer_tokens=config.summary_tokens,
         tokenizer=tokenizer,
     )
-    try:
-        reply = _invoke(llm, messages, config.timeout_seconds)
-    except TimeoutError as exc:
-        return done(status="timeout", sources=tuple(sources), detail=str(exc))
-    except LLMError as exc:
-        return done(status="unavailable", sources=tuple(sources), detail=str(exc))
+    with call_log.capture() as cap:
+        try:
+            reply = _invoke(llm, messages, config.timeout_seconds)
+        except TimeoutError as exc:
+            base = replace(base, llm_call_id=cap.last_id)
+            return done(status="timeout", sources=tuple(sources), detail=str(exc))
+        except LLMError as exc:
+            base = replace(base, llm_call_id=cap.last_id)
+            return done(status="unavailable", sources=tuple(sources), detail=str(exc))
+    base = replace(base, llm_call_id=cap.last_id)
 
     # 6. The result: status, text and which sources were cited.
     text = _THINK.sub("", reply or "").strip()
@@ -595,7 +606,9 @@ def save_question(
     source: str = "admin",
     admin_user_id: str | None = None,
 ) -> KnowledgeQuestion:
-    """Log an answer to knowledge_questions (source "admin" or "whatsapp") and commit."""
+    """Log an answer to knowledge_questions (source "admin" or "whatsapp") and commit.
+
+    When the answer has an llm_call_id, the LLM call log row gets this question's id too."""
     if source not in SOURCES:
         raise ValueError(f"unknown source {source!r}")
     row = KnowledgeQuestion(
@@ -616,8 +629,11 @@ def save_question(
         stage=answer.stage,
         customer_summary_used=answer.customer_summary_used,
         duration_ms=answer.duration_ms,
+        llm_call_id=answer.llm_call_id,
     )
     db.add(row)
+    db.flush()
+    link_question(db, answer.llm_call_id, row.id)  # WIZ-41: the call points back here
     db.commit()
     return row
 

@@ -55,6 +55,7 @@ from starlette.background import BackgroundTask
 
 from sqlalchemy import select
 
+from ..ai.call_log import llm_call_context
 from ..conversations import ConversationNotFound, ConversationsUnavailable, MediaNotReady
 from ..customer_summary import (
     FIELD_LABELS,
@@ -476,15 +477,23 @@ def chat_summary_refresh(
     if error:
         return error
     api_business, contact_id = target
-    notice = refresh_customer_summary(
-        request.app.state.conversations,
-        request.app.state.models,
-        api_business,
-        conversation_id,
-        contact_id,
-        config=SummaryConfig.from_settings(request.app.state.settings),
-        max_messages=SUMMARY_MAX_NEW_MESSAGES,
+    context = llm_call_context(
+        business_id=user.business_id,
+        source="summary",
+        admin_user_id=user.id,
+        conversation_id=conversation_id,
+        contact_id=contact_id,
     )
+    with context:
+        notice = refresh_customer_summary(
+            request.app.state.conversations,
+            request.app.state.models,
+            api_business,
+            conversation_id,
+            contact_id,
+            config=SummaryConfig.from_settings(request.app.state.settings),
+            max_messages=SUMMARY_MAX_NEW_MESSAGES,
+        )
     return _back(conversation_id, notice)
 
 

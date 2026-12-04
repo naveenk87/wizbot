@@ -1,0 +1,37 @@
+{# Shared bits of the LLM call log pages (WIZ-41). Times are rendered in UTC and turned into
+   the admin's local time by the small script in llm_log.html / llm_call.html. #}
+{% macro when(value) -%}
+{%- if value -%}<time class="local-time" datetime="{{ value }}">{{ value[:10] }} {{ value[11:19] }} UTC</time>{%- else -%}<span class="muted">–</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro status_chip(value) -%}
+<span class="chip chip-llm-{{ value }}">{{ value }}</span>
+{%- endmacro %}
+
+{% macro duration(ms) -%}
+{%- if ms is none -%}<span class="muted">–</span>{%- elif ms < 1000 -%}{{ ms }} ms{%- else -%}{{ "%.1f" | format(ms / 1000) }} s{%- endif -%}
+{%- endmacro %}
+
+{% macro tokens(inp, out) -%}
+{%- if inp is none and out is none -%}<span class="muted">–</span>{%- else -%}{{ "{:,}".format(inp) if inp is not none else "?" }} → {{ "{:,}".format(out) if out is not none else "?" }}{%- endif -%}
+{%- endmacro %}
+
+{% macro cost(value) -%}
+{%- if value is none -%}<span class="muted">–</span>{%- elif value == 0 -%}$0{%- elif value < 0.01 -%}${{ "%.4f" | format(value) }}{%- else -%}${{ "%.2f" | format(value) }}{%- endif -%}
+{%- endmacro %}
+
+{% macro source_label(value) -%}
+{{ {"ask": "Ask", "auto_reply": "Auto-reply", "summary": "Summary", "summary_refresh": "Summary (after reply)"}.get(value, value or "–") }}
+{%- endmacro %}
+
+{% macro local_time_script() -%}
+<script>
+  // Show times in the admin's own time zone; the UTC text stays for no-JavaScript readers.
+  document.querySelectorAll("time.local-time").forEach(function (el) {
+    var d = new Date(el.getAttribute("datetime"));
+    if (isNaN(d)) return;
+    el.title = el.textContent;
+    el.textContent = d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  });
+</script>
+{%- endmacro %}

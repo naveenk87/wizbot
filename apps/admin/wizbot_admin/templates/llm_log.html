@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% from "_llm_macros.html" import when, status_chip, duration, tokens, cost, source_label, local_time_script %}
+{% block title %}LLM calls · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+<section class="panel panel-single">
+  <p class="crumbs"><a href="/">Dashboard</a></p>
+  <h1>LLM calls</h1>
+  {% if denied %}
+  <p class="lede">Your account can't see the LLM call log. Ask whoever runs WizBot to add your email to <code>LLM_LOG_ADMIN_EMAILS</code>.</p>
+  {% else %}
+  <p class="lede">Every prompt sent to the AI model and its reply, newest first.
+    {% if retention_days %}Calls are kept for {{ retention_days }} days.{% else %}Calls are kept until deleted.{% endif %}
+    {% if operator %}You see every business's calls.{% endif %}
+    Costs are estimates.</p>
+  {% if not enabled %}<p class="alert">Recording is off (<code>LLM_CALL_LOG_ENABLED=false</code>): no new calls are being logged.</p>
+  {% elif not store_text %}<p class="notice">Only metadata is being kept (<code>LLM_CALL_LOG_STORE_TEXT=false</code>): new calls have no prompt or reply text.</p>{% endif %}
+
+  <form class="filters" method="get" action="/llm-log">
+    <label>From<input type="date" name="from" value="{{ filters.date_from or '' }}"></label>
+    <label>To<input type="date" name="to" value="{{ filters.date_to or '' }}"></label>
+    <label>Source
+      <select name="source">
+        <option value="">Any</option>
+        {% for s in sources %}<option value="{{ s }}" {{ 'selected' if filters.source == s }}>{{ source_label(s) }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Task
+      <select name="task">
+        <option value="">Any</option>
+        {% for t in result.tasks %}<option value="{{ t }}" {{ 'selected' if filters.task == t }}>{{ t }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Model
+      <select name="model">
+        <option value="">Any</option>
+        {% for m in result.models %}<option value="{{ m }}" {{ 'selected' if filters.model == m }}>{{ m }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Status
+      <select name="status">
+        <option value="">Any</option>
+        {% for s in statuses %}<option value="{{ s }}" {{ 'selected' if filters.status == s }}>{{ s }}</option>{% endfor %}
+      </select>
+    </label>
+    {% if operator %}
+    <label>Business
+      <select name="business">
+        <option value="">Any</option>
+        {% for id, name in businesses %}<option value="{{ id }}" {{ 'selected' if filters.business == id }}>{{ name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label>Slower than (s)
+      <input type="number" name="slow" min="0" step="0.5" placeholder="5" value="{{ '%g' | format(filters.slow) if filters.slow is not none else '' }}">
+    </label>
+    <label class="grow">Conversation
+      <input type="search" name="conversation" placeholder="conversation id" value="{{ filters.conversation or '' }}">
+    </label>
+    <div class="filter-actions">
+      <button type="submit" class="btn btn-small">Filter</button>
+      <a href="/llm-log">Clear</a>
+    </div>
+  </form>
+
+  {% for error in filters.errors %}<p class="alert">{{ error }}</p>{% endfor %}
+
+  {% set t = result.totals %}
+  <dl class="totals" aria-label="Totals for these filters">
+    <div><dt>Calls</dt><dd>{{ "{:,}".format(t.calls) }}</dd></div>
+    <div><dt>Tokens in → out</dt><dd>{{ tokens(t.input_tokens, t.output_tokens) }}</dd></div>
+    <div><dt>Cost (estimate)</dt><dd>{{ cost(t.estimated_cost_usd) }}</dd></div>
+    <div><dt>Latency p50 / p95</dt><dd>{{ duration(t.p50_ms) }} / {{ duration(t.p95_ms) }}</dd></div>
+    <div><dt>Errors</dt><dd class="{{ 'bad' if t.errors }}">{{ t.errors }}</dd></div>
+    <div><dt>Timeouts</dt><dd class="{{ 'bad' if t.timeouts }}">{{ t.timeouts }}</dd></div>
+  </dl>
+
+  {% if not result["items"] %}
+  <p class="empty">No LLM calls match these filters.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table class="log llm-log">
+      <thead>
+        <tr><th>Time</th><th>Source</th><th>Task · model</th><th>Status</th><th>Duration</th><th>Tokens</th><th>Cost</th>{% if operator %}<th>Business</th>{% endif %}<th>Message</th></tr>
+      </thead>
+      <tbody>
+        {% for c in result["items"] %}
+        {% set href = "/llm-log/" ~ c.id ~ ("?" ~ (filters.query() | urlencode) if filters.query() else "") %}
+        <tr data-href="{{ href }}">
+          <td class="nowrap"><a href="{{ href }}">{{ when(c.created_at) }}</a></td>
+          <td class="nowrap">{{ source_label(c.source) }}</td>
+          <td><span class="nowrap">{{ c.model_task or "–" }}</span> <span class="muted mono nowrap">{{ c.model }}</span></td>
+          <td>{{ status_chip(c.status) }}</td>
+          <td class="nowrap num">{{ duration(c.duration_ms) }}</td>
+          <td class="nowrap num">{{ tokens(c.input_tokens, c.output_tokens) }}</td>
+          <td class="nowrap num">{{ cost(c.estimated_cost_usd) }}</td>
+          {% if operator %}<td>{{ c.business_name or "–" }}</td>{% endif %}
+          <td class="preview-cell">{% if c.preview %}{{ c.preview }}{% elif not c.text_stored %}<span class="muted">text not stored</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if result.pages > 1 %}
+  <nav class="pager" aria-label="Pages">
+    {% if result.page > 1 %}<a href="/llm-log?{{ filters.query(page=result.page - 1) | urlencode }}">← Newer</a>{% else %}<span></span>{% endif %}
+    <span class="muted">Page {{ result.page }} of {{ result.pages }}</span>
+    {% if result.page < result.pages %}<a href="/llm-log?{{ filters.query(page=result.page + 1) | urlencode }}">Older →</a>{% else %}<span></span>{% endif %}
+  </nav>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+</section>
+<script>
+  // Clicking anywhere on a row opens it; the time link does the same without JavaScript.
+  document.querySelectorAll("tr[data-href]").forEach(function (row) {
+    row.addEventListener("click", function (event) {
+      if (event.target.closest("a")) return;
+      window.location = row.dataset.href;
+    });
+  });
+</script>
+{{ local_time_script() }}
+{% endblock %}

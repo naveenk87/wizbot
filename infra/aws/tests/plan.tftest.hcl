@@ -220,6 +220,11 @@ run "plan" {
   }
 
   assert {
+    condition     = local.admin_environment.LLM_CALL_LOG_ENABLED == "true" && local.admin_environment.LLM_CALL_LOG_STORE_TEXT == "true" && local.admin_environment.LLM_CALL_LOG_RETENTION_DAYS == "14" && local.admin_environment.LLM_CALL_LOG_PURGE_INTERVAL_SECONDS == "3600" && local.admin_environment.LLM_CALL_LOG_MAX_CHARS == "200000" && local.admin_environment.LLM_LOG_ADMIN_EMAILS == "" && local.admin_environment.LLM_LOG_ALL_BUSINESSES_EMAILS == "" && local.admin_environment.LLM_PRICES == "anthropic:claude-haiku-5-5=0.10/0.50" && local.api_environment.LLM_CALL_LOG_RETENTION_DAYS == "14"
+    error_message = "The admin must get the LLM call log settings with their defaults, and the API its retention for /privacy (WIZ-41)."
+  }
+
+  assert {
     condition     = local.api_environment.AUTO_REPLY_ENABLED == "false" && local.api_environment.AUTO_REPLY_DEBOUNCE_SECONDS == "5" && local.api_environment.AUTO_REPLY_MAX_ATTEMPTS == "3" && local.api_environment.ADMIN_BASE_URL == "https://admin.example.com"
     error_message = "Auto-replies (WIZ-40) ship switched off, and the API reaches the admin over its HTTPS host."
   }

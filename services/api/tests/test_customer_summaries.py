@@ -172,6 +172,14 @@ def test_privacy_page_mentions_the_summary_and_its_retention():
     assert "kept until it is deleted" in forever
 
 
+def test_privacy_page_states_the_llm_call_log_retention():
+    page = render_privacy_policy(make_settings(llm_call_log_retention_days=14))
+    assert "sent to the AI model" in page and "for up to 14 days" in page
+    assert "for quality checks and troubleshooting" in page
+    forever = render_privacy_policy(make_settings(llm_call_log_retention_days=0))
+    assert "until they are deleted by the operator" in forever
+
+
 # ----- Routes end to end on SQLite -----
 
 

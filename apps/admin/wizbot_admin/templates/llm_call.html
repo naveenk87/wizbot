@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% from "_llm_macros.html" import when, status_chip, duration, tokens, cost, source_label, local_time_script %}
+{% block title %}LLM call · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+<section class="panel panel-single">
+  <p class="crumbs"><a href="/llm-log{{ ('?' ~ (back | urlencode)) if back }}">← LLM calls</a></p>
+  {% if not call %}
+  <h1>Not found</h1>
+  <p class="lede">There's no LLM call with that id that you can see. It may have passed the retention period.</p>
+  {% else %}
+  <div class="call-head">
+    <h1>{{ source_label(call.source) }} · {{ call.model_task or "–" }}</h1>
+    <button type="button" class="btn-link" id="copy-json">Copy as JSON</button>
+  </div>
+  <p class="lede">{{ when(call.created_at) }} · {{ status_chip(call.status) }} · {{ duration(call.duration_ms) }}</p>
+  <dl class="facts">
+    <dt>Model</dt><dd class="mono">{{ call.provider }}:{{ call.model }}{% if call.response_model %} <span class="muted">(served by {{ call.response_model }})</span>{% endif %}</dd>
+    <dt>Tokens in → out</dt><dd>{{ tokens(call.input_tokens, call.output_tokens) }}{% if call.cache_read_tokens or call.cache_write_tokens %} <span class="muted">(cache read {{ call.cache_read_tokens or 0 }}, write {{ call.cache_write_tokens or 0 }})</span>{% endif %}</dd>
+    <dt>Cost</dt><dd>{{ cost(call.estimated_cost_usd) }} <span class="muted">estimate</span></dd>
+    {% if call.stop_reason %}<dt>Stop reason</dt><dd class="mono">{{ call.stop_reason }}</dd>{% endif %}
+    {% if call.error %}<dt>Error</dt><dd><pre class="inline">{{ call.error }}</pre></dd>{% endif %}
+    {% if call.business_name or call.business_id %}<dt>Business</dt><dd>{{ call.business_name or call.business_id }}</dd>{% endif %}
+    {% if call.stage %}<dt>Stage</dt><dd>{{ call.stage | stage_label or call.stage }}</dd>{% endif %}
+    {% if call.conversation_id %}<dt>Conversation</dt><dd><a href="/chats/{{ call.conversation_id }}">Open chat</a> <span class="muted mono break">{{ call.conversation_id }}</span></dd>{% endif %}
+    {% if call.knowledge_question_id %}<dt>Answer</dt><dd><a href="/ask?q={{ call.knowledge_question_id }}">Question log entry</a></dd>{% endif %}
+    <dt>Size</dt><dd>{{ "{:,}".format(call.request_chars) }} characters sent{% if call.response_chars is not none %}, {{ "{:,}".format(call.response_chars) }} received{% endif %}{% if call.text_truncated %} <span class="muted">(stored cut short)</span>{% endif %}</dd>
+    {% if call.finished_at %}<dt>Finished</dt><dd>{{ when(call.finished_at) }}</dd>{% endif %}
+    <dt>Id</dt><dd class="mono break">{{ call.id }}</dd>
+  </dl>
+
+  <h2>Request</h2>
+  {% if call.request_messages is none %}
+  <p class="muted">The prompt text wasn't stored for this call (<code>LLM_CALL_LOG_STORE_TEXT=false</code>).</p>
+  {% else %}
+  <div class="prompt-messages">
+    {% for m in call.request_messages %}
+    {% set label = {"system": "System", "human": "Human", "ai": "Assistant"}.get(m.role, m.role) %}
+    {% if m.role == "system" %}
+    <details class="prompt-message prompt-system">
+      <summary><span class="role">{{ label }}</span> <span class="muted">{{ "{:,}".format(m.content | length) }} characters</span></summary>
+      <pre class="prompt-text">{{ m.content | highlight_tags }}</pre>
+    </details>
+    {% else %}
+    <div class="prompt-message prompt-{{ m.role }}">
+      <div class="role">{{ label }}</div>
+      <pre class="prompt-text">{{ m.content | highlight_tags }}</pre>
+    </div>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <h2>Response</h2>
+  {% if call.response_text is not none %}
+  <pre class="prompt-text response-text">{{ call.response_text }}</pre>
+  {% elif call.status == "timeout" %}
+  <p class="muted">No reply yet: the caller stopped waiting. If the model answers later this call becomes “late” with its reply.</p>
+  {% elif not call.text_stored %}
+  <p class="muted">The reply text wasn't stored for this call.</p>
+  {% else %}
+  <p class="muted">No reply.</p>
+  {% endif %}
+
+  <h2>Parameters</h2>
+  <pre class="json">{{ call.request_params | pretty }}</pre>
+  <script type="application/json" id="call-json">{{ call | tojson }}</script>
+  {% endif %}
+</section>
+<script>
+  (function () {
+    var button = document.getElementById("copy-json");
+    if (!button) return;
+    button.addEventListener("click", function () {
+      var data = JSON.parse(document.getElementById("call-json").textContent);
+      navigator.clipboard.writeText(JSON.stringify(data, null, 2)).then(function () {
+        button.textContent = "Copied";
+        setTimeout(function () { button.textContent = "Copy as JSON"; }, 1500);
+      });
+    });
+  })();
+</script>
+{{ local_time_script() }}
+{% endblock %}

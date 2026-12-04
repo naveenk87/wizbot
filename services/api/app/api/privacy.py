@@ -62,6 +62,10 @@ def render_privacy_policy(settings: Settings) -> str:
         if days > 0
         else "It is kept until it is deleted by the business or the operator"
     )
+    llm_days = settings.llm_call_log_retention_days
+    llm_retention = (
+        f"for up to {llm_days} days" if llm_days > 0 else "until they are deleted by the operator"
+    )
     email = settings.privacy_contact_email.strip()
     contact = (
         f'<p>Questions or requests: <a href="mailto:{escape(email, quote=True)}">'
@@ -121,6 +125,8 @@ use the information to provide that service.</li>
 <h2>How long we keep it</h2>
 <p>Conversations are kept while the business uses {operator}, so its staff can see earlier
 messages, unless you or the business ask us to delete them sooner. {log_retention}</p>
+<p>Messages and the customer summary sent to the AI model that writes automated answers are
+kept {llm_retention} for quality checks and troubleshooting.</p>
 
 <h2>Your choices and rights</h2>
 <p>You can stop messaging the business at any time. You can ask for a copy of your information,

@@ -17,6 +17,8 @@ Contents:
     ingestion pipeline (WIZ-5).
     KnowledgeQuestion: one question answered from the knowledge, from the Ask page or (later)
     WhatsApp, with what was retrieved, the answer and its rating (WIZ-34).
+    LLMCall: one chat model call, with the exact prompt, the raw reply, tokens, latency and
+    status, for the LLM call log page (WIZ-41).
     add_missing_columns(engine): adds columns newer than an existing table (create_all doesn't).
 """
 
@@ -155,17 +157,76 @@ class KnowledgeQuestion(Base):
     # Best retrieval score when every chunk fell under min_score (helps tune the cutoff).
     best_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Chat history (WIZ-36): turns sent with the question (null before WIZ-36), and the text the
-    # knowledge was searched with. The history text itself is never logged.
+    # knowledge was searched with. The history text itself is never stored here, in
+    # application logs or in the webhook log; only the LLM call log (llm_calls, WIZ-41) keeps
+    # the full prompt, for LLM_CALL_LOG_RETENTION_DAYS.
     history_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The customer stage the answer was written for (WIZ-39); null for no stage.
     stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Whether the answer prompt had a <customer> summary block (WIZ-38). Only the flag: the
-    # summary text is personal data and never stored here.
+    # summary text is personal data and never stored here, in application logs or in the
+    # webhook log; only the LLM call log (llm_calls, WIZ-41) keeps the full prompt, for
+    # LLM_CALL_LOG_RETENTION_DAYS.
     customer_summary_used: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer)
     rating: Mapped[str | None] = mapped_column(String(8), nullable=True)  # up | down
+    # The model call that wrote this answer, in the LLM call log (WIZ-41); null when the model
+    # wasn't called, the log is off, or the call has passed its retention. No foreign key, so
+    # purging old calls never touches questions.
+    llm_call_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class LLMCall(Base):
+    """One chat model call (WIZ-41): exactly what was sent, what came back, and how it went.
+
+    Written by wizbot_admin.llm_log.LLMCallRecorder from the model wrapper (ai/llm.py), read by
+    the LLM call log page. It holds the full prompt, so customer messages, chat history and
+    the WIZ-38 customer summary are in request_messages: this table is the one deliberate place
+    they are kept, behind LLM_LOG_ADMIN_EMAILS, business scoping and
+    LLM_CALL_LOG_RETENTION_DAYS (14 by default). With LLM_CALL_LOG_STORE_TEXT false the text
+    columns (and preview) stay null and only metadata is kept. The text columns are deferred
+    so the list never loads them.
+    """
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    business_id: Mapped[str | None] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    admin_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(32), nullable=True)  # ask | auto_reply | ...
+    model_task: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(200))
+    response_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    request_messages: Mapped[list | None] = deferred(mapped_column(JSON, nullable=True))
+    request_params: Mapped[dict] = mapped_column(JSON, default=dict)
+    response_text: Mapped[str | None] = deferred(mapped_column(Text, nullable=True))
+    # The last customer/human message, cut short, for the list (null without stored text).
+    preview: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    stop_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_read_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_write_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estimated_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)  # ok | error | timeout | late
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    contact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    knowledge_question_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    request_chars: Mapped[int] = mapped_column(Integer, default=0)
+    response_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    text_stored: Mapped[bool] = mapped_column(Boolean, default=True)
+    text_truncated: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 # Columns added to existing tables after they first shipped. create_all only creates missing
@@ -176,6 +237,7 @@ ADDED_COLUMNS = {
         "retrieval_query": "TEXT",
         "stage": "VARCHAR(16)",  # WIZ-39
         "customer_summary_used": "BOOLEAN",  # WIZ-38
+        "llm_call_id": "VARCHAR(36)",  # WIZ-41
     },
 }
 
