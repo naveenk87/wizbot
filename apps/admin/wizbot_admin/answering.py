@@ -10,6 +10,15 @@ Purpose:
 
     It has no web or request dependencies: it takes a database session, a business id, the
     question and the retriever, so it can move to a shared package for services/api later.
+
+    Chat history (WIZ-36): a WhatsApp follow-up ("And for kids?") only makes sense with the
+    earlier messages, so the caller can pass the conversation's recent turns as `history`
+    (ChatTurn, oldest first, the current message excluded). answer_question never reads the
+    messages table itself: services/api loads them with app.services.chat_history.recent_history
+    (WIZ-12 wires it in). The turns are trimmed to CHAT_HISTORY_MESSAGES and CHAT_HISTORY_TOKENS
+    (oldest dropped first), sent as customer/business (human/ai) messages between the system
+    rules and the final question, and the retrieval query becomes the previous customer turn(s)
+    plus the question. With no history (the Ask page) prompt, query and results are as before.
     Failures never raise: search unavailable, LLMError, an unknown model task and a timeout each
     come back as a status with a friendly message.
 
@@ -23,10 +32,13 @@ How it is used:
 
 Contents:
     STATUSES, MESSAGES, NO_ANSWER, SOURCES, RATINGS, TOP_K_RANGE: the result vocabulary.
-    AnswerConfig: top_k, min_score, context_tokens, timeout_seconds (from Settings).
+    AnswerConfig: top_k, min_score, context_tokens, timeout_seconds and the CHAT_HISTORY_*
+        settings (from Settings).
+    ChatTurn: one earlier message of the conversation (customer or business).
+    trim_history(history, ...), retrieval_query(question, history, turns): chat history helpers.
     SourceChunk: one chunk sent to the model, and whether the answer cited it.
     Answer: the result (status, text, sources, model, settings used, duration_ms).
-    load_prompt(), build_messages(question, sources): the grounded prompt.
+    load_prompt(), build_messages(question, sources, history): the grounded prompt.
     answer_question(...): the service. save_question, get_question, recent_questions,
     rate_question, answer_from_row: the knowledge_questions log.
 """
@@ -37,10 +49,12 @@ import concurrent.futures
 import logging
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 from sqlalchemy import select
@@ -81,6 +95,8 @@ SNIPPET_CHARS = 240
 _CITATION = re.compile(r"\[(\d{1,2})\]")
 _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _CHUNK_TAG = re.compile(r"<\s*/?\s*chunk", re.I)
+# Chat history turn roles, and the LangChain message role each is sent as.
+CHAT_ROLES = {"customer": "human", "business": "ai"}
 
 
 @dataclass(frozen=True)
@@ -91,16 +107,41 @@ class AnswerConfig:
     min_score: float = 0.5
     context_tokens: int = 2500
     timeout_seconds: float = 30.0
+    # Chat history (WIZ-36): most earlier turns sent (0 = off), their token budget, how old a
+    # turn may be (used by the caller that loads history), and how many previous customer
+    # turns join the question in the retrieval query.
+    history_messages: int = 10
+    history_tokens: int = 1000
+    history_max_age_hours: float = 24.0
+    history_retrieval_turns: int = 1
 
     @classmethod
     def from_settings(cls, settings: Settings) -> AnswerConfig:
-        """ANSWER_TOP_K, ANSWER_MIN_SCORE, ANSWER_CONTEXT_TOKENS and ANSWER_TIMEOUT_SECONDS."""
+        """ANSWER_TOP_K, ANSWER_MIN_SCORE, ANSWER_CONTEXT_TOKENS, ANSWER_TIMEOUT_SECONDS and
+        CHAT_HISTORY_MESSAGES, _TOKENS, _MAX_AGE_HOURS and _RETRIEVAL_TURNS."""
         return cls(
             top_k=clamp_top_k(settings.answer_top_k),
             min_score=clamp_min_score(settings.answer_min_score),
             context_tokens=max(100, settings.answer_context_tokens),
             timeout_seconds=max(1.0, settings.answer_timeout_seconds),
+            history_messages=max(0, settings.chat_history_messages),
+            history_tokens=max(0, settings.chat_history_tokens),
+            history_max_age_hours=max(0.0, settings.chat_history_max_age_hours),
+            history_retrieval_turns=max(0, settings.chat_history_retrieval_turns),
         )
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    """One earlier message of the customer's conversation: who sent it, its text, and when.
+
+    `role` is "customer" (an inbound message) or "business" (a reply we sent). services/api's
+    app.services.chat_history.ChatTurn has the same fields; either can be passed as history.
+    """
+
+    role: Literal["customer", "business"]
+    text: str
+    sent_at: datetime | None = None
 
 
 def clamp_top_k(value: int) -> int:
@@ -170,6 +211,10 @@ class Answer:
     duration_ms: int = 0
     # The best score retrieval found, kept when everything fell under min_score (for tuning).
     best_score: float | None = None
+    # Chat history turns sent to the model (after trimming), and the text the knowledge was
+    # searched with: the question, plus the previous customer turn(s) when there was history.
+    history_count: int = 0
+    retrieval_query: str | None = None
     detail: str = field(default="", compare=False)  # internal reason, logged, never shown
 
     @property
@@ -195,6 +240,8 @@ class Answer:
             "top_k": self.top_k,
             "min_score": self.min_score,
             "best_score": self.best_score,
+            "history_count": self.history_count,
+            "retrieval_query": self.retrieval_query,
             "duration_ms": self.duration_ms,
         }
 
@@ -216,15 +263,87 @@ def _label(s: SourceChunk) -> str:
     return _clean(f"{s.title} · {where}" if where else s.title).replace('"', "'")
 
 
-def build_messages(question: str, sources: list[SourceChunk]) -> list[tuple[str, str]]:
-    """The grounded prompt: system rules, then numbered <chunk> blocks and the question."""
+def _history_messages(history: Sequence[Any]) -> list[tuple[str, str]]:
+    """History turns as (human | ai, text) messages a chat model accepts.
+
+    Text is defused like chunk text. Leading business turns are dropped (Claude wants the first
+    message after the system prompt to be from the user) and runs of turns from the same side
+    are merged into one message, so customer and business alternate.
+    """
+    out: list[tuple[str, str]] = []
+    for turn in history:
+        role = CHAT_ROLES.get(turn.role)
+        text = _clean(" ".join(str(turn.text or "").split()))
+        if role is None or not text or (role == "ai" and not out):
+            continue
+        if out and out[-1][0] == role:
+            out[-1] = (role, f"{out[-1][1]}\n{text}")
+        else:
+            out.append((role, text))
+    return out
+
+
+def build_messages(
+    question: str, sources: list[SourceChunk], history: Sequence[Any] = ()
+) -> list[tuple[str, str]]:
+    """The grounded prompt: system rules, the earlier chat turns (customer as human, business
+    as ai), then numbered <chunk> blocks and the question. No history gives the two messages."""
     prompt = load_prompt()
     context = "\n\n".join(
         f'<chunk n="{s.number}" source="{_label(s)}">\n{_clean(s.text.strip())}\n</chunk>'
         for s in sources
     )
     user = prompt["user"].replace("{context}", context).replace("{question}", question)
-    return [("system", prompt["system"]), ("human", user)]
+    return [("system", prompt["system"]), *_history_messages(history), ("human", user)]
+
+
+def trim_history(
+    history: Sequence[Any] | None, *, max_messages: int, max_tokens: int, tokenizer: Tokenizer
+) -> list[Any]:
+    """The last `max_messages` turns with text that fit in `max_tokens`, oldest first.
+
+    When over the budget the oldest turns are dropped first; when the newest turn alone is
+    over it, it is cut down, keeping its end (the part closest to the question).
+    """
+    if not history or max_messages <= 0 or max_tokens <= 0:
+        return []
+    turns = [t for t in history if str(t.text or "").strip()][-max_messages:]
+    kept: list[Any] = []
+    used = 0
+    for turn in reversed(turns):
+        tokens = tokenizer.count(turn.text)
+        if used + tokens > max_tokens:
+            if not kept:
+                kept.append(replace(turn, text=_keep_end(turn.text, max_tokens, tokenizer)))
+            break
+        used += tokens
+        kept.append(turn)
+    return kept[::-1]
+
+
+def _keep_end(text: str, max_tokens: int, tokenizer: Tokenizer) -> str:
+    """The end of `text`, at most `max_tokens` tokens, starting at a word where it can."""
+    text = text.strip()
+    lo, hi = 0, len(text)  # find the earliest start whose suffix fits
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if tokenizer.count(text[mid:]) <= max_tokens:
+            hi = mid
+        else:
+            lo = mid + 1
+    tail = text[lo:]
+    if lo > 0 and not text[lo - 1].isspace() and " " in tail:
+        tail = tail.split(" ", 1)[1]  # don't start mid-word
+    return tail.strip()
+
+
+def retrieval_query(question: str, history: Sequence[Any], turns: int = 1) -> str:
+    """The text the knowledge is searched with: the last `turns` customer turns, then the
+    question. A follow-up like "And for kids?" then still matches the earlier topic."""
+    if turns <= 0:
+        return question
+    previous = [" ".join(t.text.split()) for t in history if t.role == "customer"][-turns:]
+    return " ".join([*previous, question]) if previous else question
 
 
 def _pack(results: list[dict], top_k: int, budget: int, tokenizer: Tokenizer) -> list[SourceChunk]:
@@ -293,6 +412,7 @@ def answer_question(
     registry: ModelRegistry | None = None,
     llm: ChatModel | None = None,
     tokenizer: Tokenizer | None = None,
+    history: Sequence[Any] | None = None,
 ) -> Answer:
     """Answer `question` from this business's knowledge, whole, in one result.
 
@@ -300,18 +420,32 @@ def answer_question(
     `top_k` and `min_score` override `config` for this question. The model is `llm` if given,
     else `registry.llm(model_task)`, else get_llm(model_task). `tokenizer` counts the context
     budget; by default the retriever's embedding tokenizer, else an approximate one.
+    `history` is the conversation's earlier turns (ChatTurn, oldest first, without the message
+    being answered); None or empty answers the question on its own, exactly as the Ask page.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
     min_score = clamp_min_score(config.min_score if min_score is None else min_score)
     question = " ".join(question.split())
     started = time.monotonic()
+    if tokenizer is None:
+        embedder = getattr(retriever, "embedder", None)
+        tokenizer = getattr(embedder, "tokenizer", None) or ApproxTokenizer()
+    turns = trim_history(
+        history,
+        max_messages=config.history_messages,
+        max_tokens=config.history_tokens,
+        tokenizer=tokenizer,
+    )
+    query = retrieval_query(question, turns, config.history_retrieval_turns)
     base = Answer(
         status="unavailable",
         question=question,
         model_task=model_task,
         top_k=top_k,
         min_score=min_score,
+        history_count=len(turns),
+        retrieval_query=query,
     )
 
     def done(**changes: Any) -> Answer:
@@ -320,9 +454,10 @@ def answer_question(
             log.warning("answer %s for business %s: %s", answer.status, business_id, answer.detail)
         return answer
 
-    # 1. Search this business's knowledge (kb.search drops anything from another business).
+    # 1. Search this business's knowledge (kb.search drops anything from another business),
+    #    with the previous customer turn(s) joined to the question when there is history.
     try:
-        results = kb.search(db, retriever, business_id, question, limit=top_k)
+        results = kb.search(db, retriever, business_id, query, limit=top_k)
     except kb.PipelineUnavailable as exc:
         return done(status="unavailable", detail=f"search: {exc}")
 
@@ -333,9 +468,6 @@ def answer_question(
         return done(status="nothing_relevant", best_score=max(scores) if scores else None)
 
     # 3. At most top_k chunks, within the context token budget.
-    if tokenizer is None:
-        embedder = getattr(retriever, "embedder", None)
-        tokenizer = getattr(embedder, "tokenizer", None) or ApproxTokenizer()
     sources = _pack(relevant, top_k, config.context_tokens, tokenizer)
 
     # 4 and 5. Grounded prompt, one whole reply from the model, with a timeout.
@@ -345,7 +477,7 @@ def answer_question(
     except ModelConfigError as exc:
         return done(status="unavailable", sources=tuple(sources), detail=str(exc))
     base = replace(base, model=getattr(llm, "name", None))
-    messages = build_messages(question, sources)
+    messages = build_messages(question, sources, turns)
     try:
         reply = _invoke(llm, messages, config.timeout_seconds)
     except TimeoutError as exc:
@@ -389,6 +521,8 @@ def save_question(
         top_k=answer.top_k,
         min_score=answer.min_score,
         best_score=answer.best_score,
+        history_count=answer.history_count,
+        retrieval_query=answer.retrieval_query,
         duration_ms=answer.duration_ms,
     )
     db.add(row)
@@ -456,4 +590,6 @@ def answer_from_row(row: KnowledgeQuestion) -> Answer:
         min_score=row.min_score,
         duration_ms=row.duration_ms,
         best_score=row.best_score,
+        history_count=row.history_count or 0,
+        retrieval_query=row.retrieval_query,
     )

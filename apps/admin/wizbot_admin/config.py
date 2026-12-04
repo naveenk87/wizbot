@@ -126,6 +126,13 @@ class Settings:
     answer_min_score: float = 0.5
     answer_context_tokens: int = 2500
     answer_timeout_seconds: float = 30.0
+    # Chat history in answers (WIZ-36): the last N turns of the customer's conversation (0 = off),
+    # their token budget (oldest dropped first), how old a turn may be (WhatsApp's 24h service
+    # window), and how many previous customer turns join the question for retrieval.
+    chat_history_messages: int = 10
+    chat_history_tokens: int = 1000
+    chat_history_max_age_hours: float = 24.0
+    chat_history_retrieval_turns: int = 1
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -204,6 +211,14 @@ class Settings:
             answer_context_tokens=_int("ANSWER_CONTEXT_TOKENS", cls.answer_context_tokens),
             answer_timeout_seconds=float(
                 os.environ.get("ANSWER_TIMEOUT_SECONDS") or cls.answer_timeout_seconds
+            ),
+            chat_history_messages=_int("CHAT_HISTORY_MESSAGES", cls.chat_history_messages),
+            chat_history_tokens=_int("CHAT_HISTORY_TOKENS", cls.chat_history_tokens),
+            chat_history_max_age_hours=float(
+                os.environ.get("CHAT_HISTORY_MAX_AGE_HOURS") or cls.chat_history_max_age_hours
+            ),
+            chat_history_retrieval_turns=_int(
+                "CHAT_HISTORY_RETRIEVAL_TURNS", cls.chat_history_retrieval_turns
             ),
         )
 
