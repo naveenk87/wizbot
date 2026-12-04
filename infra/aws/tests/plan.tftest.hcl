@@ -205,6 +205,11 @@ run "plan" {
   }
 
   assert {
+    condition     = local.admin_environment.CHAT_HISTORY_MESSAGES == "10" && local.admin_environment.CHAT_HISTORY_TOKENS == "1000" && local.admin_environment.CHAT_HISTORY_MAX_AGE_HOURS == "24" && local.admin_environment.CHAT_HISTORY_RETRIEVAL_TURNS == "1" && local.api_environment.CHAT_HISTORY_MESSAGES == "10" && local.api_environment.CHAT_HISTORY_MAX_AGE_HOURS == "24"
+    error_message = "The admin and API must get the chat history settings with their defaults (WIZ-36)."
+  }
+
+  assert {
     condition     = local.admin_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn && local.api_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn
     error_message = "The admin and API must read ANTHROPIC_API_KEY from Secrets Manager, never from plain environment (WIZ-35)."
   }

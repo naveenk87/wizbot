@@ -37,7 +37,15 @@ resource "aws_cloudwatch_log_group" "app" {
 }
 
 locals {
-  api_environment = {
+  # Chat history in answers (WIZ-36), the same for the admin and the API (WIZ-12 replies).
+  chat_history_environment = {
+    CHAT_HISTORY_MESSAGES        = tostring(var.chat_history_messages)
+    CHAT_HISTORY_TOKENS          = tostring(var.chat_history_tokens)
+    CHAT_HISTORY_MAX_AGE_HOURS   = tostring(var.chat_history_max_age_hours)
+    CHAT_HISTORY_RETRIEVAL_TURNS = tostring(var.chat_history_retrieval_turns)
+  }
+
+  api_environment = merge({
     APP_ENV        = var.environment
     LOG_LEVEL      = var.log_level
     API_HOST       = "0.0.0.0"
@@ -52,7 +60,7 @@ locals {
     MEDIA_S3_REGION       = var.region
     # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
     OLLAMA_BASE_URL = local.ollama_url
-  }
+  }, local.chat_history_environment)
 
   api_secrets = merge(
     {
@@ -75,6 +83,7 @@ locals {
       FORWARDED_ALLOW_IPS   = "*"
     },
     local.model_environment,
+    local.chat_history_environment,
   )
 
   admin_secrets = {

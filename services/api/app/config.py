@@ -3,7 +3,8 @@
 Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
     WhatsApp Cloud API credentials, the webhook call log,
-    media storage, the conversations API's service keys and the privacy page.
+    media storage, the conversations API's service keys, the privacy page and chat history
+    for answers.
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -84,6 +85,15 @@ class Settings(BaseSettings):
     privacy_operator_name: str = "WizBot"
     privacy_contact_email: str = ""
     privacy_last_updated: str = "4 December 2026"
+
+    # Chat history for answers to WhatsApp messages (WIZ-36, app.services.chat_history): the
+    # last N messages of the conversation (0 = off), their token budget, how old a message may
+    # be (WhatsApp's 24h service window), and how many previous customer turns join the
+    # question for retrieval. Read by the reply code (WIZ-12); same names as the admin's.
+    chat_history_messages: int = 10
+    chat_history_tokens: int = 1000
+    chat_history_max_age_hours: float = 24.0
+    chat_history_retrieval_turns: int = 1
 
     @property
     def service_keys(self) -> list[str]:

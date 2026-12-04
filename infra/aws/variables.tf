@@ -232,3 +232,27 @@ variable "anthropic_timeout_seconds" {
   type        = number
   default     = 20
 }
+
+variable "chat_history_messages" {
+  description = "CHAT_HISTORY_MESSAGES (WIZ-36): earlier messages of the customer's conversation sent with each WhatsApp answer. 0 turns chat history off."
+  type        = number
+  default     = 10
+}
+
+variable "chat_history_tokens" {
+  description = "CHAT_HISTORY_TOKENS (WIZ-36): token budget for those messages; the oldest are dropped first."
+  type        = number
+  default     = 1000
+}
+
+variable "chat_history_max_age_hours" {
+  description = "CHAT_HISTORY_MAX_AGE_HOURS (WIZ-36): messages older than this before the question aren't used (WhatsApp's 24h service window)."
+  type        = number
+  default     = 24
+}
+
+variable "chat_history_retrieval_turns" {
+  description = "CHAT_HISTORY_RETRIEVAL_TURNS (WIZ-36): previous customer messages joined to the question when searching the knowledge."
+  type        = number
+  default     = 1
+}

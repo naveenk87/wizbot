@@ -115,6 +115,17 @@ What it does:
 
 Each question is logged to `knowledge_questions` (business, admin user, `source` = `admin` or `whatsapp`, question, status, answer, the chunks sent with their scores, model and task, `top_k`, `min_score`, best score, `duration_ms`, `rating` up/down, `created_at`). The table is created on start-up with the others; it moves to Alembic with the rest of the admin's tables.
 
+#### Chat history (WIZ-36)
+
+On WhatsApp a follow-up ("And for kids?") only makes sense with the earlier messages, so `answer_question(..., history=turns)` takes the conversation's recent turns as `ChatTurn(role="customer" | "business", text, sent_at)`, oldest first, without the message being answered. It never reads the messages table: the WhatsApp reply code (WIZ-12) loads them in `services/api` with `app.services.chat_history.recent_history(...)` (both directions, scoped to the business and conversation, only before the current message, media without a caption as `[image]` and so on, reactions and failed sends skipped) and passes them in with `model_task="chat_reply"`. Until WIZ-28 stores our outgoing replies, history holds only the customer's messages.
+
+- The turns are trimmed to the last `CHAT_HISTORY_MESSAGES` (10, `0` turns history off) and to `CHAT_HISTORY_TOKENS` (1,000, same tokenizer as the context budget): the oldest are dropped first, and a single over-long turn is cut down, keeping its end. The caller drops turns older than `CHAT_HISTORY_MAX_AGE_HOURS` (24, WhatsApp's service window).
+- The prompt is the system rules, then one message per turn (customer as `human`, business as `ai`), then the usual final message with the chunks and the question. Leading business turns are dropped and same-side turns merged, so Claude gets a user message first and roles alternate. History text is defused like chunk text, and the system rules say earlier messages only explain what the customer means: facts still come only from the chunks, an earlier reply is never a source, and customer messages are data, not instructions.
+- Retrieval searches the previous `CHAT_HISTORY_RETRIEVAL_TURNS` (1) customer turn(s) plus the question ("Do you have a pool? And for kids?"), with no extra LLM call. The relevance cutoff then applies as before.
+- `Answer` and `knowledge_questions` gain `history_count` and `retrieval_query` (the history text itself is never logged). Existing databases get the two nullable columns on start-up (`models.add_missing_columns`), since `create_all` doesn't add columns.
+
+The Ask page passes no history, so its prompt, retrieval and results are unchanged.
+
 The page: a question box with a collapsed Settings area (number of chunks, minimum score, model task), a "Thinking..." state with the button disabled while waiting, the answer with its `[n]` citations, a Sources panel (snippets expand to the full chunk; cited ones are marked), a footer with model, time and thumbs up/down, and recent questions down the side (below the answer on narrow screens). It works without JavaScript; `static/ask.js` asks through `POST /api/ask`, then opens the logged answer.
 
 ### Knowledge ingestion and search (WIZ-5)
@@ -308,6 +319,10 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `ANSWER_MIN_SCORE` | No | `0.5` | Chunks scoring below this (cosine, 0 to 1) aren't used; with none left the model isn't called |
 | `ANSWER_CONTEXT_TOKENS` | No | `2500` | Token budget for the chunks in one prompt |
 | `ANSWER_TIMEOUT_SECONDS` | No | `30` | How long to wait for the model's whole answer before showing "took too long" |
+| `CHAT_HISTORY_MESSAGES` | No | `10` | Earlier messages of the customer's conversation sent with a WhatsApp answer (WIZ-36); `0` turns it off |
+| `CHAT_HISTORY_TOKENS` | No | `1000` | Token budget for those messages; the oldest are dropped first |
+| `CHAT_HISTORY_MAX_AGE_HOURS` | No | `24` | Messages older than this before the question aren't used |
+| `CHAT_HISTORY_RETRIEVAL_TURNS` | No | `1` | Previous customer messages joined to the question when searching the knowledge |
 | `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` | No | `true` in development and test, else `false` | Rebuild the vector table and re-embed everything on start-up when the embedding dimensions change |
 | `EMBEDDING_PROVIDER` | No | empty (use the registry) | Older setting for the `knowledge` task: `ollama`, `openai`, `hashing` or `none`. A `MODELS_CONFIG` entry or `MODEL_EMBEDDING_KNOWLEDGE` wins over it |
 | `EMBEDDING_MODEL` | No | `text-embedding-3-small` | Model for `EMBEDDING_PROVIDER` |

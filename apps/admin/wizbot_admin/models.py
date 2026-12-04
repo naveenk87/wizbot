@@ -17,6 +17,7 @@ Contents:
     ingestion pipeline (WIZ-5).
     KnowledgeQuestion: one question answered from the knowledge, from the Ask page or (later)
     WhatsApp, with what was retrieved, the answer and its rating (WIZ-34).
+    add_missing_columns(engine): adds columns newer than an existing table (create_all doesn't).
 """
 
 from __future__ import annotations
@@ -24,7 +25,19 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Engine,
+    Float,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    inspect,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 
@@ -51,7 +64,7 @@ class Business(Base):
     name: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
-    users: Mapped[list["AdminUser"]] = relationship(back_populates="business")
+    users: Mapped[list[AdminUser]] = relationship(back_populates="business")
 
 
 class AdminUser(Base):
@@ -140,6 +153,36 @@ class KnowledgeQuestion(Base):
     min_score: Mapped[float] = mapped_column(Float)
     # Best retrieval score when every chunk fell under min_score (helps tune the cutoff).
     best_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Chat history (WIZ-36): turns sent with the question (null before WIZ-36), and the text the
+    # knowledge was searched with. The history text itself is never logged.
+    history_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer)
     rating: Mapped[str | None] = mapped_column(String(8), nullable=True)  # up | down
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+# Columns added to existing tables after they first shipped. create_all only creates missing
+# tables, so until the admin app has Alembic migrations, start-up adds these if they're absent.
+ADDED_COLUMNS = {
+    "knowledge_questions": {  # WIZ-36
+        "history_count": "INTEGER",
+        "retrieval_query": "TEXT",
+    },
+}
+
+
+def add_missing_columns(engine: Engine) -> list[str]:
+    """Add any ADDED_COLUMNS an existing table lacks (nullable, so it's safe); returns them."""
+    added = []
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in ADDED_COLUMNS.items():
+            if not inspector.has_table(table):
+                continue
+            present = {c["name"] for c in inspector.get_columns(table)}
+            for name, sql_type in columns.items():
+                if name not in present:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+                    added.append(f"{table}.{name}")
+    return added

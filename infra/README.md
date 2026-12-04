@@ -63,6 +63,7 @@ Rough cost at the defaults: about $90 to $110 a month, plus about $170 for Ollam
 | `answer_model`, `chat_reply_model` | `anthropic:claude-haiku-5-5` | Passed to the admin as `MODEL_LLM_ANSWER` and `MODEL_LLM_CHAT_REPLY` (WIZ-35). Set them to `ollama:qwen3:4b-instruct` to keep answers on our own servers |
 | `anthropic_timeout_seconds` | `20` | `ANTHROPIC_TIMEOUT_SECONDS`, below the admin's 30 second answer timeout |
 | `ollama_keep_alive`, `ollama_timeout_seconds` | `24h`, `120` | How long a model stays loaded; the admin's request timeout |
+| `chat_history_messages`, `chat_history_tokens`, `chat_history_max_age_hours`, `chat_history_retrieval_turns` | `10`, `1000`, `24`, `1` | Chat history in WhatsApp answers (WIZ-36), passed to the admin and API as `CHAT_HISTORY_*`. `chat_history_messages = 0` turns it off |
 
 **Claude (WIZ-35).** The Ask page and WhatsApp replies use Claude Haiku 5.5 by default, because the 4B model on Fargate CPU is too slow for the 30 second answer limit; embeddings stay on Ollama. Terraform creates the `anthropic_secret_name` secret with a `CHANGE_ME` placeholder and passes it to the admin and API tasks as `ANTHROPIC_API_KEY`. Until the real key is set, Claude answers 401 and the Ask page says the model is unavailable. Set it, then run the Deploy workflow:
 

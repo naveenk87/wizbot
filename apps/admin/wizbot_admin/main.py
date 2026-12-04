@@ -41,7 +41,7 @@ from .db import make_engine
 from .ingestion import build_pipeline
 from .knowledge import KnowledgePipeline, call_hook
 from .middleware import auth_guard
-from .models import Base
+from .models import Base, add_missing_columns
 from .routers import ROUTERS
 from .security import RateLimiter
 from .templating import BASE_DIR
@@ -58,9 +58,9 @@ def create_app(
     settings.validate()
 
     engine = make_engine(settings.database_url)
-    # Schema is created on start-up for now; it moves to Alembic migrations with the shared
-    # DB setup (WIZ-8).
+    # Schema is created on start-up (plus columns added later, e.g. WIZ-36) until Alembic.
     Base.metadata.create_all(engine)
+    add_missing_columns(engine)
 
     # The webhook call log lives in the API's database, which is usually this one too.
     log_url = settings.effective_webhook_log_database_url
