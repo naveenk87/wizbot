@@ -32,6 +32,9 @@ from app.services.customer_stages import ContactNotFound, StageStore
 
 router = APIRouter(prefix="/v1/contacts", tags=["customer stages"])
 
+_BAD_BODY: dict[int | str, dict[str, Any]] = {
+    400: {"description": "The body can't be parsed (not UTF-8 JSON)."}
+}
 _NOT_FOUND: dict[int | str, dict[str, Any]] = {
     404: {"description": "No such contact for the caller's business."}
 }
@@ -63,7 +66,9 @@ async def get_stage(contact_id: uuid.UUID, store: Store) -> StageOut:
 
 
 @router.put(
-    "/{contact_id}/stage", response_model=StageOut, responses={**UNAUTHORIZED, **_NOT_FOUND}
+    "/{contact_id}/stage",
+    response_model=StageOut,
+    responses={**UNAUTHORIZED, **_BAD_BODY, **_NOT_FOUND},
 )
 async def put_stage(contact_id: uuid.UUID, body: StageIn, store: Store) -> StageOut:
     """Set the stage and confirmed dates. A change of stage is recorded in the history;

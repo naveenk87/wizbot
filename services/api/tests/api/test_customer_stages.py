@@ -108,3 +108,15 @@ async def test_conversations_show_the_contact_stage(auth_client, db_session):
     assert stages == {booked_conv: "booked", new_conv: "enquirer"}
     one = (await auth_client.get(f"/v1/conversations/{booked_conv}")).json()
     assert one["contact"]["stage"] == "booked"
+
+
+async def test_unparseable_body_is_a_documented_400(auth_client, app):
+    """Schemathesis found it: a non-UTF-8 body is FastAPI's 400, so the route documents it."""
+    response = await auth_client.put(
+        f"/v1/contacts/{ZERO}/stage",
+        content=b"\xff\x3e\x2e",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 400
+    put = app.openapi()["paths"]["/v1/contacts/{contact_id}/stage"]["put"]
+    assert "400" in put["responses"]
