@@ -41,6 +41,7 @@ TYPE_LABELS = {
 }
 
 STATUS_LABELS = {
+    "pending": "Sending",
     "sent": "Sent",
     "delivered": "Delivered",
     "read": "Read",

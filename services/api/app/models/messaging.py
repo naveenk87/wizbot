@@ -18,7 +18,9 @@ Contents:
     Contact: a customer, one row per (business, WhatsApp number).
     Conversation: a business's conversation with one contact (auto_reply_paused: WIZ-40,
         migration 0008).
-    Message: one inbound or outbound message, with Meta's raw JSON.
+    Message: one inbound or outbound message, with Meta's raw JSON (outbound: the request we
+        sent). wa_message_id is null and status pending while an outbound send is in flight
+        (WIZ-12/WIZ-28, migration 0009).
 """
 
 from __future__ import annotations
@@ -74,9 +76,15 @@ class StoredMessageType(StrEnum):
 
 
 class MessageStatus(StrEnum):
-    """RECEIVED for inbound messages. Outbound messages move through the rest (WIZ-10, WIZ-12)."""
+    """RECEIVED for inbound messages. Outbound messages move through the rest (WIZ-10, WIZ-12).
+
+    PENDING is an outbound message saved before the Graph API call (WIZ-28's save-first rule):
+    it has its text but no wa_message_id yet. The API's answer moves it to SENT (with the wamid)
+    or FAILED (with the error).
+    """
 
     RECEIVED = "received"
+    PENDING = "pending"
     SENT = "sent"
     DELIVERED = "delivered"
     READ = "read"
@@ -206,8 +214,13 @@ class Message(Base):
     business_id: Mapped[str] = mapped_column(String(BUSINESS_ID_LENGTH))
     conversation_id: Mapped[uuid.UUID]
     direction: Mapped[MessageDirection] = mapped_column(_enum(MessageDirection, "direction"))
-    wa_message_id: Mapped[str] = mapped_column(
-        String(256), unique=True, comment="Meta's message ID (wamid...). Repeat deliveries match."
+    wa_message_id: Mapped[str | None] = mapped_column(
+        String(256),
+        unique=True,
+        comment=(
+            "Meta's message ID (wamid...). Repeat deliveries match. Null on an outbound message "
+            "until the Graph API answers, and on one whose send failed."
+        ),
     )
     type: Mapped[StoredMessageType] = mapped_column(_enum(StoredMessageType, "type"))
     text_body: Mapped[str | None] = mapped_column(

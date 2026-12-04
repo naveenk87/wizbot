@@ -2,7 +2,7 @@
 
 Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
-    WhatsApp Cloud API credentials, the webhook call log,
+    WhatsApp Cloud API credentials and sending (WIZ-12), the webhook call log,
     media storage, the conversations API's service keys, the privacy page, chat history
     for answers, the customer stage date job, customer summary retention and auto-replies.
 
@@ -52,6 +52,18 @@ class Settings(BaseSettings):
     whatsapp_webhook_verify_token: str = ""
     # Business that WHATSAPP_PHONE_NUMBER_ID belongs to, until WIZ-3 stores numbers per business.
     whatsapp_business_id: str = "default"
+
+    # Sending messages (WIZ-12, app.services.whatsapp_send). Each Graph API call may take
+    # SEND_TIMEOUT seconds; 429, 5xx and connection failures are tried up to SEND_ATTEMPTS
+    # times with exponential backoff from SEND_BACKOFF. Free-form text is only allowed within
+    # SERVICE_WINDOW_HOURS of the customer's last message (WhatsApp's customer service window).
+    # A status webhook for a wamid we don't know yet waits up to STATUS_MATCH_WAIT seconds
+    # while a send is in flight, in case it arrived before the API's answer was saved.
+    whatsapp_send_timeout_seconds: float = 15.0
+    whatsapp_send_attempts: int = 3
+    whatsapp_send_backoff_seconds: float = 1.0
+    whatsapp_service_window_hours: float = 24.0
+    whatsapp_status_match_wait_seconds: float = 3.0
 
     # Webhook call log (WIZ-24): every request to /webhooks/whatsapp is stored for the admin's
     # Webhook log page, then deleted after the retention period. 0 days keeps rows forever.

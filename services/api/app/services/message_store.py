@@ -19,6 +19,9 @@ Purpose:
     with failed ranked alongside read, so neither replaces the other and nothing replaces
     either. Every status is kept in message_status_events, once per (message, status), whether
     or not it moved the message; one that arrives after a later status has applied = false.
+    Our sent messages are saved "pending" before the Graph API call (app.services.whatsapp_send)
+    and get their wamid from its answer; a status that beats that answer waits briefly for it
+    (status_match_wait_seconds) instead of being dropped.
 
 How it is used:
     The lifespan in app.main sets MessageStore(app.state.sessionmaker, media=MediaDownloader(...))
@@ -38,8 +41,10 @@ Contents:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select, update
@@ -67,6 +72,9 @@ from app.services.media import MediaDownloader
 from app.services.whatsapp_webhook import InboundMessage, StatusUpdate
 
 logger = logging.getLogger(__name__)
+
+# How often a status for an unknown wamid looks again while a send is in flight.
+STATUS_POLL_SECONDS = 0.25
 
 _STORED_TYPES = {t.value for t in StoredMessageType}
 # A tap on a template's quick-reply button arrives as type "button". It is a reply to something we
@@ -107,6 +115,8 @@ def text_body(message: WebhookMessage) -> str | None:
 # How far along each status is. A status only replaces one with a lower rank. failed shares
 # read's rank: a message that was read can't then fail, and a failed one is never delivered.
 STATUS_RANK = {
+    # Saved before the Graph API call; any status WhatsApp reports moves it on.
+    MessageStatus.PENDING: 0,
     MessageStatus.SENT: 1,
     MessageStatus.DELIVERED: 2,
     MessageStatus.READ: 3,
@@ -150,10 +160,14 @@ class MessageStore:
         *,
         media: MediaDownloader | None = None,
         auto_reply: AutoReplyConfig | None = None,
+        status_match_wait_seconds: float = 0.0,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.media = media
         self.auto_reply = auto_reply
+        self.status_match_wait_seconds = status_match_wait_seconds
+        self.sleep = sleep
 
     async def process_message(self, item: InboundMessage) -> None:
         """Store the message, then download its media when it has any."""
@@ -297,6 +311,7 @@ class MessageStore:
             logger.warning("ignoring unknown whatsapp status", extra=log_extra)
             return False
         error = status.errors[0] if status.errors else None
+        await self._wait_for_send(business_id, status.id)
 
         async with self.sessionmaker() as session, session.begin():
             message_id = await session.scalar(
@@ -367,6 +382,42 @@ class MessageStore:
             extra={**log_extra, "applied": applied},
         )
         return True
+
+    async def _wait_for_send(self, business_id: str, wa_message_id: str) -> None:
+        """Give an in-flight send time to save its wamid (WIZ-28's status race).
+
+        The send service saves a pending row, calls the Graph API and only then stores the wamid
+        it got back, so a quick "sent" webhook can arrive first. When the wamid is unknown and
+        the business has a pending send, look again every STATUS_POLL_SECONDS for up to
+        status_match_wait_seconds. With no send in flight it returns at once.
+        """
+        if self.status_match_wait_seconds <= 0:
+            return
+        waited = 0.0
+        while True:
+            async with self.sessionmaker() as session:
+                known = await session.scalar(
+                    select(Message.id).where(
+                        Message.business_id == business_id,
+                        Message.wa_message_id == wa_message_id,
+                    )
+                )
+                if known is not None:
+                    return
+                in_flight = await session.scalar(
+                    select(Message.id)
+                    .where(
+                        Message.business_id == business_id,
+                        Message.direction == MessageDirection.OUTBOUND,
+                        Message.status == MessageStatus.PENDING,
+                        Message.wa_message_id.is_(None),
+                    )
+                    .limit(1)
+                )
+            if in_flight is None or waited >= self.status_match_wait_seconds:
+                return
+            await self.sleep(STATUS_POLL_SECONDS)
+            waited += STATUS_POLL_SECONDS
 
 
 def _insert_for(session: AsyncSession) -> Any:

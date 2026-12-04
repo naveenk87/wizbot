@@ -5,7 +5,8 @@ Purpose:
     webhook's business resolver and background processor, the webhook call log with its
     hourly purge of expired rows, the hourly customer stage date job (WIZ-39), the daily
     customer summary retention clean-up (WIZ-38), the auto-reply worker (WIZ-40, only when
-    AUTO_REPLY_ENABLED), and the signed media links of the conversations API.
+    AUTO_REPLY_ENABLED), the WhatsApp send service (WIZ-12, also the auto-replies' sender), and
+    the signed media links of the conversations API.
 
 How it is used:
     uvicorn serves the module-level `app` (see the Makefile and Dockerfile). Tests call
@@ -42,7 +43,6 @@ from app.services.auto_reply import (
     AutoReplyConfig,
     ReplySender,
     ReplyWorker,
-    UnavailableSender,
     reply_loop,
 )
 from app.services.customer_stages import advance_loop
@@ -56,6 +56,7 @@ from app.services.media import (
 from app.services.media_links import media_links_from_settings
 from app.services.message_store import MessageStore
 from app.services.webhook_log import WebhookLog, purge_loop
+from app.services.whatsapp_send import GraphSendClient, SendService, SettingsPhoneNumberProvider
 from app.services.whatsapp_webhook import (
     BusinessResolver,
     LoggingProcessor,
@@ -67,7 +68,8 @@ HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRA
 
 
 def make_http_client(settings: Settings) -> httpx.AsyncClient:
-    """The client for Graph API calls (media downloads). Tests swap it for a mocked transport."""
+    """The client for Graph API calls (media downloads, sends). Tests swap it for a mocked
+    transport. Sends pass their own, shorter timeout per request."""
     return httpx.AsyncClient(timeout=settings.media_download_timeout_seconds)
 
 
@@ -82,8 +84,9 @@ def create_app(
 
     With no arguments everything comes from the environment. Tests pass their own Settings, and
     can replace the business resolver or the webhook processor (MessageStore by default).
-    reply_sender is how auto-replies are sent (WIZ-40): WIZ-12's send service once it exists;
-    until then UnavailableSender, which refuses.
+    reply_sender is how auto-replies are sent (WIZ-40); by default the WIZ-12 SendService that
+    the lifespan builds (app.state.send_service), which saves each message first and calls the
+    Graph API.
     """
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -96,6 +99,23 @@ def create_app(
         app.state.sessionmaker = make_sessionmaker(engine)
         http = make_http_client(settings)
         storage = storage_from_settings(settings)
+        tokens = SettingsAccessTokenProvider(settings.whatsapp_access_token)
+        app.state.send_service = SendService(
+            app.state.sessionmaker,
+            GraphSendClient(
+                http,
+                base_url=settings.whatsapp_graph_base_url,
+                api_version=settings.whatsapp_api_version,
+                timeout=settings.whatsapp_send_timeout_seconds,
+            ),
+            tokens=tokens,
+            numbers=SettingsPhoneNumberProvider.from_settings(settings),
+            attempts=settings.whatsapp_send_attempts,
+            backoff_seconds=settings.whatsapp_send_backoff_seconds,
+            window_hours=settings.whatsapp_service_window_hours,
+        )
+        if app.state.reply_sender is None:
+            app.state.reply_sender = app.state.send_service
         app.state.media_links = media_links_from_settings(settings, storage)
         if webhook_processor is None:
             # Webhook messages are stored in the database once there is one to store them in.
@@ -108,12 +128,15 @@ def create_app(
                     max_bytes=settings.media_max_bytes,
                 ),
                 storage=storage,
-                tokens=SettingsAccessTokenProvider(settings.whatsapp_access_token),
+                tokens=tokens,
                 attempts=settings.media_download_attempts,
                 backoff_seconds=settings.media_download_backoff_seconds,
             )
             app.state.webhook_processor = MessageStore(
-                app.state.sessionmaker, media=media, auto_reply=auto_reply
+                app.state.sessionmaker,
+                media=media,
+                auto_reply=auto_reply,
+                status_match_wait_seconds=settings.whatsapp_status_match_wait_seconds,
             )
         purge_task: asyncio.Task[None] | None = None
         if settings.webhook_log_enabled:
@@ -176,7 +199,8 @@ def create_app(
     )
     # Replaced by MessageStore when the lifespan starts, unless a processor was passed in.
     app.state.webhook_processor = webhook_processor or LoggingProcessor()
-    app.state.reply_sender = reply_sender or UnavailableSender()
+    # The lifespan fills this in with its SendService unless a sender was passed in.
+    app.state.reply_sender = reply_sender
     # Disabled until the lifespan has a database to write to (and stays so when
     # WEBHOOK_LOG_ENABLED is false).
     app.state.webhook_log = WebhookLog(None)

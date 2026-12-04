@@ -1,4 +1,4 @@
-"""Response bodies of the /v1 conversations, messages and media API (WIZ-11).
+"""Request and response bodies of the /v1 conversations, messages and media API (WIZ-11).
 
 Purpose:
     The JSON shapes the admin interface and the chatbot read. They describe stored data in
@@ -14,6 +14,7 @@ Contents:
     MessageError, MediaSummary, MessageOut, MessagePage: GET /v1/conversations/{id}/messages
         (MessageOut.reply and auto_reply: WIZ-40).
     MediaLink: GET /v1/media/{id}.
+    SendMessageIn, SendFailedOut: POST /v1/conversations/{id}/messages (WIZ-12).
     utc(dt): an aware UTC datetime (SQLite returns naive ones).
 """
 
@@ -213,3 +214,20 @@ class MediaLink(BaseModel):
     size_bytes: int | None
     url: str = Field(description="Signed URL; works without auth headers until expires_at.")
     expires_at: datetime
+
+
+class SendMessageIn(BaseModel):
+    """A text message to send to the conversation's customer (WIZ-12)."""
+
+    text: str = Field(
+        min_length=1,
+        max_length=4096,
+        description="The message text (WhatsApp allows up to 4096 characters).",
+    )
+
+
+class SendFailedOut(BaseModel):
+    """WhatsApp refused the message or could not be reached; it is stored as failed."""
+
+    detail: str
+    message: MessageOut

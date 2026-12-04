@@ -21,9 +21,10 @@ Purpose:
        at most once per chat per AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES (else skipped,
        fallback_cooldown). timeout / unavailable / admin down: retried with backoff up to
        AUTO_REPLY_MAX_ATTEMPTS, then the fallback (same cooldown) and the job is failed.
-    5. Sends through a ReplySender: WIZ-12's send service, which saves the outbound message
-       first (WIZ-28) and calls the Graph API. Until WIZ-12 merges the default sender refuses
-       (SendNotAvailable), so everything stays behind AUTO_REPLY_ENABLED=false.
+    5. Sends through a ReplySender: by default WIZ-12's SendService
+       (app.services.whatsapp_send), which saves the outbound message first (WIZ-28), checks
+       the 24-hour window and calls the Graph API. UnavailableSender, which refuses, is kept
+       for tests.
     6. After a sent reply, asks the admin to refresh the customer summary when due. A failed
        refresh never touches the job.
 
@@ -249,7 +250,7 @@ class SendNotAvailable(RuntimeError):
 
 
 class UnavailableSender:
-    """The default sender until WIZ-12 merges: it refuses, so jobs fail visibly."""
+    """A sender that refuses, so jobs fail visibly (tests; the app uses WIZ-12's SendService)."""
 
     async def send_reply(self, reply: OutgoingReply) -> uuid.UUID:
         """Refuse: sending replies needs the WIZ-12 send service."""

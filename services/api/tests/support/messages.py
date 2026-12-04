@@ -1,8 +1,8 @@
 """Arranging stored messages directly in the database.
 
 Purpose:
-    Status tests need outbound messages, which nothing in the API creates until the send API
-    (WIZ-12) exists.
+    Status tests need outbound messages with a known wamid. The send service (WIZ-12) makes
+    them too, but arranging rows directly keeps those tests independent of the Graph API fake.
 
 How it is used:
     await add_message(session, wa_message_id="wamid.X") inside a session; commit before the
