@@ -17,8 +17,15 @@ Purpose:
     messages since the summary was made, runs the "summarise" model (customer_summary) and
     stores the result (PUT /v1/contacts/{id}/summary); Edit sends the changed fields (PATCH,
     they become admin-edited so a refresh never overwrites them); Clear deletes it. Hidden
-    when CUSTOMER_SUMMARY_ENABLED is false. WIZ-12 will refresh it in the background after
-    each reply; until then the button is the way to fill it in.
+    when CUSTOMER_SUMMARY_ENABLED is false. Auto-replies (WIZ-40) also refresh it in the
+    background after each sent reply, when due.
+
+    Auto-replies (WIZ-40): an On/Off switch at the top of the chats list turns WhatsApp
+    auto-replies on or off for the whole business (PUT /v1/auto-replies; new businesses start
+    off, and AUTO_REPLY_ENABLED=false in services/api overrides it), and the details panel has
+    "Pause auto-replies for this chat" above Stage. Bot replies carry an "Auto-reply" tag and
+    customer messages that weren't answered say why. After each sent reply services/api asks
+    the admin to refresh the summary (routers/internal.py), with the same flow as Refresh.
 
 How it is used:
     main.create_app includes `router`. /chats/_rows and /chats/media/{media_id} are declared
@@ -27,7 +34,8 @@ How it is used:
 Contents:
     CHATS_PAGE_SIZE, MESSAGES_PAGE_SIZE: how many users and messages one page loads.
     router: GET /chats, /chats/_rows, /chats/media/{media_id}, /chats/{conversation_id},
-    /chats/{conversation_id}/_older, POST /chats/{conversation_id}/stage, and POST
+    /chats/{conversation_id}/_older, POST /chats/auto-replies, POST /chats/{conversation_id}/
+    auto-reply, POST /chats/{conversation_id}/stage, and POST
     /chats/{conversation_id}/summary/refresh, /summary (edit) and /summary/clear.
     parse_stage_form(form): the Stage form's values, checked.
     parse_summary_form(form, current): the summary Edit form's changed fields, checked.
@@ -47,7 +55,6 @@ from starlette.background import BackgroundTask
 
 from sqlalchemy import select
 
-from ..ai.registry import ModelConfigError
 from ..conversations import ConversationNotFound, ConversationsUnavailable, MediaNotReady
 from ..customer_summary import (
     FIELD_LABELS,
@@ -55,8 +62,7 @@ from ..customer_summary import (
     MAX_TEXT,
     CustomerSummary,
     SummaryConfig,
-    run_summariser,
-    turns_from_messages,
+    refresh_customer_summary,
 )
 from ..deps import current_user
 from ..models import AdminUser
@@ -78,6 +84,16 @@ SUMMARY_NOTICES = {
     "saved": "Summary saved.",
     "cleared": "Summary cleared.",
     "failed": "That didn't work, and the summary is unchanged. Try again in a minute.",
+}
+
+
+# What the page says after an auto-reply switch or pause (?auto_replies= / ?auto_reply=).
+AUTO_REPLY_NOTICES = {
+    "on": "Auto-replies are on.",
+    "off": "Auto-replies are off.",
+    "paused": "Auto-replies paused for this chat.",
+    "resumed": "Auto-replies resumed for this chat.",
+    "failed": "That didn't work. Try again in a minute.",
 }
 
 
@@ -153,6 +169,36 @@ def chats_media(request: Request, media_id: str, user: AdminUser = Depends(curre
     )
 
 
+def _safe_back(raw: str) -> str:
+    """A /chats path to return to after a form; anything else goes to /chats."""
+    path = str(raw or "")
+    if path.startswith("/chats") and not path.startswith("//") and "\\" not in path:
+        return path
+    return "/chats"
+
+
+@router.post("/chats/auto-replies", response_class=HTMLResponse)
+async def chats_auto_replies_submit(request: Request, user: AdminUser = Depends(current_user)):
+    """Turn the business's auto-replies on or off (WIZ-40), then show the page again."""
+    api_business = _api_business(request, user)
+    if api_business is None:
+        return HTMLResponse("Not found.", status_code=404)
+    form = await request.form()
+    enabled = str(form.get("enabled") or "") == "on"
+    back = _safe_back(str(form.get("next") or ""))
+    try:
+        request.app.state.conversations.set_auto_replies(
+            api_business, enabled, updated_by=user.id
+        )
+    except (ConversationNotFound, ConversationsUnavailable):
+        log.exception("auto-reply switch unavailable")
+        notice = "failed"
+    else:
+        notice = "on" if enabled else "off"
+    sep = "&" if "?" in back else "?"
+    return RedirectResponse(f"{back}{sep}auto_replies={notice}", status_code=303)
+
+
 @router.get("/chats/{conversation_id}", response_class=HTMLResponse)
 def chat_page(
     request: Request,
@@ -214,10 +260,19 @@ def chats_view(
         "summary_enabled": bool(request.app.state.settings.customer_summary_enabled),
         "summary_notice": SUMMARY_NOTICES.get(request.query_params.get("summary") or ""),
         "summary_labels": FIELD_LABELS,
+        "auto_replies": None,
+        "auto_replies_notice": AUTO_REPLY_NOTICES.get(
+            request.query_params.get("auto_replies") or ""
+        ),
+        "auto_reply_notice": AUTO_REPLY_NOTICES.get(request.query_params.get("auto_reply") or ""),
         **extra,
     }
     if api_business is None:
         return _chats_render(request, not_connected=True, **ctx)
+    try:
+        ctx["auto_replies"] = conversations.auto_replies(api_business)
+    except (ConversationNotFound, ConversationsUnavailable):
+        log.exception("auto-reply switch unavailable")
     try:
         ctx["page"] = conversations.conversations(api_business, q=q or None, limit=CHATS_PAGE_SIZE)
     except ConversationsUnavailable:
@@ -243,6 +298,31 @@ def chats_view(
     if ctx["summary_enabled"] and contact_id:
         ctx.update(_summary_context(request, api_business, contact_id, ctx["messages"]))
     return _chats_render(request, status_code, **ctx)
+
+
+@router.post("/chats/{conversation_id}/auto-reply", response_class=HTMLResponse)
+async def chat_auto_reply_submit(
+    request: Request, conversation_id: str, user: AdminUser = Depends(current_user)
+):
+    """Pause or resume auto-replies for this chat (WIZ-40), then show it again."""
+    api_business = _api_business(request, user)
+    if api_business is None:
+        return HTMLResponse("Not found.", status_code=404)
+    form = await request.form()
+    paused = str(form.get("paused") or "") == "1"
+    try:
+        request.app.state.conversations.set_auto_reply_paused(
+            api_business, conversation_id, paused
+        )
+    except ConversationNotFound:
+        return HTMLResponse("Conversation not found.", status_code=404)
+    except ConversationsUnavailable:
+        log.exception("auto-reply pause unavailable conversation_id=%s", conversation_id)
+        return RedirectResponse(
+            f"/chats/{conversation_id}?auto_reply=failed#details", status_code=303
+        )
+    notice = "paused" if paused else "resumed"
+    return RedirectResponse(f"/chats/{conversation_id}?auto_reply={notice}#details", status_code=303)
 
 
 class StageFormError(ValueError):
@@ -396,51 +476,16 @@ def chat_summary_refresh(
     if error:
         return error
     api_business, contact_id = target
-    conversations = request.app.state.conversations
-    config = SummaryConfig.from_settings(request.app.state.settings)
-    try:
-        stored = conversations.summary(api_business, contact_id)
-        previous = CustomerSummary.from_api(stored) if stored else None
-        through = previous.summarised_through_message_id if previous else None
-        items, _ = conversations.messages_since(
-            api_business, conversation_id, through, max_messages=SUMMARY_MAX_NEW_MESSAGES
-        )
-    except (ConversationNotFound, ConversationsUnavailable):
-        log.exception("summary refresh: API unavailable conversation_id=%s", conversation_id)
-        return _back(conversation_id, "failed")
-    if not items:
-        return _back(conversation_id, "current")
-    try:
-        llm = request.app.state.models.llm("summarise")
-    except ModelConfigError:
-        log.exception("summary refresh: no summarise model")
-        return _back(conversation_id, "failed")
-    outcome = run_summariser(
-        previous,
-        turns_from_messages(items),
-        llm=llm,
-        timeout=config.timeout_seconds,
-        through_message_id=items[-1].get("id"),
+    notice = refresh_customer_summary(
+        request.app.state.conversations,
+        request.app.state.models,
+        api_business,
+        conversation_id,
+        contact_id,
+        config=SummaryConfig.from_settings(request.app.state.settings),
+        max_messages=SUMMARY_MAX_NEW_MESSAGES,
     )
-    if outcome.status == "unchanged" and previous is None:
-        return _back(conversation_id, "current")
-    if outcome.status not in ("updated", "unchanged"):
-        return _back(conversation_id, "failed")
-    # "unchanged" (only business messages since) still moves the marker on, so they stop
-    # counting as new; the summary itself stays as it was.
-    summary = outcome.summary if outcome.changed else previous
-    try:
-        conversations.put_summary(
-            api_business,
-            contact_id,
-            summary.api_data(),
-            summarised_through_message_id=items[-1].get("id"),
-            model=summary.model,
-        )
-    except (ConversationNotFound, ConversationsUnavailable):
-        log.exception("summary refresh: store failed conversation_id=%s", conversation_id)
-        return _back(conversation_id, "failed")
-    return _back(conversation_id, "updated" if outcome.changed else "current")
+    return _back(conversation_id, notice)
 
 
 class SummaryFormError(ValueError):

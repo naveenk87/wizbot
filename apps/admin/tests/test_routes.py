@@ -11,7 +11,8 @@ How it is used:
 Contents:
     EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30,
     plus routes added on purpose since (the Knowledge page, WIZ-6; POST /theme, WIZ-31; the Ask page, WIZ-34;
-    the Chats Stage form, WIZ-39; the Chats summary actions, WIZ-38).
+    the Chats Stage form, WIZ-39; the Chats summary actions, WIZ-38; the auto-reply switch,
+    pause and internal endpoints, WIZ-40).
     test_route_list_unchanged, test_chats_static_paths_match_before_conversation_id,
     test_main_has_no_route_handlers.
 """
@@ -32,8 +33,10 @@ EXPECTED_ROUTES = [
     ("/chats", ("GET",), "chats_page"),
     ("/chats/_rows", ("GET",), "chats_rows"),
     ("/chats/media/{media_id}", ("GET",), "chats_media"),
+    ("/chats/auto-replies", ("POST",), "chats_auto_replies_submit"),  # WIZ-40
     ("/chats/{conversation_id}", ("GET",), "chat_page"),
     ("/chats/{conversation_id}/_older", ("GET",), "chat_older"),
+    ("/chats/{conversation_id}/auto-reply", ("POST",), "chat_auto_reply_submit"),  # WIZ-40
     ("/chats/{conversation_id}/stage", ("POST",), "chat_stage_submit"),  # WIZ-39
     ("/chats/{conversation_id}/summary/refresh", ("POST",), "chat_summary_refresh"),  # WIZ-38
     ("/chats/{conversation_id}/summary", ("POST",), "chat_summary_edit"),
@@ -55,6 +58,12 @@ EXPECTED_ROUTES = [
     ("/ask", ("POST",), "ask_submit"),
     ("/ask/{question_id}/rating", ("POST",), "ask_rating"),
     ("/api/ask", ("POST",), "api_ask"),
+    ("/internal/replies", ("POST",), "internal_reply"),  # WIZ-40
+    (
+        "/internal/contacts/{contact_id}/summary/refresh",
+        ("POST",),
+        "internal_summary_refresh",
+    ),
     ("/api/auth/signup", ("POST",), "api_signup"),
     ("/api/auth/login", ("POST",), "api_login"),
     ("/api/auth/logout", ("POST",), "api_logout"),

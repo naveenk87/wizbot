@@ -1,0 +1,17 @@
+{#- The business's auto-reply switch at the top of the chats list (WIZ-40): On/Off for every
+    WhatsApp chat of this business (PUT /v1/auto-replies). New businesses start off. When
+    services/api has AUTO_REPLY_ENABLED=false nothing is sent whatever this says, and the
+    switch says so. -#}
+{%- set on = auto_replies.enabled -%}
+<form class="auto-reply-switch" method="post" action="/chats/auto-replies" data-auto-replies>
+  <input type="hidden" name="next" value="{{ request.url.path }}">
+  <input type="hidden" name="enabled" value="{{ 'off' if on else 'on' }}">
+  <span class="auto-reply-label" id="auto-replies-label">Auto-replies</span>
+  <button type="submit" class="toggle{{ ' toggle-on' if on }}" role="switch" aria-checked="{{ 'true' if on else 'false' }}" aria-labelledby="auto-replies-label">
+    <span class="toggle-text">{{ 'On' if on else 'Off' }}</span>
+  </button>
+  {%- if not auto_replies.globally_enabled %}
+  <span class="muted auto-reply-global">Switched off for all businesses on the server</span>
+  {%- endif %}
+  {%- if auto_replies_notice %}<span class="auto-reply-notice" role="status">{{ auto_replies_notice }}</span>{% endif %}
+</form>

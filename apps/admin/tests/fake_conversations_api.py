@@ -15,7 +15,8 @@ Contents:
     /v1/conversations/{id}, /v1/conversations/{id}/messages, /v1/media/{id} and its content,
     and the customer stage routes GET/PUT /v1/contacts/{id}/stage and .../stage/events
     (WIZ-39; contact.stage in conversation items), and GET/PUT/PATCH/DELETE
-    /v1/contacts/{id}/summary (WIZ-38: PUT keeps admin-edited fields, PATCH marks them).
+    /v1/contacts/{id}/summary (WIZ-38: PUT keeps admin-edited fields, PATCH marks them), and
+    GET/PUT /v1/auto-replies and PUT /v1/conversations/{id}/auto-reply (WIZ-40).
 """
 
 from __future__ import annotations
@@ -53,6 +54,9 @@ class FakeConversationsApi:
         self.fail_summary = False  # only the summary routes return 500
         self.now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
         self._clock = BASE
+        self.auto_replies: dict[str, dict] = {}  # business -> switch (WIZ-40)
+        self.globally_enabled = True
+        self.fail_auto_reply = False  # only the auto-reply routes return 500
 
     def client(self) -> ConversationsClient:
         """A ConversationsClient that talks to this fake."""
@@ -136,6 +140,7 @@ class FakeConversationsApi:
             "id": conv["id"],
             "contact": {**contact, "stage": self._stage_out(contact["id"])["stage"]},
             "last_message_at": conv["last_message_at"],
+            "auto_reply_paused": bool(conv.get("auto_reply_paused")),
             "created_at": conv["created_at"],
             "last_message": (
                 {k: last[k] for k in ("id", "direction", "type", "text", "sent_at", "status")}
@@ -166,6 +171,18 @@ class FakeConversationsApi:
         if not business:
             return httpx.Response(401, json={"detail": "Missing X-Business-Id."})
         parts = path.strip("/").split("/")
+        if parts == ["v1", "auto-replies"]:
+            if self.fail_auto_reply:
+                return httpx.Response(500, json={"detail": "boom"})
+            if request.method == "PUT":
+                body = json.loads(request.content)
+                self.auto_replies[business] = {
+                    "enabled": body["enabled"], "updated_at": _iso(self.now),
+                    "updated_by": body.get("updated_by"),
+                }
+            row = self.auto_replies.get(business) or {
+                "enabled": False, "updated_at": None, "updated_by": None}
+            return httpx.Response(200, json={**row, "globally_enabled": self.globally_enabled})
         if parts[:2] == ["v1", "conversations"]:
             convs = [c for c in self.conversations.values() if c["business"] == business]
             if len(parts) == 2:
@@ -180,6 +197,12 @@ class FakeConversationsApi:
                 return httpx.Response(404, json={"detail": "Not found."})
             if len(parts) == 3:
                 return httpx.Response(200, json=self._item(conv))
+            if parts[3] == "auto-reply" and request.method == "PUT":
+                if self.fail_auto_reply:
+                    return httpx.Response(500, json={"detail": "boom"})
+                conv["auto_reply_paused"] = bool(json.loads(request.content)["paused"])
+                return httpx.Response(
+                    200, json={"conversation_id": conv["id"], "paused": conv["auto_reply_paused"]})
             if parts[3] == "messages":
                 msgs = list(self.messages[conv["id"]])
                 if params.get("order", "asc") == "desc":

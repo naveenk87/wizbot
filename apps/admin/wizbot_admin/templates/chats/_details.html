@@ -1,6 +1,7 @@
 {#- The user details panel (WIZ-27): a component of its own so more sections can be added.
-    Name and phone number, then .details-sections: the Stage section (WIZ-39) first, then the
-    Customer summary (WIZ-38); add new sections inside .details-sections. -#}
+    Name and phone number, then .details-sections: the auto-reply pause (WIZ-40), the Stage
+    section (WIZ-39), then the Customer summary (WIZ-38); add new sections inside
+    .details-sections. -#}
 <header class="pane-head">
   <a class="icon-btn details-close" href="#" aria-label="Close details">&times;</a>
   <h2 class="pane-title">Contact info</h2>
@@ -16,6 +17,7 @@
     </dl>
   </div>
   <div class="details-sections">
+    {%- if auto_replies %}{% include "chats/_auto_reply_pause.html" %}{% endif %}
     {%- if stages_enabled %}{% include "chats/_stage.html" %}{% endif %}
     {%- if summary_enabled %}{% include "chats/_summary.html" %}{% endif %}
   </div>

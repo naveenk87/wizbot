@@ -1,0 +1,16 @@
+{#- "Pause auto-replies for this chat" in the details panel (WIZ-40), above Stage
+    (PUT /v1/conversations/{id}/auto-reply). Paused chats get no auto-replies until resumed. -#}
+{%- set paused = conversation.auto_reply_paused -%}
+<section class="details-section auto-reply-section" aria-labelledby="auto-reply-heading" data-auto-reply-section>
+  <h3 class="details-section-title" id="auto-reply-heading">Auto-replies</h3>
+  <p class="auto-reply-state">
+    {%- if not auto_replies.enabled %}Off for this business.
+    {%- elif paused %}Paused for this chat.
+    {%- else %}On for this chat.{% endif %}
+  </p>
+  <form method="post" action="/chats/{{ conversation.id }}/auto-reply">
+    <input type="hidden" name="paused" value="{{ '0' if paused else '1' }}">
+    <button type="submit" class="btn btn-small">{{ 'Resume auto-replies for this chat' if paused else 'Pause auto-replies for this chat' }}</button>
+  </form>
+  {%- if auto_reply_notice %}<p class="stage-saved" role="status">{{ auto_reply_notice }}</p>{% endif %}
+</section>

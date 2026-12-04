@@ -6,7 +6,8 @@ Purpose:
     Chats page (WIZ-27), the Knowledge page's text and file limits (WIZ-6), and knowledge
     ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), the model
     registry and Ollama (WIZ-32), answers from the knowledge (WIZ-34), chat history (WIZ-36),
-    customer stages (WIZ-39) and customer summaries (WIZ-38), with a check that production has
+    customer stages (WIZ-39), customer summaries (WIZ-38) and the internal keys services/api
+    uses to ask for auto-replies (WIZ-40), with a check that production has
     a real session secret.
 
 How it is used:
@@ -18,7 +19,8 @@ Contents:
     Settings: the settings; from_env() reads them, validate() checks the session secret,
     effective_session_secret falls back to a development-only secret, and
     can_view_webhook_log(email) decides who sees the Webhook log page, and
-    api_business_id_for(business_id) maps an admin business to the API's business id.
+    api_business_id_for(business_id) maps an admin business to the API's business id, and
+    admin_business_id_for(api_business_id, business_ids) maps back (WIZ-40 auto-replies).
     parse_business_map(raw): reads CHATS_BUSINESS_MAP.
     model_overrides_from_env(environ): the MODEL_<KIND>_<TASK> variables (WIZ-32).
 """
@@ -150,6 +152,9 @@ class Settings:
     customer_summary_tokens: int = 300
     customer_summary_timeout_seconds: float = 30.0
     chat_history_messages_with_summary: int = 4
+    # Auto-replies (WIZ-40): keys services/api may send to /internal/... as a bearer token
+    # (its ADMIN_INTERNAL_KEY). Empty closes the internal endpoints (401). Never logged.
+    admin_internal_keys: tuple[str, ...] = field(default=(), repr=False)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -250,6 +255,9 @@ class Settings:
             chat_history_messages_with_summary=_int(
                 "CHAT_HISTORY_MESSAGES_WITH_SUMMARY", cls.chat_history_messages_with_summary
             ),
+            admin_internal_keys=tuple(
+                k.strip() for k in os.environ.get("ADMIN_INTERNAL_KEYS", "").split(",") if k.strip()
+            ),
         )
 
     def validate(self) -> None:
@@ -278,6 +286,22 @@ class Settings:
                 return api_id
         if self.app_env in DEV_ENVS and self.chats_fallback_business_id:
             return self.chats_fallback_business_id
+        return None
+
+    def admin_business_id_for(self, api_business_id: str, business_ids: list[str]) -> str | None:
+        """The admin business whose knowledge answers an API business's messages (WIZ-40),
+        the reverse of api_business_id_for. `business_ids` are the admin's businesses, used
+        only for the development fallback: when the API business is
+        chats_fallback_business_id and exactly one admin business exists, that one."""
+        for admin_id, api_id in self.chats_business_map:
+            if api_id == api_business_id:
+                return admin_id
+        if (
+            self.app_env in DEV_ENVS
+            and api_business_id == self.chats_fallback_business_id
+            and len(business_ids) == 1
+        ):
+            return business_ids[0]
         return None
 
     @property

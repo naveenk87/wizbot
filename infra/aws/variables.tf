@@ -316,3 +316,51 @@ variable "chat_history_messages_with_summary" {
   type        = number
   default     = 4
 }
+
+variable "auto_reply_enabled" {
+  description = "AUTO_REPLY_ENABLED (WIZ-40): the global kill switch for WhatsApp auto-replies. Keep false until WIZ-12 (sending) is deployed; each business also turns them on in Chats."
+  type        = bool
+  default     = false
+}
+
+variable "auto_reply_debounce_seconds" {
+  description = "AUTO_REPLY_DEBOUNCE_SECONDS (WIZ-40): how long a reply waits so a burst of messages gets one reply."
+  type        = number
+  default     = 5
+}
+
+variable "auto_reply_max_age_seconds" {
+  description = "AUTO_REPLY_MAX_AGE_SECONDS (WIZ-40): messages older than this (WhatsApp's timestamp) get no auto-reply."
+  type        = number
+  default     = 600
+}
+
+variable "auto_reply_max_attempts" {
+  description = "AUTO_REPLY_MAX_ATTEMPTS (WIZ-40): tries at an answer before the fallback text is sent."
+  type        = number
+  default     = 3
+}
+
+variable "auto_reply_max_per_conversation_per_hour" {
+  description = "AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR (WIZ-40): most auto-replies one chat gets in an hour."
+  type        = number
+  default     = 20
+}
+
+variable "auto_reply_fallback_text" {
+  description = "AUTO_REPLY_FALLBACK_TEXT (WIZ-40): sent when the knowledge base has no answer."
+  type        = string
+  default     = "Thanks for your message. I'll check with the team and get back to you shortly."
+}
+
+variable "auto_reply_fallback_cooldown_minutes" {
+  description = "AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES (WIZ-40): the fallback goes to one chat at most once in this time."
+  type        = number
+  default     = 60
+}
+
+variable "auto_reply_poll_interval_seconds" {
+  description = "AUTO_REPLY_POLL_INTERVAL_SECONDS (WIZ-40): how often the API's worker looks for due replies."
+  type        = number
+  default     = 1
+}
