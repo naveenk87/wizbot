@@ -1,5 +1,8 @@
 uvicorn[standard]>=0.54.0
 fastapi>=0.163.1,<1
+# FastAPI 0.165's telemetry calls get_logger() with the pre-1.46 signature; 1.46 breaks every
+# request (TypeError). Lift once FastAPI supports it.
+opentelemetry-api<1.46
 SQLAlchemy>=2.1.9,<3
 psycopg[binary]>=3.2
 argon2-cffi>=23.1
