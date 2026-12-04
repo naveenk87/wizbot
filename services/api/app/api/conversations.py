@@ -77,7 +77,9 @@ async def list_conversations(
         rows, next_cursor = await reader.list_conversations(limit=limit, cursor=cursor, query=q)
     except InvalidCursor as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    items = [ConversationOut.from_rows(r.conversation, r.contact, r.last_message) for r in rows]
+    items = [
+        ConversationOut.from_rows(r.conversation, r.contact, r.last_message, r.stage) for r in rows
+    ]
     return ConversationPage(items=items, next_cursor=next_cursor)
 
 
@@ -91,7 +93,7 @@ async def get_conversation(conversation_id: uuid.UUID, reader: Reader) -> Conver
     row = await reader.get_conversation(conversation_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-    return ConversationOut.from_rows(row.conversation, row.contact, row.last_message)
+    return ConversationOut.from_rows(row.conversation, row.contact, row.last_message, row.stage)
 
 
 @router.get(

@@ -82,6 +82,7 @@ async def test_lists_only_the_callers_conversations_newest_first(auth_client, db
         "id": first["contact"]["id"],
         "wa_id": "447700900002",
         "name": "Ben",
+        "stage": "enquirer",  # WIZ-39: no stage set yet
     }
     assert first["last_message_at"] == "2026-11-01T09:05:00Z"
     assert first["last_message"]["text"] == "latest"
