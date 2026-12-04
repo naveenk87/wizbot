@@ -280,3 +280,39 @@ variable "customer_stage_check_interval_seconds" {
   type        = number
   default     = 3600
 }
+
+variable "customer_summary_enabled" {
+  description = "CUSTOMER_SUMMARY_ENABLED (WIZ-38): keep a short summary of what each customer has told the business, show it on the Chats page and send it with answers. false turns all three off."
+  type        = bool
+  default     = true
+}
+
+variable "customer_summary_min_interval_seconds" {
+  description = "CUSTOMER_SUMMARY_MIN_INTERVAL_SECONDS (WIZ-38): the background refresh after a reply runs at most this often per customer."
+  type        = number
+  default     = 120
+}
+
+variable "customer_summary_tokens" {
+  description = "CUSTOMER_SUMMARY_TOKENS (WIZ-38): token budget of the customer summary block in the answer prompt."
+  type        = number
+  default     = 300
+}
+
+variable "customer_summary_timeout_seconds" {
+  description = "CUSTOMER_SUMMARY_TIMEOUT_SECONDS (WIZ-38): how long the summarise model may take."
+  type        = number
+  default     = 30
+}
+
+variable "customer_summary_retention_days" {
+  description = "CUSTOMER_SUMMARY_RETENTION_DAYS (WIZ-38): the API deletes a summary this many days after the customer was last seen. 0 keeps them forever."
+  type        = number
+  default     = 90
+}
+
+variable "chat_history_messages_with_summary" {
+  description = "CHAT_HISTORY_MESSAGES_WITH_SUMMARY (WIZ-38): earlier messages sent with an answer when a customer summary is sent too (instead of chat_history_messages)."
+  type        = number
+  default     = 4
+}

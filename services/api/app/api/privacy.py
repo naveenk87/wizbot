@@ -6,6 +6,7 @@ Purpose:
     the webhook (an ngrok tunnel in development, api.<domain> on AWS).
 
 How it is used:
+    The customer summary paragraph (WIZ-38) states CUSTOMER_SUMMARY_RETENTION_DAYS.
     Mounted through app.api.router. No auth, and left out of the OpenAPI schema because it's a
     page, not part of the API. The operator's name and contact email come from settings
     (PRIVACY_OPERATOR_NAME, PRIVACY_CONTACT_EMAIL) so no personal details live in the repository;
@@ -55,6 +56,12 @@ def render_privacy_policy(settings: Settings) -> str:
         if retention > 0
         else "Raw webhook deliveries are kept until they are deleted by the operator."
     )
+    days = settings.customer_summary_retention_days
+    summary_retention = (
+        f"It is deleted {days} days after your last message"
+        if days > 0
+        else "It is kept until it is deleted by the business or the operator"
+    )
     email = settings.privacy_contact_email.strip()
     contact = (
         f'<p>Questions or requests: <a href="mailto:{escape(email, quote=True)}">'
@@ -86,6 +93,10 @@ business that uses {operator} on WhatsApp.</p>
 other media.</li>
 <li>Delivery information from WhatsApp, such as when a message was sent, delivered or read.</li>
 </ul>
+<p>We also keep a short summary of what you tell the business about yourself and your stay,
+such as the name you give, the dates you mention, who is coming and any special requests, so
+replies don't have to ask again. {summary_retention}, and you can ask for it to be deleted at
+any time.</p>
 <p>We do not ask for passwords, payment card numbers or other sensitive details. Please don't
 send them in a chat.</p>
 

@@ -357,7 +357,7 @@ class TestNonTextMessages:
 
 
 class TestDetailsPanel:
-    """AC3: the name and phone number, then the sections (only Stage so far, WIZ-39)."""
+    """AC3: the name and phone number, then the sections (Stage, WIZ-39; summary, WIZ-38)."""
 
     def test_name_and_number_only(self, signed_in, api):
         cid = api.add_contact("default", "447700900001", "Ann")
@@ -369,7 +369,7 @@ class TestDetailsPanel:
         assert re.findall(r"<dt>([^<]+)</dt>", contact_info) == ["Name", "Phone number"]
         sections = details[details.index('class="details-sections"'):]
         assert re.findall(r'<section class="details-section ([\w-]+)', sections) == [
-            "stage-section"
+            "stage-section", "summary-section"
         ]
 
     def test_no_details_without_a_selection(self, signed_in, api):

@@ -11,6 +11,7 @@ from app.models.customer_stage import (
     CustomerStageKey,
     StageSource,
 )
+from app.models.customer_summary import CustomerSummary
 from app.models.messaging import (
     MEDIA_MESSAGE_TYPES,
     Contact,
@@ -40,6 +41,7 @@ __all__ = [
     "CustomerStage",
     "CustomerStageEvent",
     "CustomerStageKey",
+    "CustomerSummary",
     "DeliveryStatus",
     "Media",
     "MediaStatus",

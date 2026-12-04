@@ -54,6 +54,17 @@ locals {
     CUSTOMER_STAGE_CHECK_INTERVAL_SECONDS = tostring(var.customer_stage_check_interval_seconds)
   }
 
+  # Customer summaries (WIZ-38): the admin generates, shows and uses them now; the API keeps
+  # them, deletes them after the retention, and will refresh them after replies (WIZ-12).
+  customer_summary_environment = {
+    CUSTOMER_SUMMARY_ENABLED              = tostring(var.customer_summary_enabled)
+    CUSTOMER_SUMMARY_MIN_INTERVAL_SECONDS = tostring(var.customer_summary_min_interval_seconds)
+    CUSTOMER_SUMMARY_TOKENS               = tostring(var.customer_summary_tokens)
+    CUSTOMER_SUMMARY_TIMEOUT_SECONDS      = tostring(var.customer_summary_timeout_seconds)
+    CUSTOMER_SUMMARY_RETENTION_DAYS       = tostring(var.customer_summary_retention_days)
+    CHAT_HISTORY_MESSAGES_WITH_SUMMARY    = tostring(var.chat_history_messages_with_summary)
+  }
+
   api_environment = merge({
     APP_ENV        = var.environment
     LOG_LEVEL      = var.log_level
@@ -69,7 +80,7 @@ locals {
     MEDIA_S3_REGION       = var.region
     # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
     OLLAMA_BASE_URL = local.ollama_url
-  }, local.chat_history_environment, local.customer_stage_environment)
+  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment)
 
   api_secrets = merge(
     {
@@ -94,6 +105,7 @@ locals {
     local.model_environment,
     local.chat_history_environment,
     { CUSTOMER_STAGES_ENABLED = local.customer_stage_environment.CUSTOMER_STAGES_ENABLED },
+    local.customer_summary_environment,
   )
 
   admin_secrets = {

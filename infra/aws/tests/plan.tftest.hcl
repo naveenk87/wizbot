@@ -215,6 +215,11 @@ run "plan" {
   }
 
   assert {
+    condition     = alltrue([for env in [local.admin_environment, local.api_environment] : env.CUSTOMER_SUMMARY_ENABLED == "true" && env.CUSTOMER_SUMMARY_MIN_INTERVAL_SECONDS == "120" && env.CUSTOMER_SUMMARY_TOKENS == "300" && env.CUSTOMER_SUMMARY_TIMEOUT_SECONDS == "30" && env.CUSTOMER_SUMMARY_RETENTION_DAYS == "90" && env.CHAT_HISTORY_MESSAGES_WITH_SUMMARY == "4"])
+    error_message = "The admin and API must get the customer summary settings with their defaults (WIZ-38)."
+  }
+
+  assert {
     condition     = local.admin_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn && local.api_secrets.ANTHROPIC_API_KEY == aws_secretsmanager_secret.anthropic_api_key.arn
     error_message = "The admin and API must read ANTHROPIC_API_KEY from Secrets Manager, never from plain environment (WIZ-35)."
   }

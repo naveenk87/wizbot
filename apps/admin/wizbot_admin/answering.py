@@ -27,6 +27,17 @@ Purpose:
     summary lacks. No stage (the Ask page by default) leaves the prompt exactly as before; an
     unknown stage is answered as enquirer. The stage is never added to the retrieval query and
     nothing here writes it, so a customer saying "I've paid" changes nothing.
+    Customer summary (WIZ-38): the caller can pass the customer's summary as `customer` (a
+    customer_summary.CustomerSummary, or a dict with its fields; services/api stores it).
+    build_messages renders it as a compact <customer> block (non-empty fields, one line each)
+    in the final human message before the context chunks, so the system prompt stays the same
+    for every customer, within CUSTOMER_SUMMARY_TOKENS (other_details, then special_requests
+    items dropped from the end). With a summary the history window shrinks to
+    CHAT_HISTORY_MESSAGES_WITH_SUMMARY (4): the recent turns carry the follow-up and the
+    summary carries the long-lived facts. The summary is never added to the retrieval query
+    (personal details aren't embedded or searched), never a source for facts about the
+    business, and only the flag customer_summary_used is logged, never its text.
+    CUSTOMER_SUMMARY_ENABLED false ignores any summary passed in.
     Failures never raise: search unavailable, LLMError, an unknown model task and a timeout each
     come back as a status with a friendly message.
 
@@ -40,9 +51,9 @@ How it is used:
 
 Contents:
     STATUSES, MESSAGES, NO_ANSWER, SOURCES, RATINGS, TOP_K_RANGE: the result vocabulary.
-    AnswerConfig: top_k, min_score, context_tokens, timeout_seconds and the CHAT_HISTORY_*
-        settings (from Settings).
-    ChatTurn: one earlier message of the conversation (customer or business).
+    AnswerConfig: top_k, min_score, context_tokens, timeout_seconds, the CHAT_HISTORY_* and
+        CUSTOMER_SUMMARY_* settings (from Settings).
+    ChatTurn: one earlier message of the conversation (customer or business; from prompting).
     trim_history(history, ...), retrieval_query(question, history, turns): chat history helpers.
     SourceChunk: one chunk sent to the model, and whether the answer cited it.
     Answer: the result (status, text, sources, model, settings used, duration_ms).
@@ -54,16 +65,14 @@ Contents:
 
 from __future__ import annotations
 
-import concurrent.futures
 import logging
 import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from sqlalchemy import select
@@ -72,8 +81,10 @@ from sqlalchemy.orm import Session
 from . import knowledge as kb
 from .ai.llm import LLMError
 from .ai.registry import ModelConfigError, get_llm
+from .customer_summary import CustomerSummary, customer_block
 from .ingestion.embeddings import ApproxTokenizer
 from .models import KnowledgeQuestion
+from .prompting import THINK, ChatTurn, clean, invoke_with_timeout  # noqa: F401 (ChatTurn re-exported)
 from .stages import load_stage_prompt, missing_details, normalise_stage, stage_label
 
 if TYPE_CHECKING:
@@ -103,9 +114,7 @@ RATINGS = ("up", "down")
 TOP_K_RANGE = (1, 10)
 SNIPPET_CHARS = 240
 _CITATION = re.compile(r"\[(\d{1,2})\]")
-_THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
-# Tags the prompt uses; customer and chunk text can't open or close one.
-_CHUNK_TAG = re.compile(r"<\s*/?\s*(?:chunk|still_to_ask|customer|stage)", re.I)
+_THINK = THINK
 # Chat history turn roles, and the LangChain message role each is sent as.
 CHAT_ROLES = {"customer": "human", "business": "ai"}
 
@@ -127,12 +136,18 @@ class AnswerConfig:
     history_retrieval_turns: int = 1
     # Customer stages (WIZ-39): False ignores any stage passed in (no stage section).
     stages_enabled: bool = True
+    # Customer summary (WIZ-38): the history window when a summary is sent, the <customer>
+    # block's token budget, and False to ignore any summary passed in.
+    history_messages_with_summary: int = 4
+    summary_tokens: int = 300
+    summary_enabled: bool = True
 
     @classmethod
     def from_settings(cls, settings: Settings) -> AnswerConfig:
         """ANSWER_TOP_K, ANSWER_MIN_SCORE, ANSWER_CONTEXT_TOKENS, ANSWER_TIMEOUT_SECONDS and
         CHAT_HISTORY_MESSAGES, _TOKENS, _MAX_AGE_HOURS, _RETRIEVAL_TURNS and
-        CUSTOMER_STAGES_ENABLED."""
+        CUSTOMER_STAGES_ENABLED, CHAT_HISTORY_MESSAGES_WITH_SUMMARY, CUSTOMER_SUMMARY_TOKENS
+        and CUSTOMER_SUMMARY_ENABLED."""
         return cls(
             top_k=clamp_top_k(settings.answer_top_k),
             min_score=clamp_min_score(settings.answer_min_score),
@@ -143,20 +158,10 @@ class AnswerConfig:
             history_max_age_hours=max(0.0, settings.chat_history_max_age_hours),
             history_retrieval_turns=max(0, settings.chat_history_retrieval_turns),
             stages_enabled=settings.customer_stages_enabled,
+            history_messages_with_summary=max(0, settings.chat_history_messages_with_summary),
+            summary_tokens=max(0, settings.customer_summary_tokens),
+            summary_enabled=settings.customer_summary_enabled,
         )
-
-
-@dataclass(frozen=True)
-class ChatTurn:
-    """One earlier message of the customer's conversation: who sent it, its text, and when.
-
-    `role` is "customer" (an inbound message) or "business" (a reply we sent). services/api's
-    app.services.chat_history.ChatTurn has the same fields; either can be passed as history.
-    """
-
-    role: Literal["customer", "business"]
-    text: str
-    sent_at: datetime | None = None
 
 
 def clamp_top_k(value: int) -> int:
@@ -232,6 +237,8 @@ class Answer:
     retrieval_query: str | None = None
     # The customer stage the prompt was written for (WIZ-39), or None for no stage section.
     stage: str | None = None
+    # Whether a <customer> block (WIZ-38) was sent; the summary itself is never kept.
+    customer_summary_used: bool = False
     detail: str = field(default="", compare=False)  # internal reason, logged, never shown
 
     @property
@@ -261,6 +268,7 @@ class Answer:
             "retrieval_query": self.retrieval_query,
             "stage": self.stage,
             "stage_label": stage_label(self.stage) or None,
+            "customer_summary_used": self.customer_summary_used,
             "duration_ms": self.duration_ms,
         }
 
@@ -277,9 +285,9 @@ def load_prompt() -> dict[str, str]:
 
 
 def _clean(text: str) -> str:
-    """Text with anything that could open or close a <chunk>, <still_to_ask>, <customer> or
-    <stage> tag defused."""
-    return _CHUNK_TAG.sub(lambda m: m.group(0).replace("<", "‹"), text)
+    """Text with anything that could open or close one of the prompts' tags (<chunk>,
+    <customer>, <still_to_ask>, <stage>...) defused; see prompting.clean."""
+    return clean(text)
 
 
 def _label(s: SourceChunk) -> str:
@@ -338,16 +346,29 @@ def build_messages(
     history: Sequence[Any] = (),
     customer: Any = None,
     stage: str | None = None,
+    *,
+    customer_tokens: int = 300,
+    tokenizer: Tokenizer | None = None,
 ) -> list[tuple[str, str]]:
     """The grounded prompt: system rules (after the stage section, if any), the earlier chat
-    turns (customer as human, business as ai), then numbered <chunk> blocks and the question.
-    No history gives the two messages; no stage gives the system message exactly as before."""
+    turns (customer as human, business as ai), then the <customer> block (if there is a
+    summary), the numbered <chunk> blocks and the question. No history gives the two messages;
+    no stage gives the system message exactly as before; no summary gives the human message
+    exactly as before."""
     prompt = load_prompt()
+    block = customer_block(
+        CustomerSummary.coerce(customer), customer_tokens, tokenizer or ApproxTokenizer()
+    )
     context = "\n\n".join(
         f'<chunk n="{s.number}" source="{_label(s)}">\n{_clean(s.text.strip())}\n</chunk>'
         for s in sources
     )
-    user = prompt["user"].replace("{context}", context).replace("{question}", _clean(question))
+    user = (
+        prompt["user"]
+        .replace("{customer}", f"{block}\n\n" if block else "")
+        .replace("{context}", context)
+        .replace("{question}", _clean(question))
+    )
     system = prompt["system"].replace("{stage_instructions}", stage_section(stage, customer))
     return [("system", system), *_history_messages(history), ("human", user)]
 
@@ -443,15 +464,7 @@ def _is_no_answer(text: str) -> bool:
 
 def _invoke(llm: ChatModel, messages: list, timeout: float) -> str:
     """llm.invoke(messages) in a worker thread, raising TimeoutError after `timeout` seconds."""
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="answer")
-    try:
-        future = pool.submit(llm.invoke, messages)
-        try:
-            return future.result(timeout=timeout)
-        except concurrent.futures.TimeoutError as exc:
-            raise TimeoutError(f"no answer within {timeout:g}s") from exc
-    finally:
-        pool.shutdown(wait=False)  # a timed-out call finishes in the background
+    return invoke_with_timeout(llm, messages, timeout, name="answer")
 
 
 def answer_question(
@@ -482,7 +495,9 @@ def answer_question(
     `stage` is the customer's stage as stored in services/api (the caller loads it, like
     history); None means no stage section, an unknown key is answered as enquirer, and it is
     ignored when config.stages_enabled is False. `customer` is the WIZ-38 customer summary
-    (optional), used only for the enquirer's <still_to_ask> line.
+    (optional; the caller loads it): it is sent as the <customer> block, shrinks the history
+    window to config.history_messages_with_summary and feeds the enquirer's <still_to_ask>
+    line. It is ignored when config.summary_enabled is False.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
@@ -492,9 +507,12 @@ def answer_question(
     if tokenizer is None:
         embedder = getattr(retriever, "embedder", None)
         tokenizer = getattr(embedder, "tokenizer", None) or ApproxTokenizer()
+    if not config.summary_enabled:
+        customer = None
+    block = customer_block(CustomerSummary.coerce(customer), config.summary_tokens, tokenizer)
     turns = trim_history(
         history,
-        max_messages=config.history_messages,
+        max_messages=config.history_messages_with_summary if block else config.history_messages,
         max_tokens=config.history_tokens,
         tokenizer=tokenizer,
     )
@@ -509,6 +527,7 @@ def answer_question(
         history_count=len(turns),
         retrieval_query=query,
         stage=stage,
+        customer_summary_used=bool(block),
     )
 
     def done(**changes: Any) -> Answer:
@@ -540,7 +559,15 @@ def answer_question(
     except ModelConfigError as exc:
         return done(status="unavailable", sources=tuple(sources), detail=str(exc))
     base = replace(base, model=getattr(llm, "name", None))
-    messages = build_messages(question, sources, turns, customer=customer, stage=stage)
+    messages = build_messages(
+        question,
+        sources,
+        turns,
+        customer=customer,
+        stage=stage,
+        customer_tokens=config.summary_tokens,
+        tokenizer=tokenizer,
+    )
     try:
         reply = _invoke(llm, messages, config.timeout_seconds)
     except TimeoutError as exc:
@@ -587,6 +614,7 @@ def save_question(
         history_count=answer.history_count,
         retrieval_query=answer.retrieval_query,
         stage=answer.stage,
+        customer_summary_used=answer.customer_summary_used,
         duration_ms=answer.duration_ms,
     )
     db.add(row)
@@ -657,4 +685,5 @@ def answer_from_row(row: KnowledgeQuestion) -> Answer:
         history_count=row.history_count or 0,
         retrieval_query=row.retrieval_query,
         stage=row.stage,
+        customer_summary_used=bool(row.customer_summary_used),
     )

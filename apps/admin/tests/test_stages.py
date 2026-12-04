@@ -46,7 +46,8 @@ def system_of(messages) -> str:
 
 @dataclass
 class Summary:
-    """Stands in for WIZ-38's CustomerSummary (not built yet): fields by name."""
+    """Any object with the summary's field names works (WIZ-38's CustomerSummary is tested in
+    tests/test_customer_summary.py)."""
 
     name: str | None = None
     stay: str | None = None

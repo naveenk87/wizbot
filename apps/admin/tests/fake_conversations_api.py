@@ -14,7 +14,8 @@ Contents:
     FakeConversationsApi: seed data plus a mock transport serving GET /v1/conversations,
     /v1/conversations/{id}, /v1/conversations/{id}/messages, /v1/media/{id} and its content,
     and the customer stage routes GET/PUT /v1/contacts/{id}/stage and .../stage/events
-    (WIZ-39; contact.stage in conversation items).
+    (WIZ-39; contact.stage in conversation items), and GET/PUT/PATCH/DELETE
+    /v1/contacts/{id}/summary (WIZ-38: PUT keeps admin-edited fields, PATCH marks them).
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ class FakeConversationsApi:
         self.fail_stage = False  # only the stage routes return 500
         self.stages: dict[str, dict] = {}  # contact id -> stored stage (WIZ-39)
         self.stage_events: dict[str, list[dict]] = {}
+        self.summaries: dict[str, dict] = {}  # contact id -> stored summary (WIZ-38)
+        self.fail_summary = False  # only the summary routes return 500
         self.now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
         self._clock = BASE
 
@@ -182,6 +185,8 @@ class FakeConversationsApi:
                 if params.get("order", "asc") == "desc":
                     msgs.reverse()
                 return httpx.Response(200, json=self._page(msgs, params))
+        if parts[:2] == ["v1", "contacts"] and len(parts) == 4 and parts[3] == "summary":
+            return self._summary(request, parts[2], business)
         if parts[:2] == ["v1", "contacts"] and len(parts) >= 4 and parts[3] == "stage":
             if self.fail_stage:
                 return httpx.Response(500, json={"detail": "boom"})
@@ -214,3 +219,58 @@ class FakeConversationsApi:
                 "size_bytes": media["size_bytes"], "url": url, "expires_at": _iso(BASE),
             })
         return httpx.Response(404, json={"detail": "Not found."})
+
+    # ----- Customer summaries (WIZ-38) -----
+
+    FIELDS = ("name", "address", "travelling_from", "stay", "party", "special_requests",
+              "other_details", "language")
+
+    def contact_id(self, conversation_id: str) -> str:
+        """The contact id of a seeded conversation."""
+        return self.conversations[conversation_id]["contact"]["id"]
+
+    def set_summary(self, contact_id: str, data: dict, *, through: str | None = None,
+                    edited: list[str] | None = None, at: datetime | None = None) -> None:
+        """Store a summary directly, as the API would after a PUT."""
+        full = {f: ([] if f in ("special_requests", "other_details") else None)
+                for f in self.FIELDS}
+        full.update(data)
+        self.summaries[contact_id] = {
+            "data": full, "summarised_through_message_id": through,
+            "summarised_at": _iso(at or self.now), "model": "fake",
+            "admin_edited_fields": list(edited or []),
+            "created_at": _iso(self.now), "updated_at": _iso(self.now),
+        }
+
+    def _summary(self, request: httpx.Request, contact_id: str, business: str) -> httpx.Response:
+        if self.fail_summary:
+            return httpx.Response(500, json={"detail": "boom"})
+        owned = any(c["contact"]["id"] == contact_id and c["business"] == business
+                    for c in self.conversations.values())
+        if not owned:
+            return httpx.Response(404, json={"detail": "Contact not found"})
+        row = self.summaries.get(contact_id)
+        if request.method == "GET":
+            if row is None:
+                return httpx.Response(404, json={"detail": "No summary yet"})
+            return httpx.Response(200, json=row)
+        if request.method == "DELETE":
+            self.summaries.pop(contact_id, None)
+            return httpx.Response(204)
+        body = json.loads(request.content)
+        if request.method == "PUT":
+            edited = row["admin_edited_fields"] if row else []
+            data = dict(body["data"])
+            for f in edited:
+                data[f] = row["data"].get(f)
+            self.set_summary(contact_id, data, through=body.get("summarised_through_message_id"),
+                             edited=edited)
+            self.summaries[contact_id]["model"] = body.get("model")
+        else:  # PATCH
+            if row is None:
+                self.set_summary(contact_id, {})
+                row = self.summaries[contact_id]
+            row["data"].update(body)
+            row["admin_edited_fields"] += [f for f in self.FIELDS
+                                           if f in body and f not in row["admin_edited_fields"]]
+        return httpx.Response(200, json=self.summaries[contact_id])

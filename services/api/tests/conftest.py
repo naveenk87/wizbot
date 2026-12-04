@@ -10,8 +10,8 @@ How it is used:
     overrides `settings` to point the app at Postgres.
 
 Contents:
-    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite, no webhook log or
-    stage job, TEST_API_TOKEN as the service key).
+    make_settings(**overrides): test Settings (APP_ENV=test, in-memory SQLite, no webhook log,
+    stage job or summary clean-up, TEST_API_TOKEN as the service key).
     pytest_collection_modifyitems(...): mark tests/api as `api`; skip them without
     TEST_DATABASE_URL.
     settings, app, client: fixtures for the Settings, the app, and a TestClient running it.
@@ -45,6 +45,8 @@ def make_settings(**overrides) -> Settings:
         # The customer stage date job (WIZ-39) is off for the same reason; its tests call
         # advance_due directly.
         customer_stage_auto_advance=False,
+        # And the customer summary clean-up (WIZ-38); its tests call purge_expired directly.
+        customer_summary_retention_days=0,
         api_service_keys=TEST_API_TOKEN,
         media_url_secret="test-media-url-secret",
     )

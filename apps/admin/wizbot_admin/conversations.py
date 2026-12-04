@@ -18,7 +18,9 @@ Contents:
     MediaNotReady: the media file hasn't been downloaded yet (the API's 409).
     Page: one page of items plus the cursor for the next one.
     ConversationsClient: conversations(), conversation(), messages(), media(), open_media(),
-        and the customer stage calls stage(), set_stage(), stage_events() (WIZ-39).
+        the customer stage calls stage(), set_stage(), stage_events() (WIZ-39), and the
+        customer summary calls summary(), put_summary(), patch_summary(), delete_summary()
+        and messages_since() (WIZ-38).
     is_uuid(value): whether a path segment is a UUID, checked before it goes into an API URL.
 """
 
@@ -102,18 +104,27 @@ class ConversationsClient:
             raise ConversationsUnavailable(f"GET {path} returned invalid JSON") from exc
 
     def _put(self, business_id: str, path: str, body: dict[str, Any]) -> dict:
+        return self._send("PUT", business_id, path, body)
+
+    def _send(
+        self, method: str, business_id: str, path: str, body: dict[str, Any] | None = None
+    ) -> dict:
         try:
-            resp = self._http.put(path, json=body, headers={"X-Business-Id": business_id})
+            resp = self._http.request(
+                method, path, json=body, headers={"X-Business-Id": business_id}
+            )
         except httpx.HTTPError as exc:
             raise ConversationsUnavailable(str(exc)) from exc
         if resp.status_code == 404:
             raise ConversationNotFound(path)
+        if resp.status_code == 204:
+            return {}
         if resp.status_code != 200:
-            raise ConversationsUnavailable(f"PUT {path} returned {resp.status_code}")
+            raise ConversationsUnavailable(f"{method} {path} returned {resp.status_code}")
         try:
             return resp.json()
         except ValueError as exc:
-            raise ConversationsUnavailable(f"PUT {path} returned invalid JSON") from exc
+            raise ConversationsUnavailable(f"{method} {path} returned invalid JSON") from exc
 
     def conversations(
         self, business_id: str, cursor: str | None = None, q: str | None = None, limit: int = 30
@@ -189,6 +200,81 @@ class ConversationsClient:
             raise ConversationNotFound(contact_id)
         data = self._get(business_id, f"/v1/contacts/{contact_id}/stage/events")
         return list(data.get("items") or [])
+
+    def messages_since(
+        self,
+        business_id: str,
+        conversation_id: str,
+        after_message_id: str | None,
+        max_messages: int = 200,
+        page_size: int = 50,
+    ) -> tuple[list[dict], bool]:
+        """The messages after `after_message_id` (all when None), oldest first, at most
+        `max_messages` (the newest ones), and whether that is all of them.
+
+        Pages back from the newest message until it meets `after_message_id`. When that
+        message isn't found within `max_messages`, the newest `max_messages` are returned
+        with False.
+        """
+        found: list[dict] = []
+        cursor = None
+        while len(found) < max_messages:
+            page = self.messages(business_id, conversation_id, cursor=cursor, limit=page_size)
+            for item in reversed(page.items):  # newest first
+                if after_message_id and item.get("id") == after_message_id:
+                    found.reverse()
+                    return found, True
+                found.append(item)
+            if not page.next_cursor:
+                found.reverse()
+                return found[-max_messages:], after_message_id is None
+            cursor = page.next_cursor
+        found.reverse()
+        return found[-max_messages:], False
+
+    # ----- Customer summaries (WIZ-38) -----
+
+    def summary(self, business_id: str, contact_id: str) -> dict | None:
+        """The contact's stored summary ({data, summarised_through_message_id, summarised_at,
+        model, admin_edited_fields, ...}), or None when there is none yet."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        try:
+            return self._get(business_id, f"/v1/contacts/{contact_id}/summary")
+        except ConversationNotFound:
+            return None
+
+    def put_summary(
+        self,
+        business_id: str,
+        contact_id: str,
+        data: dict[str, Any],
+        summarised_through_message_id: str | None = None,
+        model: str | None = None,
+        summarised_at: str | None = None,
+    ) -> dict:
+        """Store a generated summary; the API keeps admin-edited fields. Returns it."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        body = {
+            "data": data,
+            "summarised_through_message_id": summarised_through_message_id,
+            "model": model,
+            "summarised_at": summarised_at,
+        }
+        return self._send("PUT", business_id, f"/v1/contacts/{contact_id}/summary", body)
+
+    def patch_summary(self, business_id: str, contact_id: str, changes: dict[str, Any]) -> dict:
+        """Apply an admin's corrections (they become admin-edited). Returns the summary."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        return self._send("PATCH", business_id, f"/v1/contacts/{contact_id}/summary", changes)
+
+    def delete_summary(self, business_id: str, contact_id: str) -> None:
+        """Clear the contact's summary."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        self._send("DELETE", business_id, f"/v1/contacts/{contact_id}/summary")
 
     def open_media(self, url: str) -> httpx.Response:
         """Start streaming a media file the API serves itself (local storage).
