@@ -5,6 +5,12 @@ Purpose:
     comes from the messaging API (WIZ-11) through app.state.conversations, scoped to the API
     business that settings.api_business_id_for maps the admin's business to.
 
+    The details panel's Stage section (WIZ-39) shows where the customer is in their journey
+    (enquirer, booked guest, current occupant, past guest), the business's confirmed stay
+    dates, who changed it and when, and a form that sets it through PUT /v1/contacts/{id}/stage.
+    It is hidden when CUSTOMER_STAGES_ENABLED is false. Only the admin (here) and the API's
+    date job change a stage; nothing the customer writes does.
+
 How it is used:
     main.create_app includes `router`. /chats/_rows and /chats/media/{media_id} are declared
     before /chats/{conversation_id} so they match first; keep that order.
@@ -12,22 +18,27 @@ How it is used:
 Contents:
     CHATS_PAGE_SIZE, MESSAGES_PAGE_SIZE: how many users and messages one page loads.
     router: GET /chats, /chats/_rows, /chats/media/{media_id}, /chats/{conversation_id},
-    /chats/{conversation_id}/_older.
+    /chats/{conversation_id}/_older, POST /chats/{conversation_id}/stage.
+    parse_stage_form(form): the Stage form's values, checked.
     chats_view(request, user, conversation_id, q): build the full three-panel page.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import date
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
+from sqlalchemy import select
+
 from ..conversations import ConversationNotFound, ConversationsUnavailable, MediaNotReady
 from ..deps import current_user
 from ..models import AdminUser
+from ..stages import DATED_STAGES, STAGES
 from ..templating import render
 
 log = logging.getLogger("wizbot_admin")
@@ -146,11 +157,30 @@ def chat_older(
     return resp
 
 
-def chats_view(request: Request, user: AdminUser, conversation_id: str | None, q: str):
-    """The three-panel page: users list, the selected user's messages, and their details."""
+def chats_view(
+    request: Request,
+    user: AdminUser,
+    conversation_id: str | None,
+    q: str,
+    status_code: int = 200,
+    **extra,
+):
+    """The three-panel page: users list, the selected user's messages, and their details.
+
+    `extra` goes to the template (the Stage form's error and values after a failed save).
+    """
     conversations = request.app.state.conversations
     api_business = _api_business(request, user)
-    ctx: dict = {"q": q, "selected_id": conversation_id, "selected": None, "messages": None}
+    stages_on = bool(request.app.state.settings.customer_stages_enabled)
+    ctx: dict = {
+        "q": q,
+        "selected_id": conversation_id,
+        "selected": None,
+        "messages": None,
+        "stages_enabled": stages_on,
+        "stage_saved": request.query_params.get("stage") == "saved",
+        **extra,
+    }
     if api_business is None:
         return _chats_render(request, not_connected=True, **ctx)
     try:
@@ -172,4 +202,98 @@ def chats_view(request: Request, user: AdminUser, conversation_id: str | None, q
         log.exception("conversations API unavailable conversation_id=%s", conversation_id)
         ctx["selected"] = ctx["messages"] = None
         return _chats_render(request, 503, chat_unavailable=True, **ctx)
-    return _chats_render(request, **ctx)
+    contact_id = (ctx["selected"].get("contact") or {}).get("id")
+    if stages_on and contact_id:
+        ctx.update(_stage_context(request, user, api_business, contact_id))
+    return _chats_render(request, status_code, **ctx)
+
+
+class StageFormError(ValueError):
+    """A Stage form value the admin needs to fix."""
+
+
+def parse_stage_form(form) -> dict:
+    """{stage, check_in, check_out} from the Stage form, dates as ISO strings or None.
+
+    Dates are kept only for the stages that use them (booked, staying, past); choosing
+    Enquirer clears them. Raises StageFormError for an unknown stage, a bad date, or a
+    check-out before the check-in.
+    """
+    stage = str(form.get("stage") or "").strip()
+    if stage not in STAGES:
+        raise StageFormError("Choose a stage.")
+    dates: dict[str, str | None] = {}
+    for name, label in (("check_in", "check-in"), ("check_out", "check-out")):
+        raw = str(form.get(name) or "").strip()
+        try:
+            dates[name] = date.fromisoformat(raw).isoformat() if raw else None
+        except ValueError as exc:
+            raise StageFormError(f"Enter the {label} date as a date, like 2027-03-12.") from exc
+    if stage not in DATED_STAGES:
+        dates = {"check_in": None, "check_out": None}
+    if dates["check_in"] and dates["check_out"] and dates["check_out"] < dates["check_in"]:
+        raise StageFormError("Check-out can't be before check-in.")
+    return {"stage": stage, **dates}
+
+
+@router.post("/chats/{conversation_id}/stage", response_class=HTMLResponse)
+async def chat_stage_submit(
+    request: Request, conversation_id: str, user: AdminUser = Depends(current_user)
+):
+    """Save the Stage form, then show the chat again (or the form with its error)."""
+    conversations = request.app.state.conversations
+    api_business = _api_business(request, user)
+    if api_business is None or not request.app.state.settings.customer_stages_enabled:
+        return HTMLResponse("Not found.", status_code=404)
+    form = await request.form()
+    try:
+        conversation = conversations.conversation(api_business, conversation_id)
+    except ConversationNotFound:
+        return HTMLResponse("Conversation not found.", status_code=404)
+    except ConversationsUnavailable:
+        log.exception("conversations API unavailable conversation_id=%s", conversation_id)
+        return HTMLResponse("Chats are unavailable right now.", status_code=503)
+    try:
+        values = parse_stage_form(form)
+    except StageFormError as e:
+        kept = {k: str(form.get(k) or "") for k in ("stage", "check_in", "check_out")}
+        return chats_view(
+            request, user, conversation_id, "", status_code=422, stage_error=str(e),
+            stage_form=kept,
+        )
+    try:
+        conversations.set_stage(
+            api_business, conversation["contact"]["id"], changed_by=user.id, **values
+        )
+    except ConversationNotFound:
+        return HTMLResponse("Conversation not found.", status_code=404)
+    except ConversationsUnavailable:
+        log.exception("stage API unavailable conversation_id=%s", conversation_id)
+        return chats_view(
+            request, user, conversation_id, "", status_code=503,
+            stage_error="The stage couldn't be saved. Try again in a minute.",
+        )
+    return RedirectResponse(f"/chats/{conversation_id}?stage=saved#details", status_code=303)
+
+
+def _stage_context(request: Request, user: AdminUser, api_business: str, contact_id: str) -> dict:
+    """The Stage section's data: the stage, its history and the admins who changed it."""
+    conversations = request.app.state.conversations
+    try:
+        stage = conversations.stage(api_business, contact_id)
+        events = conversations.stage_events(api_business, contact_id)
+    except (ConversationNotFound, ConversationsUnavailable):
+        log.exception("stage API unavailable")
+        return {"stage_unavailable": True}
+    ids = {e.get("changed_by") for e in events} | {stage.get("changed_by")}
+    ids.discard(None)
+    admins: dict[str, str] = {}
+    if ids:
+        with request.app.state.session_factory() as db:
+            rows = db.execute(
+                select(AdminUser.id, AdminUser.email).where(
+                    AdminUser.id.in_(ids), AdminUser.business_id == user.business_id
+                )
+            )
+            admins = {row.id: row.email for row in rows}
+    return {"stage": stage, "stage_events": events, "stage_admins": admins}

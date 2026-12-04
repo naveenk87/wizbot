@@ -45,6 +45,15 @@ locals {
     CHAT_HISTORY_RETRIEVAL_TURNS = tostring(var.chat_history_retrieval_turns)
   }
 
+  # Customer stages (WIZ-39): the admin reads CUSTOMER_STAGES_ENABLED; the API also runs the
+  # date job that moves booked guests on.
+  customer_stage_environment = {
+    CUSTOMER_STAGES_ENABLED               = tostring(var.customer_stages_enabled)
+    CUSTOMER_STAGE_AUTO_ADVANCE           = tostring(var.customer_stage_auto_advance)
+    CUSTOMER_STAGE_TIMEZONE               = var.customer_stage_timezone
+    CUSTOMER_STAGE_CHECK_INTERVAL_SECONDS = tostring(var.customer_stage_check_interval_seconds)
+  }
+
   api_environment = merge({
     APP_ENV        = var.environment
     LOG_LEVEL      = var.log_level
@@ -60,7 +69,7 @@ locals {
     MEDIA_S3_REGION       = var.region
     # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
     OLLAMA_BASE_URL = local.ollama_url
-  }, local.chat_history_environment)
+  }, local.chat_history_environment, local.customer_stage_environment)
 
   api_secrets = merge(
     {
@@ -84,6 +93,7 @@ locals {
     },
     local.model_environment,
     local.chat_history_environment,
+    { CUSTOMER_STAGES_ENABLED = local.customer_stage_environment.CUSTOMER_STAGES_ENABLED },
   )
 
   admin_secrets = {

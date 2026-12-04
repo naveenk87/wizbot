@@ -19,6 +19,14 @@ Purpose:
     (oldest dropped first), sent as customer/business (human/ai) messages between the system
     rules and the final question, and the retrieval query becomes the previous customer turn(s)
     plus the question. With no history (the Ask page) prompt, query and results are as before.
+    Customer stages (WIZ-39): the caller can pass the customer's `stage` (enquirer, booked,
+    staying, past; services/api stores it and only the admin or the date job changes it). The
+    stage picks a section from ai/stages/<stage>.yaml that goes into the system message before
+    the shared rules, so tone and goal change but the grounding rules can't. For enquirers with
+    a customer summary (`customer`, WIZ-38) a <still_to_ask> line lists the details the
+    summary lacks. No stage (the Ask page by default) leaves the prompt exactly as before; an
+    unknown stage is answered as enquirer. The stage is never added to the retrieval query and
+    nothing here writes it, so a customer saying "I've paid" changes nothing.
     Failures never raise: search unavailable, LLMError, an unknown model task and a timeout each
     come back as a status with a friendly message.
 
@@ -38,7 +46,8 @@ Contents:
     trim_history(history, ...), retrieval_query(question, history, turns): chat history helpers.
     SourceChunk: one chunk sent to the model, and whether the answer cited it.
     Answer: the result (status, text, sources, model, settings used, duration_ms).
-    load_prompt(), build_messages(question, sources, history): the grounded prompt.
+    load_prompt(), stage_section(stage, customer), build_messages(question, sources, history,
+        customer, stage): the grounded prompt.
     answer_question(...): the service. save_question, get_question, recent_questions,
     rate_question, answer_from_row: the knowledge_questions log.
 """
@@ -65,6 +74,7 @@ from .ai.llm import LLMError
 from .ai.registry import ModelConfigError, get_llm
 from .ingestion.embeddings import ApproxTokenizer
 from .models import KnowledgeQuestion
+from .stages import load_stage_prompt, missing_details, normalise_stage, stage_label
 
 if TYPE_CHECKING:
     from .ai.llm import ChatModel
@@ -94,7 +104,8 @@ TOP_K_RANGE = (1, 10)
 SNIPPET_CHARS = 240
 _CITATION = re.compile(r"\[(\d{1,2})\]")
 _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
-_CHUNK_TAG = re.compile(r"<\s*/?\s*chunk", re.I)
+# Tags the prompt uses; customer and chunk text can't open or close one.
+_CHUNK_TAG = re.compile(r"<\s*/?\s*(?:chunk|still_to_ask|customer|stage)", re.I)
 # Chat history turn roles, and the LangChain message role each is sent as.
 CHAT_ROLES = {"customer": "human", "business": "ai"}
 
@@ -114,11 +125,14 @@ class AnswerConfig:
     history_tokens: int = 1000
     history_max_age_hours: float = 24.0
     history_retrieval_turns: int = 1
+    # Customer stages (WIZ-39): False ignores any stage passed in (no stage section).
+    stages_enabled: bool = True
 
     @classmethod
     def from_settings(cls, settings: Settings) -> AnswerConfig:
         """ANSWER_TOP_K, ANSWER_MIN_SCORE, ANSWER_CONTEXT_TOKENS, ANSWER_TIMEOUT_SECONDS and
-        CHAT_HISTORY_MESSAGES, _TOKENS, _MAX_AGE_HOURS and _RETRIEVAL_TURNS."""
+        CHAT_HISTORY_MESSAGES, _TOKENS, _MAX_AGE_HOURS, _RETRIEVAL_TURNS and
+        CUSTOMER_STAGES_ENABLED."""
         return cls(
             top_k=clamp_top_k(settings.answer_top_k),
             min_score=clamp_min_score(settings.answer_min_score),
@@ -128,6 +142,7 @@ class AnswerConfig:
             history_tokens=max(0, settings.chat_history_tokens),
             history_max_age_hours=max(0.0, settings.chat_history_max_age_hours),
             history_retrieval_turns=max(0, settings.chat_history_retrieval_turns),
+            stages_enabled=settings.customer_stages_enabled,
         )
 
 
@@ -215,6 +230,8 @@ class Answer:
     # searched with: the question, plus the previous customer turn(s) when there was history.
     history_count: int = 0
     retrieval_query: str | None = None
+    # The customer stage the prompt was written for (WIZ-39), or None for no stage section.
+    stage: str | None = None
     detail: str = field(default="", compare=False)  # internal reason, logged, never shown
 
     @property
@@ -242,19 +259,26 @@ class Answer:
             "best_score": self.best_score,
             "history_count": self.history_count,
             "retrieval_query": self.retrieval_query,
+            "stage": self.stage,
+            "stage_label": stage_label(self.stage) or None,
             "duration_ms": self.duration_ms,
         }
 
 
 @lru_cache(maxsize=1)
 def load_prompt() -> dict[str, str]:
-    """The system and user templates from ai/answer_prompt.yaml."""
+    """The system, stage_section and user templates from ai/answer_prompt.yaml."""
     data = yaml.safe_load(PROMPT_FILE.read_text(encoding="utf-8"))
-    return {"system": data["system"].strip(), "user": data["user"].strip()}
+    return {
+        "system": data["system"].strip(),
+        "stage_section": data["stage_section"].strip(),
+        "user": data["user"].strip(),
+    }
 
 
 def _clean(text: str) -> str:
-    """Chunk text with anything that could open or close a <chunk> tag defused."""
+    """Text with anything that could open or close a <chunk>, <still_to_ask>, <customer> or
+    <stage> tag defused."""
     return _CHUNK_TAG.sub(lambda m: m.group(0).replace("<", "‹"), text)
 
 
@@ -283,18 +307,49 @@ def _history_messages(history: Sequence[Any]) -> list[tuple[str, str]]:
     return out
 
 
+def stage_section(stage: str | None, customer: Any = None) -> str:
+    """The stage's part of the system message ("" for no stage), ending in a blank line.
+
+    Filled from answer_prompt.yaml's stage_section with ai/stages/<stage>.yaml. Enquirers
+    with a customer summary get a <still_to_ask> line of the ask_for details it lacks (none
+    when nothing is missing); other stages never do.
+    """
+    if not stage:
+        return ""
+    stage_prompt = load_stage_prompt(stage)
+    still = ""
+    if stage == "enquirer":
+        missing = missing_details(customer, stage_prompt["ask_for"])
+        if missing:
+            still = f"<still_to_ask>{_clean(', '.join(missing))}</still_to_ask>"
+    section = (
+        load_prompt()["stage_section"]
+        .replace("{stage_label}", stage_prompt["label"])
+        .replace("{instructions}", stage_prompt["instructions"])
+        .replace("{still_to_ask}", still)
+    )
+    lines = [line for line in section.splitlines() if line.strip()]  # drops an empty still_to_ask
+    return "\n".join(lines).strip() + "\n\n"
+
+
 def build_messages(
-    question: str, sources: list[SourceChunk], history: Sequence[Any] = ()
+    question: str,
+    sources: list[SourceChunk],
+    history: Sequence[Any] = (),
+    customer: Any = None,
+    stage: str | None = None,
 ) -> list[tuple[str, str]]:
-    """The grounded prompt: system rules, the earlier chat turns (customer as human, business
-    as ai), then numbered <chunk> blocks and the question. No history gives the two messages."""
+    """The grounded prompt: system rules (after the stage section, if any), the earlier chat
+    turns (customer as human, business as ai), then numbered <chunk> blocks and the question.
+    No history gives the two messages; no stage gives the system message exactly as before."""
     prompt = load_prompt()
     context = "\n\n".join(
         f'<chunk n="{s.number}" source="{_label(s)}">\n{_clean(s.text.strip())}\n</chunk>'
         for s in sources
     )
-    user = prompt["user"].replace("{context}", context).replace("{question}", question)
-    return [("system", prompt["system"]), *_history_messages(history), ("human", user)]
+    user = prompt["user"].replace("{context}", context).replace("{question}", _clean(question))
+    system = prompt["system"].replace("{stage_instructions}", stage_section(stage, customer))
+    return [("system", system), *_history_messages(history), ("human", user)]
 
 
 def trim_history(
@@ -413,6 +468,8 @@ def answer_question(
     llm: ChatModel | None = None,
     tokenizer: Tokenizer | None = None,
     history: Sequence[Any] | None = None,
+    stage: str | None = None,
+    customer: Any = None,
 ) -> Answer:
     """Answer `question` from this business's knowledge, whole, in one result.
 
@@ -422,6 +479,10 @@ def answer_question(
     budget; by default the retriever's embedding tokenizer, else an approximate one.
     `history` is the conversation's earlier turns (ChatTurn, oldest first, without the message
     being answered); None or empty answers the question on its own, exactly as the Ask page.
+    `stage` is the customer's stage as stored in services/api (the caller loads it, like
+    history); None means no stage section, an unknown key is answered as enquirer, and it is
+    ignored when config.stages_enabled is False. `customer` is the WIZ-38 customer summary
+    (optional), used only for the enquirer's <still_to_ask> line.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
@@ -438,6 +499,7 @@ def answer_question(
         tokenizer=tokenizer,
     )
     query = retrieval_query(question, turns, config.history_retrieval_turns)
+    stage = normalise_stage(stage) if config.stages_enabled else None
     base = Answer(
         status="unavailable",
         question=question,
@@ -446,6 +508,7 @@ def answer_question(
         min_score=min_score,
         history_count=len(turns),
         retrieval_query=query,
+        stage=stage,
     )
 
     def done(**changes: Any) -> Answer:
@@ -477,7 +540,7 @@ def answer_question(
     except ModelConfigError as exc:
         return done(status="unavailable", sources=tuple(sources), detail=str(exc))
     base = replace(base, model=getattr(llm, "name", None))
-    messages = build_messages(question, sources, turns)
+    messages = build_messages(question, sources, turns, customer=customer, stage=stage)
     try:
         reply = _invoke(llm, messages, config.timeout_seconds)
     except TimeoutError as exc:
@@ -523,6 +586,7 @@ def save_question(
         best_score=answer.best_score,
         history_count=answer.history_count,
         retrieval_query=answer.retrieval_query,
+        stage=answer.stage,
         duration_ms=answer.duration_ms,
     )
     db.add(row)
@@ -592,4 +656,5 @@ def answer_from_row(row: KnowledgeQuestion) -> Answer:
         best_score=row.best_score,
         history_count=row.history_count or 0,
         retrieval_query=row.retrieval_query,
+        stage=row.stage,
     )

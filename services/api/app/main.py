@@ -3,7 +3,8 @@
 Purpose:
     Builds the WizBot API app: settings, JSON logging, routes, the database engine, the
     webhook's business resolver and background processor, the webhook call log with its
-    hourly purge of expired rows, and the signed media links of the conversations API.
+    hourly purge of expired rows, the hourly customer stage date job (WIZ-39), and the signed
+    media links of the conversations API.
 
 How it is used:
     uvicorn serves the module-level `app` (see the Makefile and Dockerfile). Tests call
@@ -34,6 +35,7 @@ from app.api.whatsapp import add_webhook_schemas
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.logging import RequestContextMiddleware, configure_logging
+from app.services.customer_stages import advance_loop
 from app.services.media import (
     GraphMediaClient,
     MediaDownloader,
@@ -108,11 +110,21 @@ def create_app(
                 purge_task = asyncio.create_task(
                     purge_loop(webhook_log, settings.webhook_log_purge_interval_seconds)
                 )
+        stage_task: asyncio.Task[None] | None = None
+        if settings.customer_stages_enabled and settings.customer_stage_auto_advance:
+            stage_task = asyncio.create_task(
+                advance_loop(
+                    app.state.sessionmaker,
+                    timezone=settings.customer_stage_timezone,
+                    interval_seconds=settings.customer_stage_check_interval_seconds,
+                )
+            )
         yield
-        if purge_task is not None:
-            purge_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await purge_task
+        for task in (purge_task, stage_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         await http.aclose()
         await engine.dispose()
 

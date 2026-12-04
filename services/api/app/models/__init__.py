@@ -4,6 +4,13 @@ Re-exports Base and the messaging models, so callers can write `from app.models 
 """
 
 from app.models.base import Base
+from app.models.customer_stage import (
+    STAGE_LABELS,
+    CustomerStage,
+    CustomerStageEvent,
+    CustomerStageKey,
+    StageSource,
+)
 from app.models.messaging import (
     MEDIA_MESSAGE_TYPES,
     Contact,
@@ -26,9 +33,13 @@ from app.models.webhook_log import (
 
 __all__ = [
     "MEDIA_MESSAGE_TYPES",
+    "STAGE_LABELS",
     "Base",
     "Contact",
     "Conversation",
+    "CustomerStage",
+    "CustomerStageEvent",
+    "CustomerStageKey",
     "DeliveryStatus",
     "Media",
     "MediaStatus",
@@ -38,6 +49,7 @@ __all__ = [
     "MessageStatusEvent",
     "ProcessingResult",
     "SignatureResult",
+    "StageSource",
     "StoredMessageType",
     "WebhookEvent",
     "WebhookEventType",

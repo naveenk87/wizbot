@@ -12,11 +12,14 @@ How it is used:
 Contents:
     SERVICE_KEY: the key the fake accepts.
     FakeConversationsApi: seed data plus a mock transport serving GET /v1/conversations,
-    /v1/conversations/{id}, /v1/conversations/{id}/messages, /v1/media/{id} and its content.
+    /v1/conversations/{id}, /v1/conversations/{id}/messages, /v1/media/{id} and its content,
+    and the customer stage routes GET/PUT /v1/contacts/{id}/stage and .../stage/events
+    (WIZ-39; contact.stage in conversation items).
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -42,6 +45,10 @@ class FakeConversationsApi:
         self.media: dict[str, dict] = {}
         self.requests: list[httpx.Request] = []
         self.fail = False  # every request returns 500
+        self.fail_stage = False  # only the stage routes return 500
+        self.stages: dict[str, dict] = {}  # contact id -> stored stage (WIZ-39)
+        self.stage_events: dict[str, list[dict]] = {}
+        self.now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
         self._clock = BASE
 
     def client(self) -> ConversationsClient:
@@ -95,12 +102,36 @@ class FakeConversationsApi:
 
     # ----- Serving -----
 
+    def set_stage(self, contact_id: str, stage: str, source: str = "admin",
+                  changed_by: str | None = None, check_in: str | None = None,
+                  check_out: str | None = None) -> None:
+        """Store a stage directly (as an admin or the schedule would), with its event."""
+        old = self.stages.get(contact_id, {}).get("stage", "enquirer")
+        self.stages[contact_id] = {
+            "stage": stage, "check_in": check_in, "check_out": check_out,
+            "changed_at": _iso(self.now), "changed_by": changed_by, "source": source,
+        }
+        if old != stage:
+            self.stage_events.setdefault(contact_id, []).insert(0, {
+                "id": str(uuid.uuid4()), "from_stage": old, "to_stage": stage,
+                "to_label": stage, "source": source, "changed_by": changed_by,
+                "at": _iso(self.now),
+            })
+
+    def _stage_out(self, contact_id: str) -> dict:
+        row = self.stages.get(contact_id) or {
+            "stage": "enquirer", "check_in": None, "check_out": None, "changed_at": None,
+            "changed_by": None, "source": None,
+        }
+        return {**row, "label": row["stage"]}
+
     def _item(self, conv: dict) -> dict:
         msgs = self.messages[conv["id"]]
         last = msgs[-1] if msgs else None
+        contact = conv["contact"]
         return {
             "id": conv["id"],
-            "contact": conv["contact"],
+            "contact": {**contact, "stage": self._stage_out(contact["id"])["stage"]},
             "last_message_at": conv["last_message_at"],
             "created_at": conv["created_at"],
             "last_message": (
@@ -151,6 +182,26 @@ class FakeConversationsApi:
                 if params.get("order", "asc") == "desc":
                     msgs.reverse()
                 return httpx.Response(200, json=self._page(msgs, params))
+        if parts[:2] == ["v1", "contacts"] and len(parts) >= 4 and parts[3] == "stage":
+            if self.fail_stage:
+                return httpx.Response(500, json={"detail": "boom"})
+            contact_id = parts[2]
+            owned = any(c["contact"]["id"] == contact_id and c["business"] == business
+                        for c in self.conversations.values())
+            if not owned:
+                return httpx.Response(404, json={"detail": "Contact not found"})
+            if len(parts) == 5 and parts[4] == "events":
+                return httpx.Response(200, json={"items": self.stage_events.get(contact_id, [])})
+            if request.method == "PUT":
+                body = json.loads(request.content)
+                if body["check_in"] and body["check_out"] and body["check_out"] < body["check_in"]:
+                    return httpx.Response(422, json={"detail": "check_out before check_in"})
+                current = self._stage_out(contact_id)
+                same = all(current[k] == body[k] for k in ("stage", "check_in", "check_out"))
+                if not same:
+                    self.set_stage(contact_id, body["stage"], "admin", body.get("changed_by"),
+                                   body["check_in"], body["check_out"])
+            return httpx.Response(200, json=self._stage_out(contact_id))
         if parts[:2] == ["v1", "media"] and len(parts) == 3:
             media = self.media.get(parts[2])
             if media is None or media["business"] != business:

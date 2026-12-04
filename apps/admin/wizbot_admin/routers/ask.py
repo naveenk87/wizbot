@@ -6,6 +6,8 @@ Purpose:
     business's recent questions. The answer comes from answering.answer_question, the same
     service WhatsApp replies will use, so it is never streamed. JSON POST /api/ask does the same
     for the page script and later tools. Everything is scoped to the signed-in admin's business.
+    "Answer as" (WIZ-39) previews the answer for a customer stage (enquirer, booked guest,
+    current occupant, past guest); the default, None, asks with no stage section, as before.
 
 How it is used:
     main.create_app includes `router` (via ROUTERS). Handlers read app.state.settings (ANSWER_*
@@ -26,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from .. import answering as ans
 from .. import knowledge as kb
+from ..stages import STAGE_LABELS, STAGES
 from ..deps import current_user, get_db
 from ..models import AdminUser
 from ..templating import render
@@ -90,7 +93,16 @@ def _parse(request: Request, fields) -> dict:
     if task not in _tasks(request):
         raise AskError("Choose one of the listed model tasks.", "model_task")
     out["model_task"] = task
+    raw = fields.get("stage")
+    stage = raw.strip() if isinstance(raw, str) else ""
+    if stage and stage not in STAGES:
+        raise AskError("Choose one of the listed customer stages, or None.", "stage")
+    out["stage"] = (stage or None) if _stages_on(request) else None
     return out
+
+
+def _stages_on(request: Request) -> bool:
+    return bool(request.app.state.settings.customer_stages_enabled)
 
 
 def _ask(request: Request, db: Session, user: AdminUser, parsed: dict):
@@ -105,6 +117,7 @@ def _ask(request: Request, db: Session, user: AdminUser, parsed: dict):
         min_score=parsed["min_score"],
         model_task=parsed["model_task"],
         registry=request.app.state.models,
+        stage=parsed.get("stage"),
     )
     row = ans.save_question(
         db, answer, business_id=user.business_id, source="admin", admin_user_id=user.id
@@ -129,6 +142,7 @@ def _page(
         "top_k": config.top_k,
         "min_score": config.min_score,
         "model_task": "answer",
+        "stage": "",
     }
     if answer is not None:
         defaults.update(
@@ -136,6 +150,7 @@ def _page(
             top_k=answer.top_k,
             min_score=answer.min_score,
             model_task=answer.model_task,
+            stage=answer.stage or "",
         )
     form = {**defaults, **(form or {})}
     customised = (
@@ -154,6 +169,8 @@ def _page(
         errors=errors or {},
         defaults=config,
         tasks=_tasks(request),
+        stages_enabled=_stages_on(request),
+        stage_labels=STAGE_LABELS,
         top_k_range=ans.TOP_K_RANGE,
         question_max=kb.QUESTION_MAX,
         settings_open=customised or bool(errors and set(errors) - {"question"}),
@@ -184,7 +201,8 @@ async def ask_submit(
     try:
         parsed = _parse(request, form)
     except AskError as e:
-        kept = {k: (form.get(k) or "") for k in ("question", "top_k", "min_score", "model_task")}
+        fields = ("question", "top_k", "min_score", "model_task", "stage")
+        kept = {k: (form.get(k) or "") for k in fields}
         kept["model_task"] = kept["model_task"] or "answer"
         return _page(request, db, user, 422, form=kept, errors={e.field: e.message})
     _, row = _ask(request, db, user, parsed)
@@ -218,7 +236,8 @@ async def ask_rating(
 async def api_ask(
     request: Request, db: Session = Depends(get_db), user: AdminUser = Depends(current_user)
 ):
-    """{"question": "...", "top_k"?, "min_score"?, "model_task"?} -> the whole answer, logged."""
+    """{"question": "...", "top_k"?, "min_score"?, "model_task"?, "stage"?} -> the whole
+    answer, logged. `stage` is a customer stage key (WIZ-39); missing or null means none."""
     try:
         body = await request.json()
     except ValueError:

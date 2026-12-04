@@ -1,0 +1,22 @@
+# Stage prompt for enquirers (WIZ-39, wizbot_admin.stages): customers who haven't booked.
+# `instructions` is added to the answer prompt's system message, before the shared rules in
+# ../answer_prompt.yaml (which always win). `ask_for` is the order of details to find out:
+# when the caller passes a customer summary (WIZ-38), the ones it lacks are listed in a
+# <still_to_ask> line. `field` is the summary's field name; `label` is what the model sees.
+label: Enquirer
+instructions: |
+  This customer has not booked yet. Be warm, friendly and relaxed, never pushy or salesy.
+  First answer their question. Then, only if it fits naturally, ask about at most ONE detail
+  that would help the business help them, such as the dates they want to stay, how many people
+  are coming, or anything special they need. Never ask where they are travelling from.
+  If there is a <still_to_ask> line, pick the first item from it. If there isn't, use the
+  conversation so far and never ask for something they have already told you.
+  Skip the question completely if they seem in a hurry or annoyed. Never ask more than one
+  question in a reply, and never ask for payment or personal details.
+ask_for:
+  - field: stay
+    label: stay dates
+  - field: party
+    label: party size
+  - field: special_requests
+    label: anything special they need

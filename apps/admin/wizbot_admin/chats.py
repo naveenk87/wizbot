@@ -17,11 +17,13 @@ Contents:
     status_label(message): the outbound delivery status label, or "" for inbound.
     parse_time(value), short_time(value), list_time(value, now), iso(value): timestamps.
     format_number(wa_id): a WhatsApp number with a leading "+".
+    ago(value, now): "just now", "5 minutes ago", "2 days ago" (the Stage section, WIZ-39).
+    nice_date(value): an ISO date as "12 Mar 2027".
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 TYPE_LABELS = {
@@ -133,3 +135,30 @@ def iso(value: str | datetime | None) -> str:
     """The timestamp as ISO 8601 UTC, for <time datetime="...">."""
     dt = parse_time(value)
     return dt.isoformat().replace("+00:00", "Z") if dt else ""
+
+
+def ago(value: str | datetime | None, now: datetime | None = None) -> str:
+    """How long ago a timestamp was, in words: "just now", "1 minute ago", "3 days ago"."""
+    dt = parse_time(value)
+    if dt is None:
+        return ""
+    seconds = int(((now or datetime.now(timezone.utc)) - dt).total_seconds())
+    if seconds < 60:
+        return "just now"
+    for size, unit in ((86400 * 365, "year"), (86400 * 30, "month"), (86400, "day"),
+                       (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            n = seconds // size
+            return f"{n} {unit}{'' if n == 1 else 's'} ago"
+    return "just now"
+
+
+def nice_date(value: str | date | None) -> str:
+    """An ISO date (2027-03-12) as "12 Mar 2027"; "" when missing or not a date."""
+    if not value:
+        return ""
+    try:
+        d = value if isinstance(value, date) else date.fromisoformat(str(value))
+    except ValueError:
+        return ""
+    return d.strftime("%-d %b %Y")

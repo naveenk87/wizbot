@@ -157,6 +157,8 @@ class KnowledgeQuestion(Base):
     # knowledge was searched with. The history text itself is never logged.
     history_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The customer stage the answer was written for (WIZ-39); null for no stage.
+    stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer)
     rating: Mapped[str | None] = mapped_column(String(8), nullable=True)  # up | down
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
@@ -168,6 +170,7 @@ ADDED_COLUMNS = {
     "knowledge_questions": {  # WIZ-36
         "history_count": "INTEGER",
         "retrieval_query": "TEXT",
+        "stage": "VARCHAR(16)",  # WIZ-39
     },
 }
 

@@ -133,6 +133,10 @@ class Settings:
     chat_history_tokens: int = 1000
     chat_history_max_age_hours: float = 24.0
     chat_history_retrieval_turns: int = 1
+    # Customer stages (WIZ-39): false sends no stage section in answer prompts, and hides the
+    # Stage section on the Chats panel and "Answer as" on the Ask page. The date job that
+    # moves stages on runs in services/api (CUSTOMER_STAGE_AUTO_ADVANCE and friends).
+    customer_stages_enabled: bool = True
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -220,6 +224,7 @@ class Settings:
             chat_history_retrieval_turns=_int(
                 "CHAT_HISTORY_RETRIEVAL_TURNS", cls.chat_history_retrieval_turns
             ),
+            customer_stages_enabled=_bool(os.environ.get("CUSTOMER_STAGES_ENABLED"), True),
         )
 
     def validate(self) -> None:

@@ -322,6 +322,7 @@ class TestExistingDatabase:
         assert add_missing_columns(engine) == [
             "knowledge_questions.history_count",
             "knowledge_questions.retrieval_query",
+            "knowledge_questions.stage",  # WIZ-39
         ]
         columns = {c["name"] for c in inspect(engine).get_columns("knowledge_questions")}
         assert {"history_count", "retrieval_query"} <= columns

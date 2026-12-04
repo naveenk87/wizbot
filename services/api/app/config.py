@@ -3,8 +3,8 @@
 Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
     WhatsApp Cloud API credentials, the webhook call log,
-    media storage, the conversations API's service keys, the privacy page and chat history
-    for answers.
+    media storage, the conversations API's service keys, the privacy page, chat history
+    for answers and the customer stage date job.
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -20,7 +20,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -94,6 +96,25 @@ class Settings(BaseSettings):
     chat_history_tokens: int = 1000
     chat_history_max_age_hours: float = 24.0
     chat_history_retrieval_turns: int = 1
+
+    # Customer stages (WIZ-39, app.services.customer_stages): an hourly job moves booked ->
+    # staying on the confirmed check-in date and on to past the day after check-out, by the
+    # date in CUSTOMER_STAGE_TIMEZONE. Either flag false turns the job off; the stage API
+    # keeps working. Same names as the admin's.
+    customer_stages_enabled: bool = True
+    customer_stage_auto_advance: bool = True
+    customer_stage_timezone: str = "Europe/London"
+    customer_stage_check_interval_seconds: int = 3600
+
+    @field_validator("customer_stage_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        """CUSTOMER_STAGE_TIMEZONE must be an IANA name, so a typo fails at start-up."""
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown timezone {value!r}") from exc
+        return value
 
     @property
     def service_keys(self) -> list[str]:

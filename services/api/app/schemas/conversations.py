@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
+from app.models.customer_stage import CustomerStageKey
 from app.models.messaging import (
     Contact,
     Conversation,
@@ -46,6 +47,10 @@ class ContactOut(BaseModel):
     id: uuid.UUID
     wa_id: str = Field(description="The customer's WhatsApp number, digits only.")
     name: str | None = Field(description="The customer's WhatsApp profile name, if known.")
+    stage: CustomerStageKey = Field(
+        default=CustomerStageKey.ENQUIRER,
+        description="Where the customer is in their journey (WIZ-39); enquirer by default.",
+    )
 
 
 class MessagePreview(BaseModel):
@@ -70,9 +75,13 @@ class ConversationOut(BaseModel):
 
     @classmethod
     def from_rows(
-        cls, conversation: Conversation, contact: Contact, last: Message | None
+        cls,
+        conversation: Conversation,
+        contact: Contact,
+        last: Message | None,
+        stage: CustomerStageKey | None = None,
     ) -> ConversationOut:
-        """Build from a conversation, its contact and its latest message."""
+        """Build from a conversation, its contact, its latest message and the contact's stage."""
         preview = None
         if last is not None:
             preview = MessagePreview(
@@ -85,7 +94,12 @@ class ConversationOut(BaseModel):
             )
         return cls(
             id=conversation.id,
-            contact=ContactOut(id=contact.id, wa_id=contact.wa_id, name=contact.profile_name),
+            contact=ContactOut(
+                id=contact.id,
+                wa_id=contact.wa_id,
+                name=contact.profile_name,
+                stage=stage or CustomerStageKey.ENQUIRER,
+            ),
             last_message_at=utc(conversation.last_message_at),
             last_message=preview,
             created_at=utc(conversation.created_at),

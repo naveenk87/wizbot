@@ -23,6 +23,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from . import chats
+from .stages import STAGE_LABELS, stage_label
 from .theme import THEME_LABELS, next_theme, theme_for
 from .webhook_log import pretty_json
 
@@ -39,8 +40,12 @@ for _name in (
     "list_time",
     "iso",
     "format_number",
+    "ago",
+    "nice_date",
 ):
     templates.env.filters[_name] = getattr(chats, _name)
+templates.env.filters["stage_label"] = stage_label  # WIZ-39
+templates.env.globals["stage_labels"] = STAGE_LABELS
 templates.env.globals["theme_labels"] = THEME_LABELS
 templates.env.globals["next_theme"] = next_theme
 

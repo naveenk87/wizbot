@@ -17,7 +17,8 @@ Contents:
     ConversationNotFound: no such conversation or media for this business (the API's 404).
     MediaNotReady: the media file hasn't been downloaded yet (the API's 409).
     Page: one page of items plus the cursor for the next one.
-    ConversationsClient: conversations(), conversation(), messages(), media(), open_media().
+    ConversationsClient: conversations(), conversation(), messages(), media(), open_media(),
+        and the customer stage calls stage(), set_stage(), stage_events() (WIZ-39).
     is_uuid(value): whether a path segment is a UUID, checked before it goes into an API URL.
 """
 
@@ -100,6 +101,20 @@ class ConversationsClient:
         except ValueError as exc:
             raise ConversationsUnavailable(f"GET {path} returned invalid JSON") from exc
 
+    def _put(self, business_id: str, path: str, body: dict[str, Any]) -> dict:
+        try:
+            resp = self._http.put(path, json=body, headers={"X-Business-Id": business_id})
+        except httpx.HTTPError as exc:
+            raise ConversationsUnavailable(str(exc)) from exc
+        if resp.status_code == 404:
+            raise ConversationNotFound(path)
+        if resp.status_code != 200:
+            raise ConversationsUnavailable(f"PUT {path} returned {resp.status_code}")
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise ConversationsUnavailable(f"PUT {path} returned invalid JSON") from exc
+
     def conversations(
         self, business_id: str, cursor: str | None = None, q: str | None = None, limit: int = 30
     ) -> Page:
@@ -138,6 +153,42 @@ class ConversationsClient:
         if not is_uuid(media_id):
             raise ConversationNotFound(media_id)
         return self._get(business_id, f"/v1/media/{quote(media_id)}")
+
+    # ----- Customer stages (WIZ-39) -----
+
+    def stage(self, business_id: str, contact_id: str) -> dict:
+        """The contact's stage: {stage, label, check_in, check_out, changed_at, changed_by,
+        source}; enquirer with nulls when the business never set one."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        return self._get(business_id, f"/v1/contacts/{contact_id}/stage")
+
+    def set_stage(
+        self,
+        business_id: str,
+        contact_id: str,
+        stage: str,
+        check_in: str | None = None,
+        check_out: str | None = None,
+        changed_by: str | None = None,
+    ) -> dict:
+        """Set the contact's stage and confirmed dates (ISO dates or None); returns the stage."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        body = {
+            "stage": stage,
+            "check_in": check_in,
+            "check_out": check_out,
+            "changed_by": changed_by,
+        }
+        return self._put(business_id, f"/v1/contacts/{contact_id}/stage", body)
+
+    def stage_events(self, business_id: str, contact_id: str) -> list[dict]:
+        """The contact's stage changes, newest first."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        data = self._get(business_id, f"/v1/contacts/{contact_id}/stage/events")
+        return list(data.get("items") or [])
 
     def open_media(self, url: str) -> httpx.Response:
         """Start streaming a media file the API serves itself (local storage).

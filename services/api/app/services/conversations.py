@@ -35,6 +35,7 @@ from sqlalchemy import ColumnElement, Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from app.models.customer_stage import CustomerStage, CustomerStageKey
 from app.models.messaging import Contact, Conversation, Media, Message
 from app.schemas.conversations import utc
 
@@ -89,11 +90,13 @@ def _like_pattern(text: str) -> str:
 
 @dataclass
 class ConversationRow:
-    """A conversation with its contact and latest message (None if it has none)."""
+    """A conversation with its contact, latest message (None if it has none) and the
+    contact's stage (WIZ-39; None when never set, which means enquirer)."""
 
     conversation: Conversation
     contact: Contact
     last_message: Message | None
+    stage: CustomerStageKey | None = None
 
 
 class ConversationReader:
@@ -103,7 +106,7 @@ class ConversationReader:
         self.session = session
         self.business_id = business_id
 
-    def _conversations(self) -> Select[Conversation, Contact, Message]:
+    def _conversations(self) -> Select[Conversation, Contact, Message, CustomerStageKey]:
         latest_message_id = (
             select(Message.id)
             .where(
@@ -116,7 +119,7 @@ class ConversationReader:
             .scalar_subquery()
         )
         return (
-            select(Conversation, Contact, Message)
+            select(Conversation, Contact, Message, CustomerStage.stage)
             .join(
                 Contact,
                 and_(
@@ -125,6 +128,13 @@ class ConversationReader:
                 ),
             )
             .outerjoin(Message, Message.id == latest_message_id)
+            .outerjoin(
+                CustomerStage,
+                and_(
+                    CustomerStage.business_id == Contact.business_id,
+                    CustomerStage.contact_id == Contact.id,
+                ),
+            )
             .where(Conversation.business_id == self.business_id)
         )
 
