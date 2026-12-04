@@ -351,7 +351,7 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `KNOWLEDGE_VECTOR_STORE` | No | `auto` | `auto` (pgvector on Postgres, else `sql`), `pgvector` or `sql` |
 | `MODELS_CONFIG` | No | the shipped `wizbot_admin/ai/default_models.yaml` | YAML file mapping tasks to models (see [Models](#models-wiz-32)) |
 | `MODEL_<KIND>_<TASK>` | No | none | Override one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct` |
-| `OLLAMA_BASE_URL` | No | `http://localhost:11434` (`http://ollama:11434` in compose) | Where Ollama listens |
+| `OLLAMA_BASE_URL` | No | `http://localhost:11434` (`http://ollama:11434` in compose when unset or empty) | Where Ollama listens; compose passes the `.env` value through |
 | `OLLAMA_TIMEOUT_SECONDS` | No | `120` | Timeout for each Ollama request (a 4B model on CPU is slow) |
 | `ANTHROPIC_API_KEY` | When a task uses `anthropic` | empty | Claude API key (WIZ-35). Never logged |
 | `ANTHROPIC_TIMEOUT_SECONDS` | No | `20` | Timeout for each Claude request; keep it below `ANSWER_TIMEOUT_SECONDS` |

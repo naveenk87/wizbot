@@ -90,8 +90,9 @@ services:
       API_SERVICE_KEY: ${API_SERVICE_KEY:-dev-admin-service-key}
       # Auto-replies (WIZ-40): keys the API may use for POST /internal/replies.
       ADMIN_INTERNAL_KEYS: ${ADMIN_INTERNAL_KEY:-dev-admin-internal-key}
-      # Models (WIZ-32): knowledge embeddings and the LLM run in the ollama service.
-      OLLAMA_BASE_URL: http://ollama:11434
+      # Models (WIZ-32): knowledge embeddings and the LLM run in the ollama service, unless
+      # OLLAMA_BASE_URL in .env points elsewhere (e.g. http://host.docker.internal:11434).
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       # Claude (WIZ-35): empty unless set in .env or the shell; only used by tasks switched to
       # anthropic with MODEL_LLM_<TASK>=anthropic:claude-haiku-5-5.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
