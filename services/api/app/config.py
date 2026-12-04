@@ -3,7 +3,7 @@
 Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
     WhatsApp Cloud API credentials, the webhook call log,
-    media storage and the conversations API's service keys.
+    media storage, the conversations API's service keys and the privacy page.
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     # don't work across instances. S3 links are presigned by S3 instead.
     media_url_secret: str = ""
     media_url_ttl_seconds: int = 300
+
+    # Public privacy policy at GET /privacy (WIZ-37), the Privacy Policy URL in the Meta app.
+    # Empty contact email leaves the page's email line out.
+    privacy_operator_name: str = "WizBot"
+    privacy_contact_email: str = ""
+    privacy_last_updated: str = "4 December 2026"
 
     @property
     def service_keys(self) -> list[str]:

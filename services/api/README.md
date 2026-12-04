@@ -11,7 +11,7 @@ services/api/
 │   ├── config.py      Settings from environment variables (pydantic-settings)
 │   ├── db.py          Async engine, session factory, get_session dependency
 │   ├── logging.py     JSON logging and the request ID middleware
-│   ├── api/           HTTP routes: /health, /webhooks/whatsapp, /v1 conversations and media
+│   ├── api/           HTTP routes: /health, /privacy, /webhooks/whatsapp, /v1 conversations and media
 │   ├── models/        SQLAlchemy models (Base has stable constraint naming)
 │   ├── schemas/       Pydantic payload schemas (WhatsApp webhook request model)
 │   └── services/      Business logic, kept out of the routes
