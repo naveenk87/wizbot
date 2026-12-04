@@ -436,6 +436,7 @@ class TestHelpers:
         assert chats.type_label({"type": "brand_new"}) == "Brand_new"
         assert chats.status_label({"direction": "inbound", "status": "received"}) == ""
         assert chats.status_label({"direction": "outbound", "status": "read"}) == "Read"
+        assert chats.status_label({"direction": "outbound", "status": "pending"}) == "Sending"
 
     def test_times(self):
         now = datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc)

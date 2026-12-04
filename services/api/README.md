@@ -103,11 +103,25 @@ Read-only routes for the admin interface and the chatbot, grouped under the `con
 | `GET /v1/conversations?limit=&cursor=&q=` | The business's conversations, newest last message first: contact (`wa_id`, `name`) and a preview of the latest message. `q` matches the number or name. |
 | `GET /v1/conversations/{id}` | One conversation, same shape. |
 | `GET /v1/conversations/{id}/messages?limit=&cursor=&order=asc\|desc` | Messages with direction, type, text, timestamps, status, delivery error and media summary. `asc` (default) is oldest first; `desc` gives a chat's latest page, then older ones. |
+| `POST /v1/conversations/{id}/messages` | Sends `{"text": "..."}` (1 to 4096 characters) to the customer (WIZ-12) and returns the stored message (`201`, status `sent`). `422` with type `outside_service_window` when the customer's last message is more than 24 hours old (nothing is stored or sent); `502` with the failed message when WhatsApp refuses it; `503` when WhatsApp isn't configured. See "Sending messages" below. |
 | `GET /v1/media/{id}` | A short-lived URL for a stored file (`MEDIA_URL_TTL_SECONDS`, default 300). S3 files get a presigned S3 URL; local files get a signed `/v1/media/{id}/content` link. `409` while the file isn't downloaded. |
 
 **Auth.** Callers send a key from `API_SERVICE_KEYS` as `Authorization: Bearer <key>` and the business they act for as `X-Business-Id`; missing or wrong values are `401`. The admin backend checks its own sign-in session, then calls the API server side. Every query is scoped to that business, so another business's conversation or media is a `404`.
 
 **Pagination.** `limit` is 1 to 200 (default 50). Each page has `next_cursor`; pass it back as `cursor` until it is `null`. Cursors are keyset positions on (timestamp, id), so pages never overlap, and a cursor only works for the list and order that produced it (`400` otherwise).
+
+## Sending messages (WIZ-12)
+
+`app/services/whatsapp_send.py` is the one way WizBot sends a message. `SendService.send_text(business_id, conversation_id, text)` is used by the route above and, through `send_reply`, by the auto-reply worker. Each send:
+
+1. Checks the conversation belongs to the business and that the customer wrote within `WHATSAPP_SERVICE_WINDOW_HOURS` (24, WhatsApp's customer service window). Outside it free-form text is refused before anything is stored; template messages are a later task.
+2. **Saves first** (WIZ-28's rule): inserts the outbound message with its text, status `pending` and no `wa_message_id`, and moves the conversation's `last_message_at`. So Chats shows what was attempted even if the call never answers.
+3. Calls `POST /{WHATSAPP_PHONE_NUMBER_ID}/messages` with `WHATSAPP_ACCESS_TOKEN`. HTTP 429, 5xx, Meta's rate-limit / unavailable codes (2, 4, 80007, 130429, 131016) and connection failures are retried up to `WHATSAPP_SEND_ATTEMPTS` (3) with backoff from `WHATSAPP_SEND_BACKOFF_SECONDS` (1s, doubling). A read timeout (`WHATSAPP_SEND_TIMEOUT_SECONDS`, 15) is not retried, because Meta may already have sent it.
+4. Stores the returned wamid and moves the row to `sent`; later status webhooks move it to `delivered` / `read`. A refused send keeps the row as `failed` with Meta's code and message (for example `131030` "Recipient phone number not in allowed list" on Meta's test number, or `131047` outside the window).
+
+A status webhook can arrive before step 4 is saved. When its wamid is unknown and the business has a `pending` send, the webhook processor looks again every 0.25s for up to `WHATSAPP_STATUS_MATCH_WAIT_SECONDS` (3) before giving up, so the status lands on the right row. Statuses for messages sent outside WizBot (the Meta page, WhatsApp Manager) are still ignored; showing a placeholder for those is the rest of WIZ-28.
+
+The access token is only ever put in the `Authorization` header: never logged, stored or put in an error. Logs carry ids and statuses, never the message text.
 
 ## Auto-replies (WIZ-40)
 
@@ -115,7 +129,7 @@ Every new inbound message gets a `reply_jobs` row in the same transaction as the
 
 For each job it skips (and records why) when auto-replies are off for the business or paused for the chat, the message has no text, it is older than `AUTO_REPLY_MAX_AGE_SECONDS`, a newer message in the same burst will answer it (`superseded`), or the chat reached `AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR`. Otherwise it builds the context here (the burst joined as the question, the stage, the summary and `recent_history`), asks the admin for the reply with `POST /internal/replies` (`ADMIN_BASE_URL`, `ADMIN_INTERNAL_KEY`), and sends the answer, or `AUTO_REPLY_FALLBACK_TEXT` for `no_answer` / `nothing_relevant` (once per chat per `AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES`). Timeouts and an unreachable admin are retried with backoff up to `AUTO_REPLY_MAX_ATTEMPTS`, then get the fallback. After a sent reply it asks the admin to refresh the customer summary. Logs carry ids and statuses, never message or reply text.
 
-Sending goes through a `ReplySender` (`create_app(reply_sender=...)`): WIZ-12's send service. Until that exists the default `UnavailableSender` refuses, so jobs fail visibly; keep `AUTO_REPLY_ENABLED=false` until then.
+Sending goes through a `ReplySender` (`create_app(reply_sender=...)`), by default WIZ-12's send service (below). Auto-replies still start off: set `AUTO_REPLY_ENABLED=true` and turn them on for the business on the admin's Chats page.
 
 | Route | What it does |
 | --- | --- |

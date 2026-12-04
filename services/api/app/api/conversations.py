@@ -3,8 +3,9 @@
 Purpose:
     Lets the admin interface and the chatbot read a business's stored WhatsApp conversations:
     the list (newest first, with the contact and a preview of the latest message, searchable by
-    number or name), one conversation, and its messages with status and media. Every route is
-    scoped to the caller's business; another business's conversation is a 404.
+    number or name), one conversation, and its messages with status and media; and send a text
+    reply into one (WIZ-12). Every route is scoped to the caller's business; another business's
+    conversation is a 404.
 
 How it is used:
     Mounted through app.api.router under the "conversations" OpenAPI tag. Callers authenticate
@@ -16,6 +17,8 @@ Contents:
     list_conversations(...): GET /v1/conversations.
     get_conversation(...): GET /v1/conversations/{conversation_id}.
     list_messages(...): GET /v1/conversations/{conversation_id}/messages.
+    send_message(...): POST /v1/conversations/{conversation_id}/messages (WIZ-12): send a text
+        reply through app.services.whatsapp_send.
 """
 
 from __future__ import annotations
@@ -23,18 +26,36 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import UNAUTHORIZED, Caller, require_caller
 from app.db import get_session
-from app.schemas.conversations import ConversationOut, ConversationPage, MessageOut, MessagePage
+from app.models.messaging import Message
+from app.schemas.conversations import (
+    ConversationOut,
+    ConversationPage,
+    MessageOut,
+    MessagePage,
+    SendFailedOut,
+    SendMessageIn,
+)
 from app.services.conversations import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
     ConversationReader,
     InvalidCursor,
     Order,
+)
+from app.services.whatsapp_send import (
+    ConversationNotFound,
+    InvalidText,
+    OutsideServiceWindow,
+    SendFailed,
+    SendService,
+    WhatsAppNotConfigured,
 )
 
 router = APIRouter(prefix="/v1/conversations", tags=["conversations"])
@@ -122,3 +143,72 @@ async def list_messages(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     items = [MessageOut.from_rows(*row) for row in rows]
     return MessagePage(items=items, next_cursor=next_cursor)
+
+
+_SEND_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {"description": "The body can't be parsed (not UTF-8 JSON)."},
+    422: {
+        "description": (
+            "Invalid body, or the customer's last message is outside WhatsApp's 24-hour "
+            "customer service window (type outside_service_window); nothing is sent."
+        )
+    },
+    502: {
+        "model": SendFailedOut,
+        "description": "WhatsApp refused the message or could not be reached; stored as failed.",
+    },
+    503: {"description": "WhatsApp is not connected for this business."},
+}
+
+
+@router.post(
+    "/{conversation_id}/messages",
+    response_model=MessageOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={**UNAUTHORIZED, **_NOT_FOUND, **_SEND_RESPONSES},
+)
+async def send_message(
+    conversation_id: uuid.UUID,
+    body: SendMessageIn,
+    request: Request,
+    caller: Annotated[Caller, Depends(require_caller)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> MessageOut | JSONResponse:
+    """Send a text message to the conversation's customer (internal: the chatbot, the admin).
+
+    The message is stored before the Graph API call and returned with its status: "sent" with
+    WhatsApp's id, after which status webhooks move it to delivered and read.
+    """
+    sender: SendService = request.app.state.send_service
+    try:
+        sent = await sender.send_text(caller.business_id, conversation_id, body.text)
+    except ConversationNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Conversation not found") from exc
+    except InvalidText as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=[{"loc": ["body", "text"], "msg": str(exc), "type": "invalid_text"}],
+        ) from exc
+    except OutsideServiceWindow as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=[
+                {
+                    "loc": ["path", "conversation_id"],
+                    "msg": str(exc),
+                    "type": "outside_service_window",
+                }
+            ],
+        ) from exc
+    except WhatsAppNotConfigured as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except SendFailed as exc:
+        failed = await session.get(Message, exc.message_id)
+        assert failed is not None
+        out = SendFailedOut(detail=str(exc), message=MessageOut.from_rows(failed, None))
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY, content=out.model_dump(mode="json")
+        )
+    message = await session.scalar(select(Message).where(Message.id == sent.message_id))
+    assert message is not None
+    return MessageOut.from_rows(message, None)
