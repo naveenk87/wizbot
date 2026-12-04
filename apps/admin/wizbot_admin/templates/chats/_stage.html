@@ -15,7 +15,7 @@
   {%- set form_stage = (stage_form.stage if stage_form else stage.stage) -%}
   <p class="stage-current">
     <span class="chip chip-stage chip-stage-{{ stage.stage }}" data-stage="{{ stage.stage }}">{{ stage.stage | stage_label }}</span>
-    {% if stage.changed_at %}<span class="muted stage-changed">Changed <time datetime="{{ stage.changed_at | iso }}" title="{{ stage.changed_at | short_time }}">{{ stage.changed_at | ago }}</time> {{ who(stage) }}</span>
+    {% if stage.changed_at %}<span class="muted stage-changed">Changed <span title="{{ stage.changed_at | short_time }} UTC">{{ stage.changed_at | ago }}</span> {{ who(stage) }}</span>
     {% else %}<span class="muted stage-changed">Not set yet</span>{% endif %}
   </p>
   {% if stage.check_in or stage.check_out %}
