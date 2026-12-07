@@ -19,6 +19,8 @@ Contents:
     list_messages(...): GET /v1/conversations/{conversation_id}/messages.
     send_message(...): POST /v1/conversations/{conversation_id}/messages (WIZ-12): send a text
         reply through app.services.whatsapp_send.
+    put_ai_history(...): PUT /v1/conversations/{conversation_id}/ai-history (WIZ-43): clear or
+        restore the chat history the answer prompt gets; messages are kept.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ from app.api.auth import UNAUTHORIZED, Caller, require_caller
 from app.db import get_session
 from app.models.messaging import Message
 from app.schemas.conversations import (
+    AiHistoryIn,
+    AiHistoryOut,
     ConversationOut,
     ConversationPage,
     MessageOut,
@@ -42,6 +46,7 @@ from app.schemas.conversations import (
     SendFailedOut,
     SendMessageIn,
 )
+from app.services import chat_history
 from app.services.conversations import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -212,3 +217,40 @@ async def send_message(
     message = await session.scalar(select(Message).where(Message.id == sent.message_id))
     assert message is not None
     return MessageOut.from_rows(message, None)
+
+
+@router.put(
+    "/{conversation_id}/ai-history",
+    response_model=AiHistoryOut,
+    responses={
+        **UNAUTHORIZED,
+        **_NOT_FOUND,
+        400: {"description": "The body can't be parsed (not UTF-8 JSON)."},
+    },
+)
+async def put_ai_history(
+    conversation_id: uuid.UUID,
+    body: AiHistoryIn,
+    caller: Annotated[Caller, Depends(require_caller)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> AiHistoryOut:
+    """Clear (cleared true) or restore (false) the conversation's AI history (WIZ-43).
+
+    Clearing sets the cutoff to now: auto-replies then get no chat history from before it, and
+    the next reply counts as the first (welcome line). Messages stay stored and listed, and
+    the customer summary is kept.
+    """
+    clearer = chat_history.HistoryClearer(session, caller.business_id)
+    try:
+        result = await clearer.set(
+            conversation_id,
+            cleared=body.cleared,
+            changed_by=body.changed_by,
+        )
+    except chat_history.ConversationNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Conversation not found") from exc
+    return AiHistoryOut(
+        conversation_id=result.conversation_id,
+        history_cleared_at=result.history_cleared_at,
+        history_cleared_by=result.history_cleared_by,
+    )

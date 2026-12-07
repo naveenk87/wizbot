@@ -15,6 +15,7 @@ Contents:
         (MessageOut.reply and auto_reply: WIZ-40).
     MediaLink: GET /v1/media/{id}.
     SendMessageIn, SendFailedOut: POST /v1/conversations/{id}/messages (WIZ-12).
+    AiHistoryIn, AiHistoryOut: PUT /v1/conversations/{id}/ai-history (WIZ-43).
     utc(dt): an aware UTC datetime (SQLite returns naive ones).
 """
 
@@ -23,7 +24,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.auto_reply import ReplyJob
 from app.models.customer_stage import CustomerStageKey
@@ -78,6 +79,13 @@ class ConversationOut(BaseModel):
     auto_reply_paused: bool = Field(
         default=False, description="Auto-replies are paused for this conversation (WIZ-40)."
     )
+    history_cleared_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When an admin cleared the AI history (WIZ-43): the answer prompt only gets "
+            "messages sent after it. Null when never cleared."
+        ),
+    )
     created_at: datetime
 
     @classmethod
@@ -110,6 +118,9 @@ class ConversationOut(BaseModel):
             last_message_at=utc(conversation.last_message_at),
             last_message=preview,
             auto_reply_paused=bool(conversation.auto_reply_paused),
+            history_cleared_at=(
+                utc(conversation.history_cleared_at) if conversation.history_cleared_at else None
+            ),
             created_at=utc(conversation.created_at),
         )
 
@@ -231,3 +242,20 @@ class SendFailedOut(BaseModel):
 
     detail: str
     message: MessageOut
+
+
+class AiHistoryIn(BaseModel):
+    """PUT body: clear the AI history (true) or restore it (false) (WIZ-43)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cleared: bool
+    changed_by: str | None = Field(default=None, max_length=64)
+
+
+class AiHistoryOut(BaseModel):
+    """The conversation's AI history after the change."""
+
+    conversation_id: uuid.UUID
+    history_cleared_at: datetime | None
+    history_cleared_by: str | None

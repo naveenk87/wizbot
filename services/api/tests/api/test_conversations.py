@@ -94,6 +94,7 @@ async def test_lists_only_the_callers_conversations_newest_first(auth_client, db
         "last_message_at",
         "last_message",
         "auto_reply_paused",
+        "history_cleared_at",
         "created_at",
     }
 

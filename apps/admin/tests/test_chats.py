@@ -369,7 +369,7 @@ class TestDetailsPanel:
         assert re.findall(r"<dt>([^<]+)</dt>", contact_info) == ["Name", "Phone number"]
         sections = details[details.index('class="details-sections"'):]
         assert re.findall(r'<section class="details-section ([\w-]+)', sections) == [
-            "auto-reply-section", "stage-section", "summary-section"
+            "auto-reply-section", "stage-section", "summary-section", "ai-history-section"
         ]
 
     def test_no_details_without_a_selection(self, signed_in, api):
@@ -446,3 +446,46 @@ class TestHelpers:
         assert chats.list_time("garbage", now) == ""
         assert chats.short_time("2026-11-24T09:05:00Z") == "24 Nov 2026, 09:05"
         assert chats.iso("2026-11-24T10:05:00+01:00") == "2026-11-24T09:05:00Z"
+
+
+class TestAiHistory:
+    """WIZ-43: clear (or restore) the chat history the AI gets; messages and summary kept."""
+
+    def test_clear_then_undo_keeps_messages_and_summary(self, signed_in, api):
+        cid = api.add_contact("default", "447700900001", "Ana")
+        api.add_message(cid, "Do you have parking?")
+        api.set_summary(api.contact_id(cid), {"name": "Ana"})
+        page = signed_in.get(f"/chats/{cid}").text
+        assert "Clear AI history" in page
+        assert "clear_summary" not in page
+        assert "Undo" not in page
+
+        resp = signed_in.post(f"/chats/{cid}/ai-history", data={"cleared": "1"})
+        assert resp.status_code == 303
+        assert resp.headers["location"] == f"/chats/{cid}?ai_history=cleared#details"
+        assert api.ai_history_calls[-1]["cleared"] is True
+        assert api.ai_history_calls[-1]["changed_by"]
+        assert "clear_summary" not in api.ai_history_calls[-1]
+        assert api.contact_id(cid) in api.summaries
+
+        page = signed_in.get(f"/chats/{cid}?ai_history=cleared").text
+        assert "AI history cleared. The next reply starts fresh." in page
+        assert "The AI only sees messages sent after that." in page
+        assert "Do you have parking?" in page  # the message is still shown
+        assert "Clear AI history again" in page and "Undo" in page
+
+        resp = signed_in.post(f"/chats/{cid}/ai-history", data={"cleared": "0"})
+        assert resp.headers["location"] == f"/chats/{cid}?ai_history=restored#details"
+        assert api.conversations[cid]["history_cleared_at"] is None
+
+    def test_another_business_chat_is_404(self, signed_in, api):
+        cid = api.add_contact("cafe", "447700900001", "Ana")
+        assert signed_in.post(f"/chats/{cid}/ai-history", data={"cleared": "1"}).status_code == 404
+
+    def test_api_failure_says_so(self, signed_in, api):
+        cid = api.add_contact("default", "447700900001", "Ana")
+        api.fail_ai_history = True
+        resp = signed_in.post(f"/chats/{cid}/ai-history", data={"cleared": "1"})
+        assert resp.headers["location"] == f"/chats/{cid}?ai_history=failed#details"
+        page = signed_in.get(f"/chats/{cid}?ai_history=failed").text
+        assert "the AI history is unchanged" in page

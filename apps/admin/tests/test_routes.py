@@ -38,6 +38,7 @@ EXPECTED_ROUTES = [
     ("/chats/{conversation_id}", ("GET",), "chat_page"),
     ("/chats/{conversation_id}/_older", ("GET",), "chat_older"),
     ("/chats/{conversation_id}/auto-reply", ("POST",), "chat_auto_reply_submit"),  # WIZ-40
+    ("/chats/{conversation_id}/ai-history", ("POST",), "chat_ai_history_submit"),  # WIZ-43
     ("/chats/{conversation_id}/stage", ("POST",), "chat_stage_submit"),  # WIZ-39
     ("/chats/{conversation_id}/summary/refresh", ("POST",), "chat_summary_refresh"),  # WIZ-38
     ("/chats/{conversation_id}/summary", ("POST",), "chat_summary_edit"),
