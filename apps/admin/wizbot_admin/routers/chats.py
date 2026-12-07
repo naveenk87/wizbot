@@ -12,7 +12,7 @@ Purpose:
     date job change a stage; nothing the customer writes does.
 
     The Customer summary section (WIZ-38) shows what the customer has told the business
-    (name, travelling from, stay as mentioned, party, special requests, other details), how
+    (name, travelling from, stay as mentioned, party, special requests, other facts), how
     old the summary is and how many messages came in since. Refresh summary loads the
     messages since the summary was made, runs the "summarise" model (customer_summary) and
     stores the result (PUT /v1/contacts/{id}/summary); Edit sends the changed fields (PATCH,

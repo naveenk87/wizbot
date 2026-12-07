@@ -1,4 +1,4 @@
-"""A short, structured summary of what each WhatsApp customer has told the business (WIZ-38).
+"""A short, structured record of useful facts about each WhatsApp customer (WIZ-38, WIZ-44).
 
 Purpose:
     The useful facts about a customer (the name they gave, where they're travelling from, the
@@ -6,6 +6,11 @@ Purpose:
     often older than the chat history window. CustomerSummary keeps them in a few structured
     fields: the Chats page shows them, and the answer prompt gets a compact <customer> block
     (answering.py) so replies can be personal while the raw history window shrinks.
+
+    It is a set of durable facts about the customer, not a recap of the conversation (WIZ-44):
+    greetings, thanks, the questions they asked and the answers they got are already in the
+    chat history and are never recorded. A conversation of only "hi", "thanks" and answered
+    questions leaves the summary blank, so the answer prompt gets no <customer> block.
 
     Every value is what the customer said, not a confirmed booking: WizBot has no booking
     system, so the stay is "as mentioned" (free-text dates, no assumed year). Strings are cut
@@ -15,8 +20,11 @@ Purpose:
     turns since summarised_through_message_id, never the whole conversation again, and asks the
     "summarise" model (get_llm("summarise")) for the updated summary as JSON. The code, not the
     model, has the last word: the JSON is validated against CustomerSummary, fields an admin
-    corrected (admin_edited_fields) are copied from the previous summary, and a field the model
-    leaves empty keeps its previous value. Invalid JSON, a timeout or an unavailable model leave
+    corrected (admin_edited_fields) are copied from the previous summary, a scalar field the
+    model leaves null keeps its previous value, a list the model returns replaces the previous
+    list (so the model can drop items it no longer judges useful), and list items or a
+    looking_for that read like a recap ("Customer asked about parking") are dropped by
+    drop_recap(). Invalid JSON, a timeout or an unavailable model leave
     the previous summary unchanged (logged with a status, never raised, never with the text).
     The summary is never in application logs, the webhook log or knowledge_questions; the LLM
     call log (WIZ-41) keeps the full summariser prompt and reply for
@@ -43,7 +51,9 @@ Contents:
     SummaryConfig: CUSTOMER_SUMMARY_* settings.
     SummaryOutcome: a summary plus how the run ended.
     load_summary_prompt(), build_summary_messages(previous, turns): the prompt.
-    parse_summary_json(text), merge_summary(previous, update): reading the reply.
+    parse_summary_json(text), returned_lists(data), merge_summary(previous, update, replace):
+        reading the reply.
+    is_recap(text), drop_recap(summary): the code-side guard against message recaps.
     run_summariser(...), summarise_customer(...): the summariser.
     turns_from_messages(items): API message items as ChatTurns.
     refresh_due(summary, new_inbound, now, min_interval_seconds): WIZ-12's throttle.
@@ -98,8 +108,9 @@ FIELD_LABELS = {
     "stay": "Stay (as mentioned)",
     "party": "Party",
     "special_requests": "Special requests",
-    "other_details": "Other details",
+    "other_details": "Other facts",
 }
+LIST_FIELDS = ("special_requests", "other_details")
 # updated: a new summary; unchanged: no new customer messages; the rest keep the previous one.
 SUMMARY_STATUSES = ("updated", "unchanged", "invalid", "timeout", "unavailable")
 # Message types never summarised, and placeholders for media without a caption (the same as
@@ -114,6 +125,17 @@ MEDIA_PLACEHOLDERS = {
     "location": "[location]",
 }
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+# Text that narrates the conversation rather than stating a fact (WIZ-44): "Customer asked
+# about parking", "Asked if the villa is free", "Thanked us", "Was told check-in is 3pm". The
+# prompt is the main fix; this only catches the obvious cases, so it stays narrow ("mentioned"
+# and "confirmed" are left alone because "mentioned arriving by car" still carries a fact).
+_RECAP = re.compile(
+    r"^\W*(?:the\s+)?(?:(?:customer|guest|client|user|they|he|she)\s+)?"
+    r"(?:asked|asks|asking|said|says|thanked|thanks|greeted|greets|"
+    r"enquired|enquires|inquired|inquires|wanted\s+to\s+know|wants\s+to\s+know|"
+    r"was\s+told|were\s+told|is\s+happy|was\s+happy|said\s+hello|says\s+hello)\b",
+    re.I,
+)
 
 
 def _cut(value: Any) -> Any:
@@ -388,11 +410,49 @@ def _merge_part(old: BaseModel | None, new: BaseModel | None) -> Any:
     return type(new).model_validate(values)
 
 
-def merge_summary(previous: CustomerSummary | None, update: CustomerSummary) -> CustomerSummary:
-    """The update with previous values kept where the model left a field empty, and every
-    admin-edited field copied from `previous` unchanged. Meta comes from `previous`."""
+def returned_lists(data: Mapping[str, Any]) -> set[str]:
+    """The list fields the model returned explicitly as lists (an empty list counts; a missing
+    key or null doesn't), which replace the previous lists in merge_summary."""
+    return {name for name in LIST_FIELDS if isinstance(data.get(name), list)}
+
+
+def is_recap(text: str | None) -> bool:
+    """Whether `text` narrates the conversation ("Customer asked about wifi", "Thanked us")
+    instead of stating a fact about the customer."""
+    return bool(text) and bool(_RECAP.match(text))
+
+
+def drop_recap(summary: CustomerSummary) -> CustomerSummary:
+    """`summary` without list items or a looking_for that read like a recap (is_recap).
+
+    Admin-edited fields are left exactly as the admin wrote them.
+    """
+    values: dict[str, Any] = {}
+    edited = summary.admin_edited_fields
+    for name in LIST_FIELDS:
+        items = getattr(summary, name)
+        if name not in edited and any(is_recap(i) for i in items):
+            values[name] = [i for i in items if not is_recap(i)]
+    if "looking_for" not in edited and is_recap(summary.looking_for):
+        values["looking_for"] = None
+    return summary.model_copy(update=values) if values else summary
+
+
+def merge_summary(
+    previous: CustomerSummary | None,
+    update: CustomerSummary,
+    replace: Sequence[str] | set[str] = (),
+) -> CustomerSummary:
+    """The update merged into `previous`, then cleaned with drop_recap().
+
+    Every admin-edited field is copied from `previous` unchanged. A list field named in
+    `replace` (the lists the model returned, see returned_lists) replaces the previous list,
+    even when empty, so items the model no longer judges useful go; other list fields and
+    scalars keep the previous value where the model left them empty. Meta comes from
+    `previous`.
+    """
     if previous is None:
-        return update.model_copy(update={"admin_edited_fields": []})
+        return drop_recap(update.model_copy(update={"admin_edited_fields": []}))
     values: dict[str, Any] = {}
     for name in SUMMARY_FIELDS:
         old, new = getattr(previous, name), getattr(update, name)
@@ -400,9 +460,11 @@ def merge_summary(previous: CustomerSummary | None, update: CustomerSummary) -> 
             values[name] = old
         elif name in ("stay", "party"):
             values[name] = _merge_part(old, new)
+        elif name in LIST_FIELDS and name in replace:
+            values[name] = new
         else:
             values[name] = old if _is_empty(new) else new
-    return previous.model_copy(update=values)
+    return drop_recap(previous.model_copy(update=values))
 
 
 def run_summariser(
@@ -437,13 +499,14 @@ def run_summariser(
     except LLMError as exc:
         return failed("unavailable", type(exc).__name__)
     try:
-        update = CustomerSummary.model_validate(parse_summary_json(reply))
+        data = parse_summary_json(reply)
+        update = CustomerSummary.model_validate(data)
     except ValidationError as exc:
         fields = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()})
         return failed("invalid", f"fields that don't fit: {', '.join(fields)}")
     except ValueError as exc:  # includes json.JSONDecodeError; its message holds no text
         return failed("invalid", type(exc).__name__)
-    merged = merge_summary(previous, update).model_copy(
+    merged = merge_summary(previous, update, returned_lists(data)).model_copy(
         update={
             "summarised_through_message_id": through_message_id,
             "summarised_at": now or datetime.now(UTC),
@@ -524,7 +587,7 @@ def customer_lines(summary: CustomerSummary) -> list[str]:
         ("stay (as mentioned)", summary.stay_text()),
         ("party", summary.party_text()),
         ("special requests", "; ".join(summary.special_requests)),
-        ("other details", "; ".join(summary.other_details)),
+        ("other facts", "; ".join(summary.other_details)),
         ("language", summary.language),
     ]
     return [f"{label}: {clean(value)}" for label, value in values if value]
