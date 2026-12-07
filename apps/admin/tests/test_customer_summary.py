@@ -16,6 +16,7 @@ How it is used:
 Contents:
     PRIYA_CHAT, PRIYA_JSON: the acceptance conversation and the model's reply to it.
     TestSummariser, TestInjection, TestHelpers, TestAnswerPrompt, TestChatsPanel.
+    TestUsefulFactsOnly (WIZ-44): facts only, recap guard, list replacement, blank summaries.
 """
 
 from __future__ import annotations
@@ -474,3 +475,135 @@ class TestChatsPanel:
             cid = priya(api)
             assert "data-summary-section" not in c.get(f"/chats/{cid}").text
             assert c.post(f"/chats/{cid}/summary/refresh").status_code == 404
+
+
+# ----- WIZ-44: only useful facts, no message recap -----
+
+BLANK_JSON = json.dumps({f: ([] if f in cs.LIST_FIELDS else None) for f in cs.SUMMARY_FIELDS})
+GREETINGS_CHAT = [
+    ChatTurn("customer", "Hi there!"),
+    ChatTurn("business", "Hello! How can we help?"),
+    ChatTurn("customer", "Thanks, have a nice day"),
+]
+PARKING_CHAT = [
+    ChatTurn("customer", "Is there parking at the villa?"),
+    ChatTurn("business", "Yes, there is free parking for two cars."),
+    ChatTurn("customer", "Great, thanks!"),
+]
+ANNIVERSARY_CHAT = [
+    ChatTurn("customer", "We're 2 adults and a 6 year old, arriving 12 March by car, "
+                         "celebrating our anniversary"),
+]
+ANNIVERSARY = {
+    **json.loads(BLANK_JSON),
+    "stay": {"check_in": "12 March", "check_out": None, "nights": None},
+    "party": {"adults": 2, "children": 1, "notes": "6 year old"},
+    "other_details": ["arriving by car", "anniversary trip"],
+}
+
+
+class TestUsefulFactsOnly:
+    """WIZ-44: the summary is facts about the customer, never a recap of the messages."""
+
+    def test_prompt_says_facts_not_a_message_summary(self):
+        system = cs.load_summary_prompt()["system"]
+        for rule in ("not a summary of the messages", "Never record:", "greetings, thanks",
+                     "parking", "was told check-in is 3pm",
+                     "anything about the business rather than the customer",
+                     "An empty record is a good record", "Never fill a field",
+                     "other_details holds durable facts", "short noun phrase",
+                     "never a question or what they asked", "complete current lists"):
+            assert rule in system, rule
+
+    def test_greetings_only_gives_a_blank_summary(self):
+        outcome, _ = summarise(None, GREETINGS_CHAT, BLANK_JSON)
+        assert outcome.status == "updated" and outcome.summary.is_blank()
+        assert cs.customer_block(outcome.summary, 300, ApproxTokenizer()) == ""
+
+    def test_parking_question_records_nothing_even_when_the_model_recaps(self):
+        recap = json.dumps({**json.loads(BLANK_JSON),
+                            "looking_for": "Asked whether there is parking",
+                            "other_details": ["Customer asked about parking",
+                                              "Was told parking is free", "Thanked us"]})
+        for reply in (BLANK_JSON, recap):
+            outcome, _ = summarise(None, PARKING_CHAT, reply)
+            assert outcome.summary.is_blank(), reply
+
+    def test_party_stay_and_other_facts_and_nothing_else(self):
+        outcome, _ = summarise(None, ANNIVERSARY_CHAT, json.dumps(ANNIVERSARY))
+        s = outcome.summary
+        assert s.party_text() == "2 adults, 1 child (6 year old)"
+        assert s.stay_text() == "from 12 March"
+        assert s.other_details == ["arriving by car", "anniversary trip"]
+        assert s.data() == ANNIVERSARY
+
+    def test_recap_items_in_the_previous_summary_are_removed_on_refresh(self):
+        previous = cs.CustomerSummary(
+            name="Priya",
+            special_requests=["cot", "asked if a cot is free"],
+            other_details=["Customer said hello", "anniversary trip", "asked about wifi"],
+        )
+        # The model returns the cleaned lists: they replace the old ones.
+        reply = json.dumps({"special_requests": ["cot"], "other_details": ["anniversary trip"]})
+        outcome, llm = summarise(previous, [ChatTurn("customer", "Thanks!")], reply)
+        s = outcome.summary
+        assert (s.name, s.special_requests, s.other_details) == (
+            "Priya", ["cot"], ["anniversary trip"])
+        assert "asked about wifi" in human_of(llm.calls[0])  # the model saw the old record
+
+    def test_a_returned_empty_list_clears_filler(self):
+        previous = cs.CustomerSummary(name="Priya", other_details=["likes the photos"])
+        reply = json.dumps({"other_details": []})
+        s = summarise(previous, [ChatTurn("customer", "ok")], reply)[0].summary
+        assert s.other_details == [] and s.name == "Priya"
+
+    def test_the_guard_cleans_old_lists_the_model_left_out(self):
+        previous = cs.CustomerSummary(special_requests=["cot"],
+                                      other_details=["Asked about the pool", "returning guest"])
+        s = summarise(previous, [ChatTurn("customer", "ok")], "{}")[0].summary
+        assert s.special_requests == ["cot"]  # missing key: kept, as before
+        assert s.other_details == ["returning guest"]
+
+    def test_scalars_still_keep_the_previous_value_when_null(self):
+        previous = cs.CustomerSummary(name="Priya", looking_for="2 bedrooms for a long weekend")
+        s = summarise(previous, [ChatTurn("customer", "thanks")], BLANK_JSON)[0].summary
+        assert (s.name, s.looking_for) == ("Priya", "2 bedrooms for a long weekend")
+
+    def test_admin_edited_lists_and_looking_for_stay_protected(self):
+        previous = cs.CustomerSummary(other_details=["asked about late checkout"],
+                                      looking_for="Asked about weddings",
+                                      admin_edited_fields=["other_details", "looking_for"])
+        reply = json.dumps({**json.loads(BLANK_JSON), "other_details": ["arriving by car"]})
+        s = summarise(previous, [ChatTurn("customer", "hi")], reply)[0].summary
+        assert s.other_details == ["asked about late checkout"]
+        assert s.looking_for == "Asked about weddings"
+
+    @pytest.mark.parametrize("text", [
+        "Customer asked about parking", "Asked if the villa is free next week", "Said hello",
+        "said they loved the photos", "Thanked us", "Greeted the host", "The guest asked about wifi",
+        "Was told check-in is 3pm", "Customer is happy", "Enquired about prices",
+        "wanted to know about breakfast", "- They asked about the pool",
+    ])
+    def test_is_recap(self, text):
+        assert cs.is_recap(text)
+
+    @pytest.mark.parametrize("text", [
+        "arriving by car", "anniversary trip", "late check-in ~10pm", "returning guest",
+        "2 bedrooms for a long weekend", "Saidia trip", "mentioned arriving by car", None, "",
+    ])
+    def test_is_not_recap(self, text):
+        assert not cs.is_recap(text)
+
+    def test_panel_and_prompt_label_is_other_facts(self):
+        assert cs.FIELD_LABELS["other_details"] == "Other facts"
+        s = cs.CustomerSummary(other_details=["anniversary trip"])
+        assert "other facts: anniversary trip" in cs.customer_block(s, 300, ApproxTokenizer())
+
+    def test_blank_summary_adds_no_customer_block_to_the_answer(self, app_db, pipeline):
+        client, business, db = app_db
+        pipeline.chunks = [chunk(add_item(client), "There is free parking for two cars.")]
+        blank = summarise(None, PARKING_CHAT, BLANK_JSON)[0].summary
+        llm = FakeLLM("Yes, free parking [1].")
+        answer = ask(db, business, pipeline, llm=llm, question="Parking?", customer=blank)
+        assert "<customer>" not in human_of(llm.calls[0])
+        assert answer.customer_summary_used is False

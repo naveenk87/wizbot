@@ -90,7 +90,7 @@
       </fieldset>
       <div class="field"><label for="summary-requests">Special requests <span class="muted">(one per line)</span></label>
         <textarea id="summary-requests" name="special_requests" rows="3">{{ s.special_requests | join("\n") if s else "" }}</textarea></div>
-      <div class="field"><label for="summary-other">Other details <span class="muted">(one per line)</span></label>
+      <div class="field"><label for="summary-other">Other facts <span class="muted">(one per line)</span></label>
         <textarea id="summary-other" name="other_details" rows="2">{{ s.other_details | join("\n") if s else "" }}</textarea></div>
       <p class="hint">Fields you change are marked edited and kept when the summary is refreshed.</p>
       <button type="submit" class="btn btn-small">Save summary</button>
