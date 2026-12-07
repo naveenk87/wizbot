@@ -13,6 +13,10 @@ Purpose:
     than `max_age` before it (by default WhatsApp's 24-hour service window, so yesterday's chat
     doesn't leak into today's question).
 
+    An admin can clear a conversation's AI history on the Chats page (WIZ-43): that sets
+    conversations.history_cleared_at, and recent_history() then leaves out every message sent
+    at or before it, so the AI starts afresh. The messages themselves are kept and still shown.
+
 How it is used:
     turns = await recent_history(session, business_id, conversation_id,
                                  before_message_id=message.id,
@@ -25,19 +29,28 @@ Contents:
     MEDIA_PLACEHOLDERS: the text for a media message without a caption, e.g. "[image]".
     turn_text(message): a stored message's text for history, or None to skip it.
     recent_history(...): the last `limit` turns before a message, oldest first.
+    history_cutoff(...): the conversation's history_cleared_at, or None (WIZ-43).
+    HistoryClearer: clears (or restores) a conversation's AI history (WIZ-43). The customer
+        summary is kept (Naveen's decision); the Chats page clears it separately.
 """
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.messaging import Message, MessageDirection, MessageStatus, StoredMessageType
+from app.models.messaging import (
+    Conversation,
+    Message,
+    MessageDirection,
+    MessageStatus,
+    StoredMessageType,
+)
 from app.schemas.conversations import utc
 
 ROLES: dict[MessageDirection, Literal["customer", "business"]] = {
@@ -91,8 +104,9 @@ async def recent_history(
     """The last `limit` messages of the conversation before `before_message_id`, oldest first.
 
     Both directions. The message itself and anything sent after it are excluded, and so is
-    anything sent more than `max_age` before it (None for no age limit). Returns [] when
-    `limit` is 0 or the message isn't in this business's conversation.
+    anything sent more than `max_age` before it (None for no age limit) or at or before the
+    conversation's history_cleared_at (WIZ-43). Returns [] when `limit` is 0 or the message
+    isn't in this business's conversation.
     """
     if limit <= 0:
         return []
@@ -127,6 +141,9 @@ async def recent_history(
     ]
     if max_age is not None:
         conditions.append(Message.sent_at >= sent_at - max_age)
+    cutoff = await history_cutoff(session, business_id, conversation_id)
+    if cutoff is not None:
+        conditions.append(Message.sent_at > cutoff)
     stmt = (
         select(Message)
         .where(*conditions)
@@ -139,3 +156,71 @@ async def recent_history(
         if text:
             turns.append(ChatTurn(ROLES[message.direction], text, utc(message.sent_at)))
     return turns
+
+
+async def history_cutoff(
+    session: AsyncSession, business_id: str, conversation_id: uuid.UUID
+) -> datetime | None:
+    """When an admin last cleared the conversation's AI history (WIZ-43), or None."""
+    return await session.scalar(
+        select(Conversation.history_cleared_at).where(
+            Conversation.business_id == business_id, Conversation.id == conversation_id
+        )
+    )
+
+
+class ConversationNotFound(Exception):
+    """No such conversation for this business."""
+
+
+@dataclass(frozen=True)
+class ClearedHistory:
+    """A conversation's AI history after a change."""
+
+    conversation_id: uuid.UUID
+    history_cleared_at: datetime | None
+    history_cleared_by: str | None
+
+
+class HistoryClearer:
+    """Clears or restores one business's conversations' AI history (WIZ-43)."""
+
+    def __init__(self, session: AsyncSession, business_id: str) -> None:
+        self.session = session
+        self.business_id = business_id
+
+    async def set(
+        self,
+        conversation_id: uuid.UUID,
+        *,
+        cleared: bool,
+        changed_by: str | None = None,
+        now: datetime | None = None,
+    ) -> ClearedHistory:
+        """Clear the AI history (cutoff = now) or restore it (no cutoff), and commit.
+
+        The customer summary (WIZ-38) is left as it is. Raises ConversationNotFound for
+        another business's (or no) conversation.
+        """
+        conversation = await self.session.scalar(
+            select(Conversation).where(
+                Conversation.business_id == self.business_id,
+                Conversation.id == conversation_id,
+            )
+        )
+        if conversation is None:
+            raise ConversationNotFound(str(conversation_id))
+        if cleared:
+            conversation.history_cleared_at = now or datetime.now(UTC)
+            conversation.history_cleared_by = changed_by
+        else:
+            conversation.history_cleared_at = None
+            conversation.history_cleared_by = None
+        cleared_at = conversation.history_cleared_at
+        cleared_by = conversation.history_cleared_by
+        await self.session.commit()
+        return ClearedHistory(
+            conversation_id=conversation_id,
+            history_cleared_at=utc(cleared_at) if cleared_at else None,
+            history_cleared_by=cleared_by,
+        )

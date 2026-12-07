@@ -21,7 +21,8 @@ Contents:
         the customer stage calls stage(), set_stage(), stage_events() (WIZ-39), and the
         customer summary calls summary(), put_summary(), patch_summary(), delete_summary()
         and messages_since() (WIZ-38), and the auto-reply switch calls auto_replies(),
-        set_auto_replies() and set_auto_reply_paused() (WIZ-40).
+        set_auto_replies() and set_auto_reply_paused() (WIZ-40), and set_ai_history_cleared()
+        (WIZ-43).
     is_uuid(value): whether a path segment is a UUID, checked before it goes into an API URL.
 """
 
@@ -299,6 +300,22 @@ class ConversationsClient:
         return self._put(
             business_id, f"/v1/conversations/{conversation_id}/auto-reply", {"paused": paused}
         )
+
+    def set_ai_history_cleared(
+        self,
+        business_id: str,
+        conversation_id: str,
+        cleared: bool,
+        *,
+        changed_by: str | None = None,
+    ) -> dict:
+        """Clear (True) or restore (False) the chat history the AI gets for one conversation
+        (WIZ-43); messages and the customer summary are kept. Returns {conversation_id,
+        history_cleared_at, history_cleared_by}."""
+        if not is_uuid(conversation_id):
+            raise ConversationNotFound(conversation_id)
+        body = {"cleared": cleared, "changed_by": changed_by}
+        return self._put(business_id, f"/v1/conversations/{conversation_id}/ai-history", body)
 
     def open_media(self, url: str) -> httpx.Response:
         """Start streaming a media file the API serves itself (local storage).

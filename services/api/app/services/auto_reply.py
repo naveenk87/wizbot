@@ -81,7 +81,7 @@ from app.models.messaging import (
 )
 from app.schemas.conversations import utc
 from app.services.admin_client import AdminAnswer, AdminUnavailable, AnswerSource
-from app.services.chat_history import recent_history
+from app.services.chat_history import history_cutoff, recent_history
 from app.services.customer_stages import ContactNotFound
 from app.services.customer_summaries import SummaryStore
 
@@ -549,7 +549,8 @@ class ReplyWorker:
         self, session: AsyncSession, job: ReplyJob, burst: list[Message]
     ) -> dict[str, Any]:
         """The POST /internal/replies body: the question, history, stage, summary and whether
-        this is the conversation's first reply (no outbound message yet, WIZ-42)."""
+        this is the conversation's first reply (no outbound message yet, WIZ-42, or none since
+        the AI history was cleared, WIZ-43)."""
         question = "\n".join(" ".join((m.text_body or "").split()) for m in burst)
         stage: str | None = None
         customer: dict[str, Any] | None = None
@@ -589,11 +590,15 @@ class ReplyWorker:
             limit=self.config.history_messages,
             max_age=timedelta(hours=self.config.history_max_age_hours),
         )
+        # After an admin cleared the AI history (WIZ-43) the chat starts afresh, welcome
+        # line included: only replies after the cutoff count.
+        cutoff = await history_cutoff(session, job.business_id, job.conversation_id)
         outbound = await session.scalar(
             select(func.count(Message.id)).where(
                 Message.business_id == job.business_id,
                 Message.conversation_id == job.conversation_id,
                 Message.direction == MessageDirection.OUTBOUND,
+                *([Message.sent_at > cutoff] if cutoff is not None else []),
             )
         )
         return {

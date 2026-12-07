@@ -16,7 +16,8 @@ Contents:
     and the customer stage routes GET/PUT /v1/contacts/{id}/stage and .../stage/events
     (WIZ-39; contact.stage in conversation items), and GET/PUT/PATCH/DELETE
     /v1/contacts/{id}/summary (WIZ-38: PUT keeps admin-edited fields, PATCH marks them), and
-    GET/PUT /v1/auto-replies and PUT /v1/conversations/{id}/auto-reply (WIZ-40).
+    GET/PUT /v1/auto-replies and PUT /v1/conversations/{id}/auto-reply (WIZ-40), and
+    PUT /v1/conversations/{id}/ai-history (WIZ-43).
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ class FakeConversationsApi:
         self.auto_replies: dict[str, dict] = {}  # business -> switch (WIZ-40)
         self.globally_enabled = True
         self.fail_auto_reply = False  # only the auto-reply routes return 500
+        self.fail_ai_history = False  # only the AI history route returns 500 (WIZ-43)
+        self.ai_history_calls: list[dict] = []  # PUT .../ai-history bodies (WIZ-43)
 
     def client(self) -> ConversationsClient:
         """A ConversationsClient that talks to this fake."""
@@ -141,6 +144,7 @@ class FakeConversationsApi:
             "contact": {**contact, "stage": self._stage_out(contact["id"])["stage"]},
             "last_message_at": conv["last_message_at"],
             "auto_reply_paused": bool(conv.get("auto_reply_paused")),
+            "history_cleared_at": conv.get("history_cleared_at"),
             "created_at": conv["created_at"],
             "last_message": (
                 {k: last[k] for k in ("id", "direction", "type", "text", "sent_at", "status")}
@@ -203,6 +207,21 @@ class FakeConversationsApi:
                 conv["auto_reply_paused"] = bool(json.loads(request.content)["paused"])
                 return httpx.Response(
                     200, json={"conversation_id": conv["id"], "paused": conv["auto_reply_paused"]})
+            if parts[3] == "ai-history" and request.method == "PUT":
+                if self.fail_ai_history:
+                    return httpx.Response(500, json={"detail": "boom"})
+                body = json.loads(request.content)
+                self.ai_history_calls.append(body)
+                if body["cleared"]:
+                    conv["history_cleared_at"] = "2026-12-07T19:00:00Z"
+                    conv["history_cleared_by"] = body.get("changed_by")
+                else:
+                    conv["history_cleared_at"] = conv["history_cleared_by"] = None
+                return httpx.Response(200, json={
+                    "conversation_id": conv["id"],
+                    "history_cleared_at": conv["history_cleared_at"],
+                    "history_cleared_by": conv["history_cleared_by"],
+                })
             if parts[3] == "messages":
                 msgs = list(self.messages[conv["id"]])
                 if params.get("order", "asc") == "desc":

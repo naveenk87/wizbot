@@ -1,0 +1,28 @@
+{#- "AI history" in the details panel (WIZ-43, PUT /v1/conversations/{id}/ai-history).
+    Clearing sets a cutoff: auto-replies get no chat history from before it and the next reply
+    counts as the first (welcome line). Messages and the customer summary are kept (Clear
+    summary is its own button). Undo removes the cutoff. -#}
+{%- set cleared_at = conversation.history_cleared_at -%}
+<section class="details-section ai-history-section" aria-labelledby="ai-history-heading" data-ai-history-section>
+  <h3 class="details-section-title" id="ai-history-heading">AI history</h3>
+  <p class="ai-history-state">
+    {%- if cleared_at %}Cleared <span title="{{ cleared_at | short_time }} UTC">{{ cleared_at | ago }}</span>. The AI only sees messages sent after that.
+    {%- else %}When it replies, the AI sees the last few messages of this chat.{% endif %}
+  </p>
+  <form method="post" action="/chats/{{ conversation.id }}/ai-history" class="ai-history-form" data-ai-history-clear>
+    <input type="hidden" name="cleared" value="1">
+    <p class="muted ai-history-help">Messages stay in this chat{% if summary_enabled %} and the customer summary is kept{% endif %}. Only the earlier messages the AI is sent change.</p>
+    <div class="summary-actions">
+      <button type="submit" class="btn btn-small">{{ 'Clear AI history again' if cleared_at else 'Clear AI history' }}</button>
+      {%- if cleared_at %}
+      <button type="submit" class="btn-link" form="ai-history-restore">Undo</button>
+      {%- endif %}
+    </div>
+  </form>
+  {%- if cleared_at %}
+  <form method="post" action="/chats/{{ conversation.id }}/ai-history" id="ai-history-restore" data-ai-history-restore hidden>
+    <input type="hidden" name="cleared" value="0">
+  </form>
+  {%- endif %}
+  {%- if ai_history_notice %}<p class="stage-saved" role="status">{{ ai_history_notice }}</p>{% endif %}
+</section>

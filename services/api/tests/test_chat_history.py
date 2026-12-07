@@ -4,7 +4,8 @@ Purpose:
     Unit tests for app.services.chat_history.recent_history: oldest first, both directions,
     the current message and anything after it excluded, the limit, the max age, other
     conversations and businesses excluded, failed outbound messages, reactions and unsupported
-    types skipped, and media without a caption shown as a placeholder.
+    types skipped, and media without a caption shown as a placeholder. Clearing the AI history
+    (WIZ-43) hides earlier messages, restoring brings them back, and the customer summary is kept.
 
 How it is used:
     Run with `make test`. The `sessionmaker` fixture in tests/conftest.py gives each test a
@@ -20,8 +21,25 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from app.models import Contact, Conversation, Message, MessageDirection, MessageStatus
-from app.services.chat_history import ChatTurn, recent_history, turn_text
+import pytest
+from sqlalchemy import func, select
+
+from app.models import (
+    Contact,
+    Conversation,
+    CustomerSummary,
+    Message,
+    MessageDirection,
+    MessageStatus,
+)
+from app.services.chat_history import (
+    ChatTurn,
+    ConversationNotFound,
+    HistoryClearer,
+    history_cutoff,
+    recent_history,
+    turn_text,
+)
 
 T0 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
 IN, OUT = MessageDirection.INBOUND, MessageDirection.OUTBOUND
@@ -192,3 +210,69 @@ def test_turn_text_tidies_whitespace():
         type="text", direction=IN, status=MessageStatus.RECEIVED, text_body="  a \n b  "
     )
     assert turn_text(message) == "a b"
+
+
+# ----- Clearing the AI history (WIZ-43) -----
+
+
+async def clear(sessionmaker, conversation_id, minutes, *, business_id="shop", **kw):
+    """Clear the conversation's AI history at T0 + minutes."""
+    async with sessionmaker() as session:
+        return await HistoryClearer(session, business_id).set(
+            conversation_id, cleared=True, now=T0 + timedelta(minutes=minutes), **kw
+        )
+
+
+async def test_clearing_hides_earlier_messages_but_keeps_them(sessionmaker):
+    conversation, ids = await arrange(sessionmaker, [*POOL, msg("Thanks", 4), msg("Spa?", 5)])
+    result = await clear(sessionmaker, conversation, 2.5, changed_by="admin@example.com")
+    assert result.history_cleared_at == T0 + timedelta(minutes=2.5)
+    assert result.history_cleared_by == "admin@example.com"
+    turns = await history(sessionmaker, conversation, ids[4])
+    assert [t.text for t in turns] == ["Thanks"]
+    # Right after the clear there is no history at all.
+    assert await history(sessionmaker, conversation, ids[3]) == []
+    async with sessionmaker() as session:
+        stored = await session.scalar(
+            select(func.count(Message.id)).where(Message.conversation_id == conversation)
+        )
+    assert stored == 5
+
+
+async def test_restoring_brings_the_history_back(sessionmaker):
+    conversation, ids = await arrange(sessionmaker, POOL)
+    await clear(sessionmaker, conversation, 1.5)
+    assert await history(sessionmaker, conversation, ids[2]) == []
+    async with sessionmaker() as session:
+        result = await HistoryClearer(session, "shop").set(conversation, cleared=False)
+    assert result.history_cleared_at is None
+    assert len(await history(sessionmaker, conversation, ids[2])) == 2
+
+
+async def test_clearing_another_business_conversation_is_not_found(sessionmaker):
+    conversation, _ = await arrange(sessionmaker, POOL)
+    with pytest.raises(ConversationNotFound):
+        await clear(sessionmaker, conversation, 3, business_id="cafe")
+    async with sessionmaker() as session:
+        assert await history_cutoff(session, "shop", conversation) is None
+
+
+async def test_clearing_keeps_the_customer_summary(sessionmaker):
+    conversation, _ = await arrange(sessionmaker, POOL)
+    async with sessionmaker() as session:
+        contact_id = await session.scalar(
+            select(Conversation.contact_id).where(Conversation.id == conversation)
+        )
+        session.add(
+            CustomerSummary(
+                contact_id=contact_id,
+                business_id="shop",
+                data={"name": "Ana"},
+                admin_edited_fields=[],
+                summarised_at=T0,
+            )
+        )
+        await session.commit()
+    await clear(sessionmaker, conversation, 3)
+    async with sessionmaker() as session:
+        assert await session.scalar(select(func.count()).select_from(CustomerSummary)) == 1

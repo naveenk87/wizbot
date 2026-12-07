@@ -42,7 +42,8 @@ Contents:
     /chats/{conversation_id}/_older, POST /chats/auto-replies, POST /chats/greeting (WIZ-42),
     POST /chats/{conversation_id}/
     auto-reply, POST /chats/{conversation_id}/stage, and POST
-    /chats/{conversation_id}/summary/refresh, /summary (edit) and /summary/clear.
+    /chats/{conversation_id}/summary/refresh, /summary (edit) and /summary/clear, and POST
+    /chats/{conversation_id}/ai-history (WIZ-43: clear or restore what the AI sees).
     parse_stage_form(form): the Stage form's values, checked.
     parse_summary_form(form, current): the summary Edit form's changed fields, checked.
     new_message_count(messages, through_id): inbound messages since the summary.
@@ -102,6 +103,12 @@ AUTO_REPLY_NOTICES = {
     "paused": "Auto-replies paused for this chat.",
     "resumed": "Auto-replies resumed for this chat.",
     "failed": "That didn't work. Try again in a minute.",
+}
+# What the panel says after clearing or restoring the AI history (?ai_history=<key>, WIZ-43).
+AI_HISTORY_NOTICES = {
+    "cleared": "AI history cleared. The next reply starts fresh.",
+    "restored": "AI history restored.",
+    "failed": "That didn't work, and the AI history is unchanged. Try again in a minute.",
 }
 # What the page says after saving the welcome line (?greeting=<key>).
 GREETING_NOTICES = {
@@ -312,6 +319,7 @@ def chats_view(
             request.query_params.get("auto_replies") or ""
         ),
         "auto_reply_notice": AUTO_REPLY_NOTICES.get(request.query_params.get("auto_reply") or ""),
+        "ai_history_notice": AI_HISTORY_NOTICES.get(request.query_params.get("ai_history") or ""),
         **extra,
     }
     if api_business is None:
@@ -371,6 +379,34 @@ async def chat_auto_reply_submit(
         )
     notice = "paused" if paused else "resumed"
     return RedirectResponse(f"/chats/{conversation_id}?auto_reply={notice}#details", status_code=303)
+
+
+@router.post("/chats/{conversation_id}/ai-history", response_class=HTMLResponse)
+async def chat_ai_history_submit(
+    request: Request, conversation_id: str, user: AdminUser = Depends(current_user)
+):
+    """Clear (cleared=1) or restore (cleared=0) the chat history the AI gets for this chat
+    (WIZ-43), then show it again. Messages and the customer summary are kept."""
+    api_business = _api_business(request, user)
+    if api_business is None:
+        return HTMLResponse("Not found.", status_code=404)
+    form = await request.form()
+    cleared = str(form.get("cleared") or "") == "1"
+    try:
+        request.app.state.conversations.set_ai_history_cleared(
+            api_business, conversation_id, cleared, changed_by=str(user.id)
+        )
+    except ConversationNotFound:
+        return HTMLResponse("Conversation not found.", status_code=404)
+    except ConversationsUnavailable:
+        log.exception("AI history change unavailable conversation_id=%s", conversation_id)
+        return RedirectResponse(
+            f"/chats/{conversation_id}?ai_history=failed#details", status_code=303
+        )
+    notice = "cleared" if cleared else "restored"
+    return RedirectResponse(
+        f"/chats/{conversation_id}?ai_history={notice}#details", status_code=303
+    )
 
 
 class StageFormError(ValueError):

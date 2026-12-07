@@ -31,6 +31,7 @@ from app.models import (
     CustomerStage,
     CustomerStageKey,
     CustomerSummary,
+    Message,
     MessageDirection,
     ReplyJob,
     ReplyJobStatus,
@@ -42,6 +43,7 @@ from app.models import (
 from app.schemas.whatsapp_webhook import WebhookPayload
 from app.services.admin_client import AdminAnswer
 from app.services.auto_reply import AutoReplyConfig, ReplyWorker, UnavailableSender
+from app.services.chat_history import HistoryClearer
 from app.services.message_store import MessageStore
 from app.services.whatsapp_webhook import Business, SettingsBusinessResolver, route_payload
 from tests.conftest import make_settings
@@ -671,3 +673,70 @@ async def test_messages_show_the_reply_and_the_auto_reply_tag(database_url, sess
     assert inbound["auto_reply"] is False
     assert outbound["auto_reply"] is True
     assert outbound["reply"] is None
+
+
+async def test_after_clearing_the_ai_history_the_reply_gets_no_history_and_a_welcome(
+    sessionmaker,
+):
+    # WIZ-43: messages before the cutoff are kept but never reach the admin.
+    conversation, _, _ = await chat(
+        sessionmaker,
+        [
+            Msg(0, "We are four adults"),
+            Msg(1, "Lovely, which dates?", direction="outbound", status="sent"),
+            Msg(3, "Do you have parking?"),
+        ],
+        jobs_for="none",
+    )
+    async with sessionmaker() as session:
+        await HistoryClearer(session, "shop").set(
+            conversation.id, cleared=True, now=T0 + timedelta(minutes=2)
+        )
+        rows = (
+            await session.execute(
+                select(Message).where(Message.sent_at > T0 + timedelta(minutes=2))
+            )
+        ).scalars()
+        [last] = list(rows)
+        await add_job(session, last, conversation.contact_id, last.sent_at + timedelta(seconds=5))
+        await session.commit()
+    worker, admin, _, _ = worker_for(sessionmaker, 4)
+
+    await worker.run_once()
+
+    [body] = admin.bodies
+    assert body["question"] == "Do you have parking?"
+    assert body["history"] == []
+    assert body["first_reply"] is True
+
+
+async def test_ai_history_route_clears_restores_and_is_scoped(database_url, sessionmaker):
+    conversation, _, _ = await chat(sessionmaker, [Msg(0, "Parking?")], enabled=None)
+    other, _, _ = await chat(sessionmaker, [Msg(0, "Hi")], business_id="cafe", enabled=None)
+    app = create_app(make_settings(database_url=database_url))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", headers=auth_headers()
+        ) as client:
+            url = f"/v1/conversations/{conversation.id}/ai-history"
+            put = await client.put(url, json={"cleared": True, "changed_by": "u1"})
+            assert put.status_code == 200
+            body = put.json()
+            assert body["history_cleared_at"] is not None
+            assert body["history_cleared_by"] == "u1"
+            conv = (await client.get(f"/v1/conversations/{conversation.id}")).json()
+            assert conv["history_cleared_at"] == body["history_cleared_at"]
+            messages = (await client.get(f"/v1/conversations/{conversation.id}/messages")).json()
+            assert [m["text"] for m in messages["items"]] == ["Parking?"]
+
+            restored = (await client.put(url, json={"cleared": False})).json()
+            assert restored["history_cleared_at"] is None
+            conv = (await client.get(f"/v1/conversations/{conversation.id}")).json()
+            assert conv["history_cleared_at"] is None
+
+            other_url = f"/v1/conversations/{other.id}/ai-history"
+            assert (await client.put(other_url, json={"cleared": True})).status_code == 404
+            assert (await client.put(url, json={"cleared": True, "x": 1})).status_code == 422
+            wrong = {"Authorization": "Bearer wrong"}
+            assert (await client.put(url, json={"cleared": True}, headers=wrong)).status_code == 401

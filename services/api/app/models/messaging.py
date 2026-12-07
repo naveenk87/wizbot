@@ -17,7 +17,7 @@ Contents:
     MessageDirection, StoredMessageType, MessageStatus: enums stored as checked VARCHAR columns.
     Contact: a customer, one row per (business, WhatsApp number).
     Conversation: a business's conversation with one contact (auto_reply_paused: WIZ-40,
-        migration 0008).
+        migration 0008; history_cleared_at/by: WIZ-43, migration 0010).
     Message: one inbound or outbound message, with Meta's raw JSON (outbound: the request we
         sent). wa_message_id is null and status pending while an outbound send is in flight
         (WIZ-12/WIZ-28, migration 0009).
@@ -187,6 +187,17 @@ class Conversation(Base):
         default=False,
         server_default=false(),
         comment="An admin paused auto-replies for this conversation (WIZ-40).",
+    )
+    history_cleared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment=(
+            "An admin cleared the AI history at this time (WIZ-43): chat history for the "
+            "answer prompt only includes messages sent after it. Messages are kept."
+        ),
+    )
+    history_cleared_by: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="Who cleared the AI history (WIZ-43)."
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
