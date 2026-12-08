@@ -19,6 +19,7 @@ Contents:
     format_number(wa_id): a WhatsApp number with a leading "+".
     ago(value, now): "just now", "5 minutes ago", "2 days ago" (the Stage section, WIZ-39).
     nice_date(value): an ISO date as "12 Mar 2027".
+    age_words(seconds): a duration as "4 minutes", "2 hours" (calendar data age, WIZ-47).
     reply_note(message): the muted line under a customer message whose auto-reply was skipped,
         failed or sent the fallback (WIZ-40), or "".
 """
@@ -154,6 +155,20 @@ def ago(value: str | datetime | None, now: datetime | None = None) -> str:
             n = seconds // size
             return f"{n} {unit}{'' if n == 1 else 's'} ago"
     return "just now"
+
+
+def age_words(seconds: int | None) -> str:
+    """A number of seconds as "under a minute", "4 minutes", "2 hours" or "3 days"."""
+    if seconds is None:
+        return ""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "under a minute"
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            n = seconds // size
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+    return "under a minute"  # pragma: no cover
 
 
 def nice_date(value: str | date | None) -> str:

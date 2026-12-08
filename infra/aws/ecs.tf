@@ -81,6 +81,12 @@ locals {
     ADMIN_BASE_URL                           = "https://${local.admin_fqdn}"
   }
 
+  # Room availability from iCal feeds (WIZ-47). The feeds themselves are the
+  # availability_sources secret; both apps need the switch, the admin the property's timezone.
+  availability_environment = {
+    AVAILABILITY_ENABLED = tostring(var.availability_enabled)
+  }
+
   # LLM call log (WIZ-41): the admin records every chat model call (full prompt and reply)
   # and purges it after the retention; the API only needs the retention for its /privacy page.
   llm_call_log_environment = {
@@ -109,7 +115,7 @@ locals {
     MEDIA_S3_REGION       = var.region
     # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
     OLLAMA_BASE_URL = local.ollama_url
-  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment, { LLM_CALL_LOG_RETENTION_DAYS = local.llm_call_log_environment.LLM_CALL_LOG_RETENTION_DAYS })
+  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment, local.availability_environment, { LLM_CALL_LOG_RETENTION_DAYS = local.llm_call_log_environment.LLM_CALL_LOG_RETENTION_DAYS })
 
   api_secrets = merge(
     {
@@ -120,6 +126,8 @@ locals {
       ADMIN_INTERNAL_KEY = aws_secretsmanager_secret.admin_internal_key.arn
       # Claude (WIZ-35), for reply generation (WIZ-12).
       ANTHROPIC_API_KEY = aws_secretsmanager_secret.anthropic_api_key.arn
+      # Room availability feeds (WIZ-47): the iCal URLs are secrets.
+      AVAILABILITY_SOURCES = aws_secretsmanager_secret.availability_sources.arn
     },
     { for key, env in local.whatsapp_secret_keys : env => "${aws_secretsmanager_secret.whatsapp.arn}:${key}::" },
   )
@@ -138,6 +146,8 @@ locals {
     { CUSTOMER_STAGES_ENABLED = local.customer_stage_environment.CUSTOMER_STAGES_ENABLED },
     local.customer_summary_environment,
     local.llm_call_log_environment,
+    local.availability_environment,
+    { AVAILABILITY_TIMEZONE = var.availability_timezone },
   )
 
   admin_secrets = {

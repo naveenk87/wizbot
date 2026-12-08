@@ -34,6 +34,12 @@ llm:
     provider: ollama
     model: qwen3:4b-instruct
     temperature: 0.1
+  # Reading structured fields from a chat as JSON, e.g. the stay dates and party size for an
+  # availability check (WIZ-47). Temperature 0: the same message should give the same dates.
+  extract:
+    provider: ollama
+    model: qwen3:4b-instruct
+    temperature: 0
   # Short summaries, e.g. of a conversation or a knowledge item.
   summarise:
     provider: ollama

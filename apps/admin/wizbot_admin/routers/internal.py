@@ -6,7 +6,11 @@ Purpose:
     context and asks here for the reply text: POST /internal/replies runs answer_question with
     the "chat_reply" model, the customer's history, stage and summary, logs it to
     knowledge_questions with source "whatsapp" (so it shows next to Ask answers), and returns
-    the text. It never sends anything. On the conversation's first reply to an enquirer
+    the text. It never sends anything. When services/api sends the business's cached iCal
+    feeds (`availability`, WIZ-47) and the message asks about free rooms, the dates are read
+    and checked first (wizbot_admin.availability) and the result goes into the prompt and back
+    in the response; stale data gives status availability_unconfirmed (services/api sends its
+    fallback). On the conversation's first reply to an enquirer
     (first_reply, WIZ-42) the business's welcome line opens the reply (wizbot_admin.greeting):
     in front of an answer, or alone with status "greeted" instead of nothing_relevant /
     no_answer. After a sent reply, POST /internal/contacts/{id}/summary/
@@ -44,6 +48,7 @@ from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from .. import answering as ans
+from .. import availability as av
 from ..ai.call_log import llm_call_context, with_llm_call_context
 from ..customer_summary import CustomerSummary, SummaryConfig, refresh_if_due
 from ..greeting import business_greeting, greet, should_greet
@@ -86,6 +91,9 @@ class ReplyRequest(BaseModel):
     # WIZ-42: no outbound message in the conversation yet, so the reply opens with the welcome
     # line (for enquirers).
     first_reply: bool = False
+    # WIZ-47: services/api's cached iCal feeds (GET /v1/availability's JSON), when the
+    # business has any.
+    availability: dict[str, Any] | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -144,6 +152,15 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             business = db.get(Business, business_id)
             stored = business.greeting if business is not None else None
             greeting = business_greeting(stored, settings.reply_greeting)
+        history = [ans.ChatTurn(t.role, t.text, t.at) for t in body.history]
+        availability = av.availability_for(
+            body.question,
+            snapshot=body.availability,
+            config=av.AvailabilityConfig.from_settings(settings),
+            history=history,
+            customer=customer,
+            registry=request.app.state.models,
+        )
         answer = ans.answer_question(
             db,
             business_id,
@@ -152,10 +169,11 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             config=ans.AnswerConfig.from_settings(settings),
             model_task="chat_reply",
             registry=request.app.state.models,
-            history=[ans.ChatTurn(t.role, t.text, t.at) for t in body.history],
+            history=history,
             stage=body.stage,
             customer=customer,
             greeting=greeting,
+            availability=availability,
         )
         row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
         text = answer.text if answer.status == "answered" else ""
@@ -169,13 +187,15 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
                 {"number": s.number, "item_id": s.item_id, "title": s.title, "cited": s.cited}
                 for s in answer.sources
             ],
+            # WIZ-47: services/api keeps it as the contact's last check (Chats panel).
+            "availability": answer.availability,
         }
 
 
 @router.post("/internal/replies", dependencies=[Internal])
 async def internal_reply(request: Request, body: ReplyRequest):
     """The reply text for a burst of customer messages: {status, reply_text, question_id,
-    model, sources}. Nothing is sent from here."""
+    model, sources, availability}. Nothing is sent from here."""
     business_id = await run_in_threadpool(_admin_business, request, body.business_id)
     if business_id is None:
         return JSONResponse({"detail": "Unknown business."}, status_code=404)

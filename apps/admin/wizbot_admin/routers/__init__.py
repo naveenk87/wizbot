@@ -9,15 +9,26 @@ How it is used:
     main.create_app includes every router in ROUTERS, in order.
 
 Contents:
-    ROUTERS: dashboard, auth pages, chats, webhook log, LLM call log (WIZ-41), knowledge, ask, internal (WIZ-40), auth
-    JSON API, theme fallback.
-    ask, auth, dashboard, chats, internal, knowledge, llm_log, theme, webhook_log: the feature
-    modules.
+    ROUTERS: dashboard, auth pages, chats, webhook log, LLM call log (WIZ-41), knowledge, ask,
+    availability (WIZ-47), internal (WIZ-40), auth JSON API, theme fallback.
+    ask, auth, availability, dashboard, chats, internal, knowledge, llm_log, theme, webhook_log:
+    the feature modules.
 """
 
 from __future__ import annotations
 
-from . import ask, auth, chats, dashboard, internal, knowledge, llm_log, theme, webhook_log
+from . import (
+    ask,
+    auth,
+    availability,
+    chats,
+    dashboard,
+    internal,
+    knowledge,
+    llm_log,
+    theme,
+    webhook_log,
+)
 
 # Order matches the routes' order before WIZ-30 (only /chats paths overlap, inside one router).
 ROUTERS = (
@@ -29,6 +40,7 @@ ROUTERS = (
     llm_log.router,  # WIZ-41
     knowledge.router,  # WIZ-6
     ask.router,  # WIZ-34
+    availability.router,  # WIZ-47
     internal.router,  # WIZ-40: services/api's auto-reply calls, bearer key, no session
     auth.api_router,
     theme.router,

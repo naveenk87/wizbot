@@ -172,6 +172,9 @@ class KnowledgeQuestion(Base):
     # webhook log; only the LLM call log (llm_calls, WIZ-41) keeps the full prompt, for
     # LLM_CALL_LOG_RETENTION_DAYS.
     customer_summary_used: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # The availability check sent with the question (WIZ-47): dates, unit names, data age;
+    # never guest text. Null when the question wasn't about availability.
+    availability: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer)
     rating: Mapped[str | None] = mapped_column(String(8), nullable=True)  # up | down
     # The model call that wrote this answer, in the LLM call log (WIZ-41); null when the model
@@ -242,6 +245,7 @@ ADDED_COLUMNS = {
         "stage": "VARCHAR(16)",  # WIZ-39
         "customer_summary_used": "BOOLEAN",  # WIZ-38
         "llm_call_id": "VARCHAR(36)",  # WIZ-41
+        "availability": "JSON",  # WIZ-47
     },
 }
 

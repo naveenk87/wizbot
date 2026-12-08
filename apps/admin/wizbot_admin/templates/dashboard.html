@@ -14,6 +14,9 @@
     <li><span class="todo-title">Connect WhatsApp</span><span class="chip">Coming soon</span></li>
     <li><a class="todo-title" href="/knowledge">Knowledge</a><span class="chip">What the chatbot answers from</span></li>
     <li><a class="todo-title" href="/ask">Ask</a><span class="chip">Try the chatbot's answers</span></li>
+    {% if availability_enabled %}
+    <li><a class="todo-title" href="/availability">Availability</a><span class="chip">Room calendars the chatbot reads</span></li>
+    {% endif %}
     {% if can_view_webhook_log %}
     <li><a class="todo-title" href="/webhook-log">Webhook log</a><span class="chip">Every call from WhatsApp</span></li>
     {% endif %}

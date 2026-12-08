@@ -21,8 +21,9 @@ Contents:
         the customer stage calls stage(), set_stage(), stage_events() (WIZ-39), and the
         customer summary calls summary(), put_summary(), patch_summary(), delete_summary()
         and messages_since() (WIZ-38), and the auto-reply switch calls auto_replies(),
-        set_auto_replies() and set_auto_reply_paused() (WIZ-40), and set_ai_history_cleared()
-        (WIZ-43).
+        set_auto_replies() and set_auto_reply_paused() (WIZ-40), set_ai_history_cleared()
+        (WIZ-43), and availability(), refresh_availability() and availability_check()
+        (WIZ-47).
     is_uuid(value): whether a path segment is a UUID, checked before it goes into an API URL.
 """
 
@@ -277,6 +278,26 @@ class ConversationsClient:
         if not is_uuid(contact_id):
             raise ConversationNotFound(contact_id)
         self._send("DELETE", business_id, f"/v1/contacts/{contact_id}/summary")
+
+    # ----- Availability (WIZ-47) -----
+
+    def availability(self, business_id: str) -> dict:
+        """The business's cached iCal feeds (GET /v1/availability): {enabled, status,
+        fetched_at, age_seconds, feeds: [...]}. Feed URLs are never included."""
+        return self._get(business_id, "/v1/availability")
+
+    def refresh_availability(self, business_id: str) -> dict:
+        """Fetch the business's feeds now; returns the same JSON as availability()."""
+        return self._send("POST", business_id, "/v1/availability/refresh")
+
+    def availability_check(self, business_id: str, contact_id: str) -> dict | None:
+        """The contact's last availability check made for an auto-reply, or None."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        try:
+            return self._get(business_id, f"/v1/contacts/{contact_id}/availability-check")
+        except ConversationNotFound:
+            return None
 
     # ----- Auto-replies (WIZ-40) -----
 

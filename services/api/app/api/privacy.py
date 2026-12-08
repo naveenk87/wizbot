@@ -108,6 +108,9 @@ send them in a chat.</p>
 <ul>
 <li>To receive your messages and reply to them, including automated answers drawn from the
 business's own information.</li>
+<li>To tell you which rooms are free for the dates you ask about. We read the business's own
+availability calendar for this; nothing about you (your number, name or messages) is sent to
+the booking system.</li>
 <li>To let the business's staff read the conversation and reply themselves.</li>
 <li>To keep the service secure and working, and to fix problems.</li>
 </ul>

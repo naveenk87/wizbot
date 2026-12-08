@@ -91,6 +91,7 @@ from . import knowledge as kb
 from .ai import call_log
 from .ai.llm import LLMError
 from .ai.registry import ModelConfigError, get_llm
+from .availability import Availability, availability_block
 from .customer_summary import CustomerSummary, customer_block
 from .ingestion.embeddings import ApproxTokenizer
 from .llm_log import link_question
@@ -107,7 +108,14 @@ if TYPE_CHECKING:
 log = logging.getLogger("wizbot_admin.answering")
 
 PROMPT_FILE = Path(__file__).parent / "ai" / "answer_prompt.yaml"
-STATUSES = ("answered", "no_answer", "nothing_relevant", "timeout", "unavailable")
+STATUSES = (
+    "answered",
+    "no_answer",
+    "nothing_relevant",
+    "timeout",
+    "unavailable",
+    "availability_unconfirmed",
+)
 # What the admin (and later the customer) is told for each status other than "answered".
 MESSAGES = {
     "no_answer": "Your knowledge doesn't cover this question, so WizBot said it doesn't know.",
@@ -117,6 +125,10 @@ MESSAGES = {
     ),
     "timeout": "The model took too long to answer. Try again, or ask a shorter question.",
     "unavailable": "Answers aren't available right now. Try again in a minute.",
+    "availability_unconfirmed": (
+        "This asks about free rooms, but the availability calendar couldn't be read or is out "
+        "of date, so WizBot didn't answer. On WhatsApp the fallback message is sent instead."
+    ),
 }
 # The fixed phrase the prompt asks for when the context doesn't cover the question.
 NO_ANSWER = "I don't know"
@@ -250,6 +262,9 @@ class Answer:
     stage: str | None = None
     # Whether a <customer> block (WIZ-38) was sent; the summary itself is never kept.
     customer_summary_used: bool = False
+    # The availability check sent as the <availability> block (WIZ-47): Availability.to_json(),
+    # dates, unit names and numbers only. None when the question wasn't about availability.
+    availability: dict | None = None
     # The LLM call log row of the model call (WIZ-41), when the model was called and logged.
     llm_call_id: str | None = field(default=None, compare=False)
     detail: str = field(default="", compare=False)  # internal reason, logged, never shown
@@ -282,6 +297,7 @@ class Answer:
             "stage": self.stage,
             "stage_label": stage_label(self.stage) or None,
             "customer_summary_used": self.customer_summary_used,
+            "availability": self.availability,
             "duration_ms": self.duration_ms,
         }
 
@@ -392,6 +408,7 @@ def build_messages(
     stage: str | None = None,
     *,
     greeting: str = "",
+    availability: Availability | None = None,
     customer_tokens: int = 300,
     tokenizer: Tokenizer | None = None,
 ) -> list[tuple[str, str]]:
@@ -399,7 +416,9 @@ def build_messages(
     turns (customer as human, business as ai), then the <customer> block (if there is a
     summary), the numbered <chunk> blocks and the question. No history gives the two messages;
     no stage gives the system message exactly as before; no summary gives the human message
-    exactly as before. A `greeting` adds the opening note after the stage section."""
+    exactly as before. A `greeting` adds the opening note after the stage section. An
+    `availability` check (WIZ-47) adds the <availability> block after the <customer> block;
+    with none the human message is exactly as before."""
     prompt = load_prompt()
     block = customer_block(
         CustomerSummary.coerce(customer), customer_tokens, tokenizer or ApproxTokenizer()
@@ -408,9 +427,13 @@ def build_messages(
         f'<chunk n="{s.number}" source="{_label(s)}">\n{_clean(s.text.strip())}\n</chunk>'
         for s in sources
     )
+    if not sources:  # only with an availability block: nothing in the knowledge matched
+        context = "(none)"
+    available = availability_block(availability)
     user = (
         prompt["user"]
         .replace("{customer}", f"{block}\n\n" if block else "")
+        .replace("{availability}", f"{available}\n\n" if available else "")
         .replace("{context}", context)
         .replace("{question}", _clean(question))
     )
@@ -530,6 +553,7 @@ def answer_question(
     stage: str | None = None,
     customer: Any = None,
     greeting: str = "",
+    availability: Availability | None = None,
 ) -> Answer:
     """Answer `question` from this business's knowledge, whole, in one result.
 
@@ -546,7 +570,11 @@ def answer_question(
     window to config.history_messages_with_summary and feeds the enquirer's <still_to_ask>
     line. It is ignored when config.summary_enabled is False. `greeting` (WIZ-42) is the
     welcome line the caller will put in front of the reply: the model is told not to greet
-    again. It is not added to the answer text here.
+    again. It is not added to the answer text here. `availability` (WIZ-47) is the caller's
+    availability check (wizbot_admin.availability.availability_for): it goes into the prompt as
+    the <availability> block, and the model is asked even when no knowledge chunk passes the
+    cutoff. An "unconfirmed" check (stale or missing calendar data) returns
+    availability_unconfirmed at once, without searching or calling the model.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
@@ -577,6 +605,7 @@ def answer_question(
         retrieval_query=query,
         stage=stage,
         customer_summary_used=bool(block),
+        availability=availability.to_json() if availability is not None else None,
     )
 
     def done(**changes: Any) -> Answer:
@@ -585,6 +614,11 @@ def answer_question(
             log.warning("answer %s for business %s: %s", answer.status, business_id, answer.detail)
         return answer
 
+    # 0. Availability asked while the calendar data is stale or missing: the caller sends the
+    #    fallback ("we'll confirm shortly") rather than a guess.
+    if availability is not None and availability.status == "unconfirmed":
+        return done(status="availability_unconfirmed")
+
     # 1. Search this business's knowledge (kb.search drops anything from another business),
     #    with the previous customer turn(s) joined to the question when there is history.
     try:
@@ -592,9 +626,10 @@ def answer_question(
     except kb.PipelineUnavailable as exc:
         return done(status="unavailable", detail=f"search: {exc}")
 
-    # 2. Relevance cutoff: with nothing left, don't call the model.
+    # 2. Relevance cutoff: with nothing left, don't call the model (unless there is an
+    #    availability block to answer from).
     relevant = [r for r in results if r.get("score") is not None and r["score"] >= min_score]
-    if not relevant:
+    if not relevant and availability is None:
         scores = [r["score"] for r in results if r.get("score") is not None]
         return done(status="nothing_relevant", best_score=max(scores) if scores else None)
 
@@ -615,6 +650,7 @@ def answer_question(
         customer=customer,
         stage=stage,
         greeting=greeting,
+        availability=availability,
         customer_tokens=config.summary_tokens,
         tokenizer=tokenizer,
     )
@@ -671,6 +707,7 @@ def save_question(
         retrieval_query=answer.retrieval_query,
         stage=answer.stage,
         customer_summary_used=answer.customer_summary_used,
+        availability=answer.availability,
         duration_ms=answer.duration_ms,
         llm_call_id=answer.llm_call_id,
     )
@@ -745,4 +782,5 @@ def answer_from_row(row: KnowledgeQuestion) -> Answer:
         retrieval_query=row.retrieval_query,
         stage=row.stage,
         customer_summary_used=bool(row.customer_summary_used),
+        availability=row.availability,
     )

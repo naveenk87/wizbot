@@ -45,6 +45,12 @@ from app.services.auto_reply import (
     ReplyWorker,
     reply_loop,
 )
+from app.services.availability import (
+    AvailabilityConfig,
+    AvailabilityService,
+    ICalAvailabilityProvider,
+    availability_loop,
+)
 from app.services.customer_stages import advance_loop
 from app.services.customer_summaries import purge_loop as summary_purge_loop
 from app.services.media import (
@@ -91,6 +97,7 @@ def create_app(
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     auto_reply = AutoReplyConfig.from_settings(settings)
+    availability_config = AvailabilityConfig.from_settings(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -117,6 +124,17 @@ def create_app(
         if app.state.reply_sender is None:
             app.state.reply_sender = app.state.send_service
         app.state.media_links = media_links_from_settings(settings, storage)
+        # Room availability from iCal feeds (WIZ-47); built when off too, so its routes answer.
+        app.state.availability = AvailabilityService(
+            app.state.sessionmaker,
+            availability_config,
+            ICalAvailabilityProvider(
+                http,
+                timeout=availability_config.fetch_timeout_seconds,
+                attempts=availability_config.fetch_attempts,
+                horizon_days=availability_config.horizon_days,
+            ),
+        )
         if webhook_processor is None:
             # Webhook messages are stored in the database once there is one to store them in.
             media = MediaDownloader(
@@ -167,6 +185,9 @@ def create_app(
                     retention_days=settings.customer_summary_retention_days,
                 )
             )
+        availability_task: asyncio.Task[None] | None = None
+        if availability_config.enabled and availability_config.sources:
+            availability_task = asyncio.create_task(availability_loop(app.state.availability))
         reply_task: asyncio.Task[None] | None = None
         if auto_reply.enabled:
             worker = ReplyWorker(
@@ -179,12 +200,13 @@ def create_app(
                     timeout=settings.answer_timeout_seconds + TIMEOUT_MARGIN_SECONDS,
                 ),
                 sender=app.state.reply_sender,
+                availability=app.state.availability,
             )
             reply_task = asyncio.create_task(
                 reply_loop(worker, interval_seconds=auto_reply.poll_interval_seconds)
             )
         yield
-        for task in (purge_task, stage_task, summary_task, reply_task):
+        for task in (purge_task, stage_task, summary_task, availability_task, reply_task):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

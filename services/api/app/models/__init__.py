@@ -10,6 +10,7 @@ from app.models.auto_reply import (
     ReplyKind,
     SkipReason,
 )
+from app.models.availability import AvailabilityCheck, AvailabilityFeed
 from app.models.base import Base
 from app.models.customer_stage import (
     STAGE_LABELS,
@@ -43,6 +44,8 @@ __all__ = [
     "MEDIA_MESSAGE_TYPES",
     "STAGE_LABELS",
     "AutoReplySetting",
+    "AvailabilityCheck",
+    "AvailabilityFeed",
     "Base",
     "Contact",
     "Conversation",

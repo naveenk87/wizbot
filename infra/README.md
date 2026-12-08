@@ -143,6 +143,12 @@ You need the AWS CLI signed in to the target account with admin rights, Terrafor
 - **Code changes:** merge to main. When CI passes, the Deploy workflow ships the commit.
 - **Infrastructure changes:** edit the Terraform, run `terraform plan` and `terraform apply`. The services ignore task-definition changes made by Terraform, so run the Deploy workflow afterwards to roll out new CPU, memory or environment settings.
 - **Rotating WhatsApp credentials:** run `put-secret-value` as in step 4, then run the Deploy workflow.
+- **Room availability feeds (WIZ-47):** the MeruSync iCal URLs are secrets (they carry no token). Put the JSON described in `services/api/README.md` into the `availability-sources` secret, set `availability_enabled = true` (and `availability_timezone` to the property's timezone), apply, then run the Deploy workflow:
+  ```bash
+  aws secretsmanager put-secret-value --region eu-west-2 \
+    --secret-id wizbot-production/availability-sources --secret-string file://availability-sources.json
+  ```
+  Don't commit that file. `extract_model` (Claude by default) reads the stay dates from guest messages.
 - **A shell in a running task:**
   `aws ecs execute-command --cluster wizbot-production --task <task id> --container api --interactive --command sh`
 - **Logs:** CloudWatch log groups `/ecs/wizbot-production/api` and `/ecs/wizbot-production/admin`.

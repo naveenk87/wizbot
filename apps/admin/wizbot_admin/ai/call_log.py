@@ -25,7 +25,8 @@ How it is used:
     current_context() and current_captures() when a call starts.
 
 Contents:
-    SOURCES: where calls come from (ask, auto_reply, summary, summary_refresh).
+    SOURCES: where calls come from (ask, auto_reply, summary, summary_refresh, availability:
+        reading stay dates for an availability check, WIZ-47).
     CallContext, llm_call_context(**fields), current_context(), with_llm_call_context(fn, ...).
     CallRecord: one call as the wrapper saw it (request, reply, tokens, timings, status).
     CallRecorder: what the wrapper needs from a recorder (record, mark_timeout).
@@ -46,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-SOURCES = ("ask", "auto_reply", "summary", "summary_refresh")
+SOURCES = ("ask", "auto_reply", "summary", "summary_refresh", "availability")
 
 
 @dataclass(frozen=True)
