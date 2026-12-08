@@ -272,7 +272,7 @@ run "plan" {
     error_message = "Only the health check intervals changed in WIZ-46: timeouts, thresholds, retries and start periods stay as they were."
   }
   assert {
-    condition     = local.api_secrets.AVAILABILITY_SOURCES == aws_secretsmanager_secret.availability_sources.arn && !contains(keys(local.api_environment), "AVAILABILITY_SOURCES") && local.api_environment.AVAILABILITY_ENABLED == "false" && local.admin_environment.AVAILABILITY_ENABLED == "false" && local.admin_environment.MODEL_LLM_EXTRACT == "anthropic:claude-haiku-5-5"
-    error_message = "WIZ-47: the iCal feed URLs reach the API only as a secret, and availability starts off."
+    condition     = !contains(keys(local.api_secrets), "AVAILABILITY_SOURCES") && !contains(keys(local.api_environment), "AVAILABILITY_SOURCES") && local.api_environment.AVAILABILITY_PROPERTIES == "" && !contains(keys(local.admin_environment), "AVAILABILITY_PROPERTIES") && local.api_environment.AVAILABILITY_ENABLED == "false" && local.admin_environment.AVAILABILITY_ENABLED == "false" && local.admin_environment.MODEL_LLM_EXTRACT == "anthropic:claude-haiku-5-5"
+    error_message = "WIZ-49: the MeruSync properties reach the API as a plain variable (no availability secret any more), and availability starts off."
   }
 }

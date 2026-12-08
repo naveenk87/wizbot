@@ -115,25 +115,6 @@ resource "aws_secretsmanager_secret_version" "anthropic_api_key" {
   }
 }
 
-# Room availability feeds (WIZ-47): AVAILABILITY_SOURCES for the API, JSON of business id ->
-# feeds (key, unit, scope, ical_url, book_url). The MeruSync iCal URLs carry no token, so anyone
-# holding one can read the calendar: they live only here. Created as "{}" (no feeds) and then
-# left alone: set the real JSON with `aws secretsmanager put-secret-value` (infra/README.md).
-resource "aws_secretsmanager_secret" "availability_sources" {
-  name                    = "${local.name}/availability-sources"
-  description             = "AVAILABILITY_SOURCES for the WizBot API: iCal feed URLs per business (secret)"
-  recovery_window_in_days = 7
-}
-
-resource "aws_secretsmanager_secret_version" "availability_sources" {
-  secret_id     = aws_secretsmanager_secret.availability_sources.id
-  secret_string = "{}"
-
-  lifecycle {
-    ignore_changes = [secret_string, version_stages]
-  }
-}
-
 resource "aws_secretsmanager_secret" "whatsapp" {
   name                    = "${local.name}/whatsapp"
   description             = "WhatsApp Cloud API credentials (JSON: ${join(", ", keys(local.whatsapp_secret_keys))})"

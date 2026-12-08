@@ -1,6 +1,7 @@
-{#- The Availability section of the details panel (WIZ-47): the last room availability check an
-    auto-reply made for this contact (dates, which rooms were free, how old the calendar data
-    was), from GET /v1/contacts/{id}/availability-check. Read-only. -#}
+{#- The Availability section of the details panel (WIZ-47, WIZ-49): the last room availability
+    check an auto-reply made for this contact (dates, which rooms were free and their quoted
+    totals, how old the calendar data was), from GET /v1/contacts/{id}/availability-check.
+    Read-only. -#}
 <section class="details-section availability-section" aria-labelledby="availability-heading" data-availability-section>
   <h3 class="details-section-title" id="availability-heading">Availability</h3>
   {% if availability_unavailable %}
@@ -16,7 +17,7 @@
     <dd>{{ c.check_in | nice_date }} to {{ c.check_out | nice_date }}{% if r.nights %} ({{ r.nights }} night{{ "s" if r.nights != 1 }}){% endif %}{% if r.year_assumed %} <span class="chip" title="The guest didn't say the year">year assumed</span>{% endif %}</dd>
     {% endif %}
     {% if r.party_size %}<dt>Party</dt><dd>{{ r.party_size }}</dd>{% endif %}
-    {% if r.free_units %}<dt>Free</dt><dd>{{ r.free_units | join(", ") }}</dd>{% endif %}
+    {% if r.free_units %}<dt>Free</dt><dd>{% for u in r.free_units %}{{ u }}{% if r.prices and r.prices.get(u) is not none %} <span class="muted" data-price>{% if r.price_from %}from {% endif %}{{ r.prices[u] | money(r.currency or "INR") }}</span>{% endif %}{{ ", " if not loop.last }}{% endfor %}</dd>{% endif %}
     {% if r.taken_units %}<dt>Taken</dt><dd>{{ r.taken_units | join(", ") }}</dd>{% endif %}
     {% if r.unknown_units %}<dt>Not checked</dt><dd>{{ r.unknown_units | join(", ") }}</dd>{% endif %}
   </dl>

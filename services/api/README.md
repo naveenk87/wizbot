@@ -141,34 +141,52 @@ Sending goes through a `ReplySender` (`create_app(reply_sender=...)`), by defaul
 
 Messages in `GET /v1/conversations/{id}/messages` carry `reply` (an inbound message's job: status, skip reason, answer status, fallback or answer, the outbound message) and `auto_reply` (an outbound message a job sent); conversations carry `auto_reply_paused`.
 
-## Room availability from iCal feeds (WIZ-47)
+## Room availability and rates from MeruSync Book Now (WIZ-49)
 
-Grand Beach Villa's channel manager, MeruSync, has no API, but it publishes iCal feeds of the nights a room (or the whole property) is not available: **Setup › Book And Pay Now Settings › HTML Code › Tracking Link › ICAL**, for the whole property ("Property ICal") or one room. Keep **Need Guest** off (it adds guest names to the feed; the parser ignores them anyway).
+Grand Beach Villa's channel manager, MeruSync, has no published API. Its Book Now booking page (`https://app.merusync.com/booknow/grand-beach-villa-24726`) loads every room's allocation, bookings and nightly price for a date range from one JSON endpoint, with no login, and that is what WizBot reads (WIZ-47's calendar feeds were replaced because the property feed only showed whole-property closures and each room needed its own secret URL):
 
-**What the feeds mean** (checked against **Rates & Inventory › Calendar View** on 2026-12-08): the property feed lists exactly the grey "not available" dates of the Calendar View's **Hotel** tab (11, 20–23, 25, 26, 28, 29 and 31 Dec 2026 when checked), so a night in it means the whole property is closed, not that every room is booked. Rooms can be taken on nights it leaves open (12 Dec, with most rooms booked, isn't in it). So the property feed alone can only say "the villa is closed"; to say which rooms are free, add each room's own feed. Each event is one all-day night (`DTSTART;VALUE=DATE` to the next day) with `SUMMARY:Not Available`, a fresh UID on every fetch, and `REFRESH-INTERVAL` of 5 minutes.
-
-Set `AVAILABILITY_ENABLED=true` and `AVAILABILITY_SOURCES`, JSON per business id. **It is a secret**: the feed URLs have no token, so anyone with one can read the calendar. Never commit it; on AWS it is the `availability-sources` secret.
-
-```json
-{"default": [
-  {"key": "property", "unit": "Grand Beach Villa", "scope": "property",
-   "ical_url": "https://app.merusync.com/booknow/home/ical?sid=...", "book_url": "https://app.merusync.com/booknow/grand-beach-villa-24726"},
-  {"key": "room-1", "unit": "Room 1", "room_code": "R1",
-   "ical_url": "https://...", "book_url": "https://app.merusync.com/booknow/.../booking?rid=..."}
-]}
+```
+POST https://app.merusync.com/booknow/Home/GetAvailableRooms
+{"Adult": 1, "Child": 0, "NoOfRooms": "1", "RoomId": 0, "SupplierId": "12358",
+ "ArrivalDate": "2026-12-16", "DepartureDate": "2026-12-19"}
 ```
 
-A `property` feed closes every unit on its nights; `unit` feeds (the default) close one unit. With only a property feed, the property is the one unit guests are told about. `room_code` (R1..R7) matches WIZ-48's bookings for later.
+**The endpoint is undocumented and MeruSync's terms were not checked**: it may change without notice. The parser fails closed, so a changed response is a fetch error like an HTTP error: the last good copy is kept, goes stale, and `consecutive_failures` climbs. No guest data is sent. The cloud sandbox can't reach `app.merusync.com`, so tests use a response recorded on 2026-12-08 (`tests/fixtures/merusync/`).
 
-`availability_loop` fetches each feed every `AVAILABILITY_POLL_SECONDS` (300) with a `AVAILABILITY_FETCH_TIMEOUT_SECONDS` timeout and up to `AVAILABILITY_FETCH_ATTEMPTS` tries with backoff, parses it with `icalendar` (dates only), and stores the blocked nights in `availability_feeds` with `fetched_at`. A failed fetch records the error and keeps the last good copy. Data older than `AVAILABILITY_STALE_MINUTES` (30) is stale. Feed URLs never appear in logs (httpx's request log is turned down), the database or any response.
+What is read (see `app/services/availability.py`): `lstBookNowRoomDetail` is a JSON string; its `BookNowRoomRatePlanDetails[]` has one entry per room with `RateDetails[]` per night. A night is **taken** when `TotalAllocation` is 0, `Booked >= TotalAllocation`, or `StopSell` / `RoomStopSell` is set; a night missing from the response is taken too. **Rates** come from `InvoiceAddons` (another JSON string): the "Accommodation" row with the room's `RoomRatePlanId` has a `"YYYY.MM.DD"` key per night whose value starts with the INR nightly rate (`"2596,0.00:..."`). That is the direct booking-engine price for up to `AdultInPrice` adults; each extra adult adds `ExtraAdultPrice` (500) a night. OTA prices differ, and no taxes come back for this property.
 
-The reply worker adds the snapshot to the `POST /internal/replies` body when the business has feeds; the admin reads the dates, works out which rooms are free and returns the check, which is kept per contact in `availability_checks`. `availability_unconfirmed` (stale or missing data) sends the fallback.
+**Full House:** MeruSync zeroes Rooms 1 to 6 on nights the Full House is booked, and the Full House on nights any of them is booked; Room 7 is separate. A `full_house` unit's `covers` repeats that rule from the `Booked` counts, in case MeruSync ever stops zeroing them.
+
+Set `AVAILABILITY_ENABLED=true` and `AVAILABILITY_PROPERTIES`, plain JSON per business id (no secret: the supplier id is in the public Book Now page). Grand Beach Villa:
+
+```json
+{"default": {
+  "supplier_id": "12358",
+  "book_url": "https://app.merusync.com/booknow/grand-beach-villa-24726",
+  "units": [
+    {"key": "room-1", "unit": "Room 1", "room_id": 23898, "room_code": "R1"},
+    {"key": "room-2", "unit": "Room 2", "room_id": 23899, "room_code": "R2"},
+    {"key": "room-3", "unit": "Room 3", "room_id": 23900, "room_code": "R3"},
+    {"key": "room-4", "unit": "Room 4", "room_id": 23901, "room_code": "R4"},
+    {"key": "room-5", "unit": "Room 5", "room_id": 23902, "room_code": "R5"},
+    {"key": "room-6", "unit": "Room 6", "room_id": 23903, "room_code": "R6"},
+    {"key": "room-7", "unit": "Room 7", "room_id": 24633, "room_code": "R7"},
+    {"key": "full-house", "unit": "Full House", "room_id": 23904, "scope": "full_house", "covers": ["room-1", "room-2", "room-3", "room-4", "room-5", "room-6"]}
+  ]
+}}
+```
+
+A unit is matched by `room_id`, else `room_name`, else its `unit` name. `book_url` on a unit overrides the property's link. `room_code` (R1..R7) matches WIZ-48's bookings for later.
+
+`availability_loop` makes **one request per business** every `AVAILABILITY_POLL_SECONDS` (300) for today up to `AVAILABILITY_HORIZON_DAYS` (120) ahead, with a `AVAILABILITY_FETCH_TIMEOUT_SECONDS` (15) timeout and up to `AVAILABILITY_FETCH_ATTEMPTS` tries with backoff, and stores each unit's taken nights, nightly rates and price terms in `availability_feeds` (one row per unit) with `fetched_at`. A failed fetch records the error and keeps the last good copy; a configured room missing from the response fails on its own. Data older than `AVAILABILITY_STALE_MINUTES` (30) is stale.
+
+The reply worker adds the snapshot to the `POST /internal/replies` body when the business has a property; the admin reads the dates, works out which rooms are free and their totals, and returns the check, which is kept per contact in `availability_checks` (with the quoted totals). `availability_unconfirmed` (stale or missing data) sends the fallback.
 
 | Route | What it does |
 | --- | --- |
-| `GET /v1/availability` | The business's feeds as cached: status (`not_configured`, `ok`, `stale`, `unavailable`), each feed's blocked nights as `[start, end)` ranges, last status and error, data age. Reading never fetches. |
-| `POST /v1/availability/refresh` | Fetch the business's feeds now, then the same JSON. |
-| `GET /v1/contacts/{id}/availability-check` | The contact's last check (dates, free and taken units, data age), or `404`. |
+| `GET /v1/availability` | The business's units as cached: status (`not_configured`, `ok`, `stale`, `unavailable`), the property's `book_url`, and per unit (`feeds[]`) its taken nights as `[start, end)` ranges, `rates` (ISO date to nightly rate), `currency`, `adults_in_price`, `max_adults`, `extra_adult_price`, last status and error, data age. Reading never fetches. |
+| `POST /v1/availability/refresh` | Fetch the business's units now, then the same JSON. |
+| `GET /v1/contacts/{id}/availability-check` | The contact's last check (dates, free and taken units, quoted `prices`, data age), or `404`. |
 
 ### Register the webhook with Meta
 

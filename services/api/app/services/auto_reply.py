@@ -15,8 +15,9 @@ Purpose:
        the last one that was handled on its own, joined in order as the question), the stage
        (WIZ-39), the summary (WIZ-38), recent_history before the burst (WIZ-36), first_reply
        (WIZ-42: no outbound message in the conversation yet, so the admin can open with the
-       business's welcome line) and, when the business has iCal feeds, the availability
-       snapshot (WIZ-47, app.services.availability). Every read uses the job's business_id.
+       business's welcome line) and, when the business has a MeruSync property, the
+       availability snapshot (WIZ-47, WIZ-49, app.services.availability). Every read uses
+       the job's business_id.
     3. Asks the admin for the reply (app.services.admin_client, POST /internal/replies), which
        runs answer_question(model_task="chat_reply") and logs it to knowledge_questions.
     4. answered / greeted (WIZ-42: the welcome line alone, for a first message such as "Hi"):
@@ -98,7 +99,7 @@ MAX_QUESTION_CHARS = 4000
 # Answer statuses whose reply_text is sent (greeted: the welcome line alone, WIZ-42), and those
 # that send the fallback straight away; anything else is retried first.
 REPLY_STATUSES = ("answered", "greeted")
-# availability_unconfirmed (WIZ-47): the guest asked about dates while the iCal data was
+# availability_unconfirmed (WIZ-47): the guest asked about dates while the MeruSync data was
 # missing or stale, so the fallback ("we'll get back to you shortly") goes out.
 FALLBACK_STATUSES = ("no_answer", "nothing_relevant", "availability_unconfirmed")
 RETRY_BACKOFF_SECONDS = 2.0
@@ -649,9 +650,10 @@ class ReplyWorker:
             "stage": stage,
             "customer": customer,
         }
-        # WIZ-47: the cached iCal feeds, when the business has any. The admin decides whether
-        # the message is about availability, reads the dates and works out which units are free.
-        if self.availability is not None and self.availability.config.feeds(job.business_id):
+        # WIZ-47/49: the cached MeruSync units and rates, when the business has a property.
+        # The admin decides whether the message is about availability, reads the dates and
+        # works out which units are free and what they cost.
+        if self.availability is not None and self.availability.config.units(job.business_id):
             body["availability"] = await self.availability.snapshot(session, job.business_id)
         return body
 

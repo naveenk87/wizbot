@@ -108,16 +108,16 @@ The first auto-reply in a conversation (services/api sends `first_reply` when th
 
 The enquirer prompt (`ai/stages/enquirer.yaml`) first finds out what the customer is looking for (summary field `looking_for`), then, for a room, the arrival date and number of nights, how many people, and anything special, one question per reply. It never asks where they are travelling from.
 
-### Room availability (WIZ-47)
+### Room availability and prices (WIZ-47, WIZ-49)
 
-When `AVAILABILITY_ENABLED=true` here and in services/api (which holds the iCal feeds, see its README), a WhatsApp question about free rooms is answered from MeruSync's calendar. It is a fixed step, not a model tool call (`wizbot_admin/availability.py`):
+When `AVAILABILITY_ENABLED=true` here and in services/api (which reads MeruSync's Book Now endpoint, see its README), a WhatsApp question about free rooms is answered from MeruSync's rooms and nightly rates. It is a fixed step, not a model tool call (`wizbot_admin/availability.py`):
 
 1. A word check (available, free, book, nights, check-in, dates, or a date after such a message) picks the messages worth a look.
 2. The `extract` model reads check-in, check-out or nights, party size and whether the guest said the year, as JSON (`ai/availability_prompt.yaml`), from the message, the last few turns and the summary's stay. It shows in the LLM call log with source `availability`. The code drops past dates, check-out before check-in, stays over `AVAILABILITY_MAX_NIGHTS` and dates more than 400 days out; then the guest is asked for dates.
-3. A unit is free when none of the nights from check-in up to, not including, check-out is blocked in its own feed or in a whole-property feed.
-4. `answer_question(availability=...)` adds an `<availability>` block (dates, free units with their Book Now links, taken ones, data age, an assumed year) and rule 9 of `ai/answer_prompt.yaml`: use only that block for availability, never promise or hold a room, say "subject to confirmation on booking", no prices. The model is asked even when no knowledge chunk matches. Stale or missing calendar data gives `availability_unconfirmed` with no model call, and services/api sends its fallback ("we'll get back to you shortly").
+3. A unit is free when none of the nights from check-in up to, not including, check-out is taken in its own data (services/api has already applied the Full House rule). Each free unit's **total** is the sum of its nightly rates for those nights plus `extra_adult_price` per adult over `adults_in_price` per night when the party size is known and fits the room; with no party size, or a party bigger than the room, it is a "from" price. No price when a night has no rate or the data is stale.
+4. `answer_question(availability=...)` adds an `<availability>` block (dates, free units with their totals in INR and Book Now links, taken ones, data age, an assumed year) and rule 9 of `ai/answer_prompt.yaml`: use only that block for availability and prices, never promise or hold a room, say "subject to confirmation on booking", quote a total only as the direct booking price on the Book Now link ("from" when the block says so), never invent, estimate or discount a price. The model is asked even when no knowledge chunk matches. Stale or missing calendar data gives `availability_unconfirmed` with no model call, and services/api sends its fallback ("we'll get back to you shortly").
 
-The check (dates, unit names, data age; never guest text) goes back to services/api, which shows it in the Chats contact panel under **Availability**, and into `knowledge_questions.availability`. The Ask page takes optional test check-in/check-out dates (they skip the model) and shows the check under the answer. The **Availability** page (`/availability`, linked from the dashboard) lists each feed's last fetch, errors and data age, has **Fetch now**, and checks typed dates with the same rule, to compare with MeruSync's Calendar View.
+The check (dates, unit names, quoted totals, data age; never guest text) goes back to services/api, which shows it in the Chats contact panel under **Availability**, and into `knowledge_questions.availability`. The Ask page takes optional test check-in/check-out dates (they skip the model) and shows the check and totals under the answer. The **Availability** page (`/availability`, linked from the dashboard) lists each room's last fetch, errors, data age, next taken night and tonight's rate, has **Fetch now**, and checks typed dates (and optionally the number of adults) with the same rule and prices, to compare with the Book Now page.
 
 ### Knowledge
 
@@ -387,7 +387,7 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `CUSTOMER_SUMMARY_TIMEOUT_SECONDS` | No | `30` | How long the `summarise` model may take before the summary is left unchanged |
 | `CHAT_HISTORY_MESSAGES_WITH_SUMMARY` | No | `4` | Earlier messages sent with an answer when a customer summary is sent too |
 | `ADMIN_INTERNAL_KEYS` | Yes for auto-replies | empty (closed) | Comma-separated keys services/api may send to `/internal/` as `Authorization: Bearer` (its `ADMIN_INTERNAL_KEY`, WIZ-40) |
-| `AVAILABILITY_ENABLED` | No | `false` | Room availability in replies, the Chats Availability section and the Availability page (WIZ-47); services/api's switch of the same name holds the feeds |
+| `AVAILABILITY_ENABLED` | No | `false` | Room availability in replies, the Chats Availability section and the Availability page (WIZ-47); services/api's switch of the same name reads MeruSync (WIZ-49) |
 | `AVAILABILITY_TIMEZONE` | No | `Europe/London` | The property's timezone: "tomorrow" and "this Friday" are worked out from its date |
 | `AVAILABILITY_EXTRACT_TIMEOUT_SECONDS` | No | `15` | How long the `extract` model may take to read the dates before the reply goes ahead without availability |
 | `AVAILABILITY_MAX_NIGHTS` | No | `30` | Longest stay checked; longer ones get asked for dates again |

@@ -1,9 +1,9 @@
-"""Room availability in replies: dates from the chat, the free-room check and the prompt block
-(WIZ-47).
+"""Room availability and prices in replies: dates from the chat, the free-room check and the
+prompt block (WIZ-47, WIZ-49).
 
 Purpose:
-    services/api caches the business's MeruSync iCal feeds (app.services.availability there)
-    and sends the cached nights with each reply (`availability` in POST /internal/replies);
+    services/api caches each room's taken nights and nightly rates from MeruSync's Book Now
+    endpoint (app.services.availability there) and sends them with each reply (`availability` in POST /internal/replies);
     the Ask page fetches the same snapshot from GET /v1/availability. This module turns that
     into what the answer prompt needs, as a fixed step rather than a model tool call:
 
@@ -13,29 +13,36 @@ Purpose:
        log with source "availability") for check-in, check-out or nights, party size and
        whether the guest said the year, as JSON, from the message, the last few turns and the
        customer summary's stay. resolve_stay() then checks it: no past dates, check-out after
-       check-in, at most AVAILABILITY_MAX_NIGHTS, within the feeds' year.
+       check-in, at most AVAILABILITY_MAX_NIGHTS, at most 400 days ahead.
     3. Check: check_stay() works out which units are free. A unit is free when none of the
-       nights from check-in up to, not including, check-out is blocked in its own feed or in a
-       "property" feed (MeruSync's property feed is the Calendar View's Hotel tab: a night in
-       it closes everything). With no per-unit feeds, the property itself is the one unit.
-       Missing or stale data (services/api marks data older than AVAILABILITY_STALE_MINUTES)
-       in a property feed, or in every unit feed, gives "unconfirmed": answer_question then
-       returns availability_unconfirmed without a model call and services/api sends the
-       fallback ("we'll get back to you shortly"). A single stale unit feed only leaves that
-       unit out ("could not be checked").
+       nights from check-in up to, not including, check-out is taken in its own data.
+       services/api already applies the Full House rule (a Full House booking takes Rooms 1
+       to 6, a booked room takes the Full House; Room 7 is separate), so every unit, Full
+       House included, is checked on its own nights. Missing or stale data (services/api
+       marks data older than AVAILABILITY_STALE_MINUTES) in every unit gives "unconfirmed":
+       answer_question then returns availability_unconfirmed without a model call and
+       services/api sends the fallback ("we'll get back to you shortly"). A single stale unit
+       is only left out ("could not be checked").
+       Price: for each free unit, quote() adds up its nightly rates for the guest's nights
+       (the direct booking-engine rate for up to adults_in_price adults) and, when the party
+       size is known and fits the unit, extra_adult_price per extra adult per night. With no
+       party size, or a party too big for one unit, the total is a "from" price. No price
+       when any night has no rate.
     4. Block: availability_block() renders the <availability> block for the answer prompt:
        the dates, the free units with their Book Now links, the taken ones, and how old the
-       data is; or a note to ask for the dates. answer_prompt.yaml's rule 9 says to use only
-       this block for availability, never to promise or hold a room, to say "subject to
-       confirmation on booking" and never to quote prices.
+       data is, each free unit's total in INR; or a note to ask for the dates.
+       answer_prompt.yaml's rule 9 says to use only this block for availability and prices,
+       never to promise or hold a room, to say "subject to confirmation on booking", to quote
+       a total only as the direct-booking price on the Book Now link ("from" when the block
+       says so) and never to invent or discount a price.
 
-    No guest data goes to MeruSync: the feeds are read by services/api with no guest details.
-    The check that is kept (Availability.to_json, stored by services/api for the Chats panel
-    and in knowledge_questions.availability) holds dates, unit names and numbers only.
+    No guest data goes to MeruSync: services/api reads it with no guest details. The check
+    that is kept (Availability.to_json, stored by services/api for the Chats panel and in
+    knowledge_questions.availability) holds dates, unit names and numbers only.
 
 How it is used:
     routers/internal.py and routers/ask.py call availability_for(...) and pass the result to
-    answering.answer_question(availability=...). routers/availability.py shows the feeds.
+    answering.answer_question(availability=...). routers/availability.py shows the units.
 
 Contents:
     STATUSES: free, none_free, unconfirmed, dates_needed.
@@ -43,8 +50,10 @@ Contents:
     looks_like_availability(question, history): the gate.
     StayRequest, load_prompt(), build_extract_messages(...), extract_stay(...),
         resolve_stay(data, today, max_nights): reading the dates.
+    FreeUnit, quote(unit, check_in, check_out, party_size): a free unit and its price.
     Availability, check_stay(snapshot, check_in, check_out, ...): the check.
-    availability_block(check, now): the prompt block.
+    money(amount, currency): "5,192 INR".
+    availability_block(check): the prompt block.
     availability_for(...): steps 1 to 3 together.
     today_in(timezone): today's date at the property.
     DateError, parse_dates(check_in, check_out, max_nights): dates typed by an admin.
@@ -314,10 +323,56 @@ def extract_stay(
 
 @dataclass(frozen=True)
 class FreeUnit:
-    """A unit free for the dates, and where to book it."""
+    """A unit free for the dates, where to book it, and its total for the stay."""
 
     name: str
     book_url: str | None = None
+    total: float | None = None  # None: some night has no rate, so no price is given
+    currency: str = "INR"
+    price_from: bool = False  # party size unknown or too big for one unit: a "from" price
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return value
+
+
+def quote(
+    unit: dict[str, Any], check_in: date, check_out: date, party_size: int | None = None
+) -> tuple[float | None, bool]:
+    """(total, is a "from" price) for staying in `unit` (a snapshot feed) from check_in to
+    check_out. The total is the sum of the nightly rates, plus extra_adult_price per adult
+    over adults_in_price per night when the party size is known and fits the unit (at most
+    max_adults). None when a night has no rate."""
+    rates = unit.get("rates") if isinstance(unit.get("rates"), dict) else {}
+    total: float = 0
+    night = check_in
+    while night < check_out:
+        rate = _number(rates.get(night.isoformat()))
+        if not rate:
+            return None, False
+        total += rate
+        night += timedelta(days=1)
+    nights = (check_out - check_in).days
+    included = _number(unit.get("adults_in_price"))
+    most = _number(unit.get("max_adults"))
+    extra = _number(unit.get("extra_adult_price"))
+    if party_size is None:
+        return total, True
+    if most and party_size > most:
+        return total, True
+    if included and party_size > included:
+        if extra is None:
+            return total, True
+        total += (party_size - included) * extra * nights
+    return total, False
+
+
+def money(amount: float, currency: str = "INR") -> str:
+    """An amount for people: "5,192 INR", "5,192.50 INR"."""
+    text = f"{amount:,.0f}" if float(amount).is_integer() else f"{amount:,.2f}"
+    return f"{text} {currency}"
 
 
 @dataclass(frozen=True)
@@ -331,7 +386,7 @@ class Availability:
     year_assumed: bool = False
     free: tuple[FreeUnit, ...] = ()
     taken: tuple[str, ...] = ()
-    unknown: tuple[str, ...] = ()  # units whose own feed is stale or missing: not checked
+    unknown: tuple[str, ...] = ()  # units whose own data is stale or missing: not checked
     book_url: str | None = None  # the property's own Book Now link, when there is one
     data_status: str | None = None
     fetched_at: datetime | None = None
@@ -347,6 +402,7 @@ class Availability:
 
     def to_json(self) -> dict[str, Any]:
         """The check as kept by services/api and knowledge_questions: no guest text."""
+        priced = [u for u in self.free if u.total is not None]
         return {
             "status": self.status,
             "check_in": self.check_in.isoformat() if self.check_in else None,
@@ -357,6 +413,9 @@ class Availability:
             "free_units": [u.name for u in self.free],
             "taken_units": list(self.taken),
             "unknown_units": list(self.unknown),
+            "prices": {u.name: u.total for u in priced},
+            "currency": priced[0].currency if priced else None,
+            "price_from": any(u.price_from for u in priced),
             "data_status": self.data_status,
             "data_age_seconds": self.data_age_seconds,
             "source": self.source,
@@ -394,12 +453,12 @@ def check_stay(
     year_assumed: bool = False,
     source: str = "chat",
 ) -> Availability:
-    """Which units are free from check_in to check_out (check-out morning excluded).
+    """Which units are free from check_in to check_out (check-out morning excluded), and what
+    each free one costs (see quote()).
 
-    `snapshot` is services/api's GET /v1/availability JSON. A whole-property feed whose data
-    is stale or missing makes the check "unconfirmed" (nothing free); so does having no unit
-    with fresh data. A unit whose own feed is stale is left out (listed in `unknown`), so one
-    broken room feed doesn't stop answers about the others.
+    `snapshot` is services/api's GET /v1/availability JSON. Having no unit with fresh data
+    makes the check "unconfirmed" (nothing free). A unit whose own data is stale is left out
+    (listed in `unknown`), so one bad room doesn't stop answers about the others.
     """
     snapshot = snapshot or {}
     feeds = [f for f in snapshot.get("feeds") or [] if isinstance(f, dict)]
@@ -410,6 +469,7 @@ def check_stay(
         check_out=check_out,
         party_size=party_size,
         year_assumed=year_assumed,
+        book_url=snapshot.get("book_url") or None,
         data_status=data_status,
         fetched_at=_parse_time(snapshot.get("fetched_at")),
         data_age_seconds=snapshot.get("age_seconds")
@@ -423,34 +483,35 @@ def check_stay(
 
     if data_status == "not_configured" or not feeds:
         return base
-    property_feeds = [f for f in feeds if f.get("scope") == "property"]
-    if not all(fresh(f) for f in property_feeds):
-        return base
-    units = [f for f in feeds if f.get("scope") != "property"] or property_feeds
-    checked = [u for u in units if fresh(u)]
-    unknown = tuple(str(u.get("unit") or u.get("key") or "Room") for u in units if not fresh(u))
+    checked = [u for u in feeds if fresh(u)]
+    unknown = tuple(str(u.get("unit") or u.get("key") or "Room") for u in feeds if not fresh(u))
     if not checked:
         return replace(base, unknown=unknown)
-    ages = [f.get("age_seconds") for f in [*property_feeds, *checked]]
+    ages = [f.get("age_seconds") for f in checked]
     oldest = max((a for a in ages if isinstance(a, int)), default=base.data_age_seconds)
-    closed = any(_ranges_hit(f.get("blocked") or [], check_in, check_out) for f in property_feeds)
     free: list[FreeUnit] = []
     taken: list[str] = []
     for unit in checked:
         name = str(unit.get("unit") or unit.get("key") or "Room")
-        own = _ranges_hit(unit.get("blocked") or [], check_in, check_out)
-        if closed or own:
+        if _ranges_hit(unit.get("blocked") or [], check_in, check_out):
             taken.append(name)
-        else:
-            free.append(FreeUnit(name, unit.get("book_url") or None))
-    book_url = next((f.get("book_url") for f in property_feeds if f.get("book_url")), None)
+            continue
+        total, price_from = quote(unit, check_in, check_out, party_size)
+        free.append(
+            FreeUnit(
+                name,
+                unit.get("book_url") or base.book_url,
+                total=total,
+                currency=str(unit.get("currency") or "INR")[:8],
+                price_from=price_from,
+            )
+        )
     return replace(
         base,
         status="free" if free else "none_free",
         free=tuple(free),
         taken=tuple(taken),
         unknown=unknown,
-        book_url=book_url,
         data_age_seconds=oldest,
         data_status="ok" if not unknown else data_status,
     )
@@ -502,7 +563,23 @@ def availability_block(check: Availability | None) -> str:
     elif check.free:
         lines.append("Free for these dates (subject to confirmation on booking):")
         for unit in check.free:
-            lines.append(f"- {unit.name}: {unit.book_url}" if unit.book_url else f"- {unit.name}")
+            line = f"- {unit.name}"
+            if unit.total is not None:
+                words = "from " if unit.price_from else ""
+                party = (
+                    f" for {check.party_size} adults"
+                    if check.party_size and not unit.price_from
+                    else ""
+                )
+                line += (
+                    f": {words}{money(unit.total, unit.currency)} in total for the "
+                    f"{nights} night{'s' if nights != 1 else ''}{party} (direct booking price)"
+                )
+            else:
+                line += ": no price available, do not quote one"
+            if unit.book_url:
+                line += f", book at {unit.book_url}"
+            lines.append(line)
     else:
         lines.append("Nothing is free for these dates.")
         if check.book_url:
@@ -542,8 +619,8 @@ def availability_for(
 ) -> Availability | None:
     """The availability check for this message, or None when there is none to make.
 
-    None when the feature is off, there is no snapshot (the business has no feeds), the
-    message isn't about availability, or the dates couldn't be read. `test_dates` (the Ask
+    None when the feature is off, there is no snapshot (the business has no MeruSync
+    property), the message isn't about availability, or the dates couldn't be read. `test_dates` (the Ask
     page's preview) skips the gate and the model.
     """
     if not config.enabled or not snapshot or snapshot.get("status") == "not_configured":
