@@ -253,4 +253,22 @@ run "plan" {
     condition     = aws_ecs_task_definition.ollama.memory >= 8192 && aws_efs_file_system.ollama.encrypted
     error_message = "Ollama needs at least 8 GB for a 4B model on CPU, and an encrypted model store."
   }
+
+  assert {
+    condition = alltrue([
+      for interval in [
+        aws_lb_target_group.api.health_check[0].interval,
+        aws_lb_target_group.admin.health_check[0].interval,
+        jsondecode(aws_ecs_task_definition.api.container_definitions)[0].healthCheck.interval,
+        jsondecode(aws_ecs_task_definition.admin.container_definitions)[0].healthCheck.interval,
+        jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.interval,
+      ] : interval == 60
+    ])
+    error_message = "The load balancer and container health checks run once a minute (WIZ-46)."
+  }
+
+  assert {
+    condition     = alltrue([for tg in [aws_lb_target_group.api, aws_lb_target_group.admin] : tg.health_check[0].timeout == 5 && tg.health_check[0].healthy_threshold == 2 && tg.health_check[0].unhealthy_threshold == 3]) && alltrue([for td in [aws_ecs_task_definition.api, aws_ecs_task_definition.admin] : jsondecode(td.container_definitions)[0].healthCheck.timeout == 5 && jsondecode(td.container_definitions)[0].healthCheck.retries == 3 && jsondecode(td.container_definitions)[0].healthCheck.startPeriod == 20]) && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.timeout == 10 && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.retries == 10 && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.startPeriod == 300
+    error_message = "Only the health check intervals changed in WIZ-46: timeouts, thresholds, retries and start periods stay as they were."
+  }
 }

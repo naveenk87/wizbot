@@ -210,7 +210,7 @@ resource "aws_ecs_task_definition" "ollama" {
     mountPoints = [{ sourceVolume = "models", containerPath = "/root/.ollama", readOnly = false }]
     healthCheck = {
       command     = ["CMD-SHELL", "for m in $OLLAMA_PULL_MODELS; do ollama show \"$m\" >/dev/null 2>&1 || exit 1; done"]
-      interval    = 30
+      interval    = 60
       timeout     = 10
       retries     = 10
       startPeriod = 300

@@ -174,7 +174,7 @@ resource "aws_ecs_task_definition" "api" {
     secrets      = [for k, v in local.api_secrets : { name = k, valueFrom = v }]
     healthCheck = {
       command     = ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval    = 15
+      interval    = 60
       timeout     = 5
       retries     = 3
       startPeriod = 20
@@ -213,7 +213,7 @@ resource "aws_ecs_task_definition" "admin" {
     secrets      = [for k, v in local.admin_secrets : { name = k, valueFrom = v }]
     healthCheck = {
       command     = ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
-      interval    = 15
+      interval    = 60
       timeout     = 5
       retries     = 3
       startPeriod = 20

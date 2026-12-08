@@ -62,7 +62,7 @@ resource "aws_lb_target_group" "api" {
   health_check {
     path                = "/health"
     matcher             = "200"
-    interval            = 15
+    interval            = 60
     timeout             = 5
     healthy_threshold   = 2
     unhealthy_threshold = 3
@@ -80,7 +80,7 @@ resource "aws_lb_target_group" "admin" {
   health_check {
     path                = "/health"
     matcher             = "200"
-    interval            = 15
+    interval            = 60
     timeout             = 5
     healthy_threshold   = 2
     unhealthy_threshold = 3
