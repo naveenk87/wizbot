@@ -1,207 +1,309 @@
-"""Unit tests for room availability from iCal feeds (WIZ-47) on SQLite.
+"""Unit tests for room availability and rates from MeruSync's Book Now endpoint (WIZ-49)
+on SQLite.
 
 Purpose:
-    Covers app.services.availability without the network: AVAILABILITY_SOURCES parsing, the
-    iCal parser (MeruSync's one-night all-day events, guest names ignored, cancelled events,
-    missing DTEND, the horizon), night ranges, the fetcher's retries and fixed error texts,
-    the cache (last good copy kept, stale data, poll interval), contacts' last checks, the
-    reply worker's snapshot and fallback, and that a feed URL never reaches a log line or a
-    response.
+    Covers app.services.availability without the network: AVAILABILITY_PROPERTIES parsing,
+    the GetAvailableRooms parser on a recorded response (taken nights per room, nightly rates
+    from InvoiceAddons, the departure-day "0.00", nights MeruSync left out, the Full House
+    rule, changed response shapes), night ranges, the fetcher's request body, retries and
+    fixed error texts, the cache (last good copy kept, stale data, poll interval), contacts'
+    last checks with prices, and the reply worker's snapshot and fallback.
 
 How it is used:
     Run with `make test`. `sessionmaker` (tests/conftest.py) gives a migrated SQLite file;
-    feeds are served by httpx.MockTransport.
+    the endpoint is served by httpx.MockTransport from tests/fixtures/merusync/.
 
 Contents:
-    test_*: one test per behaviour. Helpers: source(), provider(), service().
+    test_*: one test per behaviour. Helpers: prop(), provider(), service(), response().
 """
 
 from __future__ import annotations
 
-import logging
+import copy
+import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
-from pydantic import SecretStr
 
 from app.config import Settings
-from app.logging import configure_logging
 from app.models import ReplyJobStatus, ReplyKind
 from app.services.admin_client import AdminAnswer
 from app.services.auto_reply import AutoReplyConfig, ReplyWorker
 from app.services.availability import (
+    BOOK_NOW_URL,
     AvailabilityConfig,
     AvailabilityService,
     FeedError,
-    FeedSource,
-    ICalAvailabilityProvider,
+    MeruSyncBookNowProvider,
+    PropertySource,
+    UnitResult,
     night_ranges,
-    parse_ical,
-    parse_sources,
+    parse_book_now,
+    parse_properties,
 )
 from tests.support.auto_reply import Clock, FakeAdmin, FakeSender, add_job, enable
 from tests.support.conversations import T0, Msg, add_conversation
 
-FIXTURE = (Path(__file__).parent / "fixtures" / "ical" / "merusync_property.ics").read_bytes()
-SECRET_URL = "https://feeds.example.test/booknow/home/ical?sid=99999&otaid=1&ng=false&en=false"
-TODAY = date(2026, 12, 8)
-NOW = datetime(2026, 12, 8, 12, 0, tzinfo=T0.tzinfo)
+# Recorded from Grand Beach Villa's Book Now page on 2026-12-08 for 14 to 21 Dec 2026 (see
+# tests/fixtures/merusync/README.md).
+FIXTURE_PATH = Path(__file__).parent / "fixtures" / "merusync" / "get_available_rooms.json"
+FIXTURE = json.loads(FIXTURE_PATH.read_text())
+FIRST, LAST = date(2026, 12, 14), date(2026, 12, 21)
+TODAY = FIRST
+NOW = datetime(2026, 12, 14, 6, 0, tzinfo=T0.tzinfo)
+ROOM_IDS = [23898, 23899, 23900, 23901, 23902, 23903, 24633]
+CONFIG = {
+    "shop": {
+        "supplier_id": "12358",
+        "book_url": "https://book.example.test/villa",
+        "units": [
+            *(
+                {"key": f"room-{n}", "unit": f"Room {n}", "room_id": rid, "room_code": f"R{n}"}
+                for n, rid in enumerate(ROOM_IDS, start=1)
+            ),
+            {
+                "key": "full-house",
+                "unit": "Full House",
+                "room_id": 23904,
+                "scope": "full_house",
+                "covers": [f"room-{n}" for n in range(1, 7)],
+            },
+        ],
+    }
+}
 
 
-def source(key="room-1", scope="unit", url=SECRET_URL, business="shop") -> FeedSource:
-    return FeedSource(
-        business_id=business,
-        key=key,
-        unit=key.replace("-", " ").title(),
-        ical_url=url,
-        book_url=f"https://book.example.test/{key}",
-        scope=scope,
-    )
+def prop(business="shop", config=None) -> PropertySource:
+    return parse_properties(json.dumps({business: (config or CONFIG)["shop"]}))[business]
 
 
-def provider(handler, attempts=3) -> ICalAvailabilityProvider:
+def response(data=None) -> httpx.Response:
+    return httpx.Response(200, json=FIXTURE if data is None else data)
+
+
+def provider(handler, attempts=3, horizon=7) -> MeruSyncBookNowProvider:
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return ICalAvailabilityProvider(
-        http, timeout=1, attempts=attempts, backoff_seconds=0, today=lambda: TODAY
+    return MeruSyncBookNowProvider(
+        http,
+        timeout=1,
+        attempts=attempts,
+        backoff_seconds=0,
+        horizon_days=horizon,
+        today=lambda: TODAY,
     )
 
 
-def service(sessionmaker, prov, sources, clock=None, **config) -> AvailabilityService:
-    cfg = AvailabilityConfig(enabled=True, sources={"shop": sources}, **config)
+def service(sessionmaker, prov, property_=None, clock=None, **config) -> AvailabilityService:
+    props = {"shop": property_ or prop()} if property_ is not False else {}
+    cfg = AvailabilityConfig(enabled=True, properties=props, **config)
     return AvailabilityService(sessionmaker, cfg, prov, clock=clock or Clock(NOW))
-
-
-def ical(*events: str) -> bytes:
-    body = "".join(f"BEGIN:VEVENT\r\nUID:{n}\r\n{e}END:VEVENT\r\n" for n, e in enumerate(events))
-    return f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n{body}END:VCALENDAR\r\n".encode()
 
 
 def day(text: str) -> date:
     return date.fromisoformat(text)
 
 
+def nights(*days: int) -> set[date]:
+    return {date(2026, 12, d) for d in days}
+
+
+def parsed(data=None) -> dict:
+    return parse_book_now(FIXTURE if data is None else data, prop(), first=FIRST, last=LAST)
+
+
+def edit(change) -> dict:
+    """A copy of the fixture with its (doubly encoded) room details changed by `change`."""
+    data = copy.deepcopy(FIXTURE)
+    detail = json.loads(data["lstBookNowRoomDetail"])
+    change(detail)
+    data["lstBookNowRoomDetail"] = json.dumps(detail)
+    return data
+
+
+def room(detail: dict, name: str) -> dict:
+    return next(r for r in detail["BookNowRoomRatePlanDetails"] if r["RoomName"] == name)
+
+
 # ----- Config -----
 
 
-def test_sources_parse_per_business_with_scopes():
-    raw = (
-        '{"default": [{"key": "property", "unit": "Grand Beach Villa", "scope": "property",'
-        f' "ical_url": "{SECRET_URL}", "book_url": "https://book.example.test"}},'
-        f' {{"key": "room-1", "unit": "Room 1", "room_code": "R1", "ical_url": "{SECRET_URL}"}}]}}'
-    )
-    [prop, room] = parse_sources(raw)["default"]
-    assert (prop.scope, prop.unit, prop.book_url) == (
-        "property",
-        "Grand Beach Villa",
-        "https://book.example.test",
-    )
-    assert (room.scope, room.room_code, room.book_url) == ("unit", "R1", None)
-    assert SECRET_URL not in repr(prop)
+def test_properties_parse_per_business():
+    p = prop()
+    assert (p.supplier_id, p.book_url) == ("12358", "https://book.example.test/villa")
+    assert [u.key for u in p.units][:2] == ["room-1", "room-2"]
+    house = p.units[-1]
+    assert (house.scope, house.room_id, len(house.covers)) == ("full_house", 23904, 6)
+    by_name = parse_properties(
+        '{"b": {"supplier_id": 1, "units": [{"key": "r", "unit": "Room 3"}]}}'
+    )["b"]
+    assert (by_name.supplier_id, by_name.units[0].room_name) == ("1", "Room 3")
 
 
 @pytest.mark.parametrize(
     "raw, message",
     [
         ("not json", "not valid JSON"),
-        ('{"default": {}}', "must be a list"),
-        ('{"default": [{"key": "Bad Key", "unit": "x", "ical_url": "https://x"}]}', "key must"),
-        ('{"default": [{"key": "a", "unit": "x", "ical_url": "ftp://x"}]}', "ical_url must"),
+        ('{"default": []}', "must be an object"),
+        ('{"default": {"supplier_id": "x", "units": []}}', "supplier_id"),
+        ('{"default": {"supplier_id": "1", "units": []}}', "non-empty list"),
+        ('{"default": {"supplier_id": "1", "units": [{"key": "Bad", "unit": "x"}]}}', "key must"),
         (
-            '{"default": [{"key": "a", "unit": "x", "ical_url": "https://x", "scope": "x"}]}',
+            '{"default": {"supplier_id": "1", "units": [{"key": "a", "unit": "x", "scope": "x"}]}}',
             "scope",
         ),
         (
-            '{"default": [{"key": "a", "unit": "x", "ical_url": "https://x"},'
-            ' {"key": "a", "unit": "y", "ical_url": "https://y"}]}',
+            '{"default": {"supplier_id": "1", "units": [{"key": "a", "unit": "x"},'
+            ' {"key": "a", "unit": "y"}]}}',
             "used twice",
+        ),
+        (
+            '{"default": {"supplier_id": "1", "units": [{"key": "a", "unit": "x",'
+            ' "scope": "full_house", "covers": ["zz"]}]}}',
+            "covers unknown",
+        ),
+        (
+            '{"default": {"supplier_id": "1", "units": [{"key": "a", "unit": "x",'
+            ' "book_url": "ftp://x"}]}}',
+            "book_url must",
         ),
     ],
 )
-def test_bad_sources_are_refused_without_quoting_urls(raw, message):
-    with pytest.raises(ValueError, match=message) as info:
-        parse_sources(raw)
-    assert "https://" not in str(info.value)
+def test_bad_properties_are_refused(raw, message):
+    with pytest.raises(ValueError, match=message):
+        parse_properties(raw)
 
 
-def test_sources_are_only_read_when_the_feature_is_on():
-    off = Settings(availability_enabled=False, availability_sources=SecretStr("not json"))
-    assert AvailabilityConfig.from_settings(off).sources == {}
+def test_properties_are_only_read_when_the_feature_is_on():
+    off = Settings(availability_enabled=False, availability_properties="not json")
+    assert AvailabilityConfig.from_settings(off).properties == {}
     with pytest.raises(ValueError):
         AvailabilityConfig.from_settings(
-            Settings(availability_enabled=True, availability_sources=SecretStr("not json"))
+            Settings(availability_enabled=True, availability_properties="not json")
         )
 
 
 # ----- Parsing -----
 
 
-def test_merusync_feed_gives_one_night_per_event():
-    nights, count = parse_ical(FIXTURE, today=TODAY)
-    assert count == 4
-    assert sorted(nights) == [day("2026-12-11"), *(day(f"2026-12-{d}") for d in (20, 21, 22))]
+def test_recorded_response_gives_taken_nights_per_room():
+    units = parsed()
+    assert all(isinstance(u, UnitResult) for u in units.values())
+    # Room 3 is booked 16 to 18 Dec; the 20th is taken everywhere a Full House booking
+    # zeroed the allocation (Rooms 1 to 6), and Room 7 has its own booking 18 to 20 Dec.
+    assert units["room-3"].nights == nights(16, 17, 18, 20)
+    assert units["room-1"].nights == nights(20)
+    assert units["room-6"].nights == nights(14, 17, 18, 20)  # booked without a stop-sell
+    assert units["room-7"].nights == nights(18, 19, 20)
+    # The Full House has allocation 0 while any room is booked, and its own booking on the 20th.
+    assert units["full-house"].nights == nights(14, 15, 16, 17, 18, 20)
 
 
-def test_guest_names_are_never_read():
-    nights, _ = parse_ical(
-        ical(
-            "DTSTART;VALUE=DATE:20261215\r\nDTEND;VALUE=DATE:20261217\r\n"
-            "SUMMARY:Jane Guest\r\nDESCRIPTION:Jane Guest +447700900001\r\n"
-        ),
-        today=TODAY,
-    )
-    assert nights == {day("2026-12-15"), day("2026-12-16")}  # check-out morning not blocked
+def test_rates_come_from_the_accommodation_rows():
+    units = parsed()
+    room1 = units["room-1"]
+    assert room1.rates[day("2026-12-14")] == 2596
+    assert room1.rates[day("2026-12-19")] == 3432
+    assert day("2026-12-21") not in room1.rates  # the departure key holds "0.00"
+    assert (room1.adults_in_price, room1.max_adults, room1.extra_adult_price) == (2, 3, 500)
+    assert room1.currency == "INR"
+    assert units["room-4"].rates[day("2026-12-19")] == 4092
+    assert units["full-house"].rates[day("2026-12-14")] == 15928
+    assert units["full-house"].adults_in_price == 12
 
 
-def test_cancelled_transparent_and_open_ended_events():
-    nights, count = parse_ical(
-        ical(
-            "DTSTART;VALUE=DATE:20261215\r\nDTEND;VALUE=DATE:20261216\r\nSTATUS:CANCELLED\r\n",
-            "DTSTART;VALUE=DATE:20261216\r\nDTEND;VALUE=DATE:20261217\r\nTRANSP:TRANSPARENT\r\n",
-            "DTSTART;VALUE=DATE:20261218\r\n",
-            "DTSTART;VALUE=DATE:20261219\r\nDURATION:P2D\r\n",
-            "DTSTART:20261225T150000Z\r\nDTEND:20261226T110000Z\r\n",
-        ),
-        today=TODAY,
-    )
-    assert count == 5
-    assert sorted(nights) == [
-        day("2026-12-18"),
-        day("2026-12-19"),
-        day("2026-12-20"),
-        day("2026-12-25"),
-    ]
+def test_nights_missing_from_the_response_are_taken():
+    units = parse_book_now(FIXTURE, prop(), first=FIRST, last=date(2026, 12, 23))
+    assert {day("2026-12-21"), day("2026-12-22")} <= units["room-1"].nights
+    assert day("2026-12-21") not in units["room-1"].rates
 
 
-def test_old_and_far_nights_are_dropped():
-    nights, _ = parse_ical(
-        ical(
-            "DTSTART;VALUE=DATE:20261101\r\nDTEND;VALUE=DATE:20261102\r\n",
-            "DTSTART;VALUE=DATE:20280301\r\nDTEND;VALUE=DATE:20280302\r\n",
-        ),
-        today=TODAY,
-        horizon_days=400,
-    )
-    assert nights == set()
+def test_a_full_house_booking_blocks_rooms_1_to_6_but_not_room_7():
+    def change(detail):
+        # A Full House booking on the 15th that MeruSync did not zero the rooms for.
+        night = room(detail, "Full House")["RateDetails"][1]
+        night.update(TotalAllocation=1, Booked=1)
+
+    units = parsed(edit(change))
+    for n in range(1, 7):
+        assert day("2026-12-15") in units[f"room-{n}"].nights
+    assert day("2026-12-15") not in units["room-7"].nights
 
 
-@pytest.mark.parametrize("body", [b"<html>Login</html>", b"BEGIN:VEVENT\r\nEND:VEVENT\r\n"])
-def test_something_that_is_not_a_calendar_is_refused(body):
-    with pytest.raises(FeedError, match="not a valid iCal calendar"):
-        parse_ical(body, today=TODAY)
+def test_a_booked_room_takes_the_full_house():
+    def change(detail):
+        house = room(detail, "Full House")
+        for night in house["RateDetails"]:
+            night.update(TotalAllocation=1, Booked=0)  # MeruSync did not zero it
+
+    units = parsed(edit(change))
+    assert day("2026-12-16") in units["full-house"].nights  # Room 3 is booked
+    assert day("2026-12-19") not in units["full-house"].nights
+
+
+def test_a_configured_room_missing_from_the_response_fails_alone():
+    config = copy.deepcopy(CONFIG)
+    config["shop"]["units"].append({"key": "room-9", "unit": "Room 9", "room_id": 1})
+    units = parse_book_now(FIXTURE, prop(config=config), first=FIRST, last=LAST)
+    assert isinstance(units["room-9"], FeedError)
+    assert isinstance(units["room-1"], UnitResult)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [],
+        {"something": "else"},
+        {"lstBookNowRoomDetail": "not json"},
+        {"lstBookNowRoomDetail": json.dumps({"BookNowRoomRatePlanDetails": "x"})},
+        {"lstBookNowRoomDetail": json.dumps({"BookNowRoomRatePlanDetails": [{"RoomId": 23898}]})},
+        edit(lambda d: room(d, "Room1")["RateDetails"][0].update(TotalAllocation="one")),
+        edit(lambda d: room(d, "Room1")["RateDetails"][0].update(RateDate="soon")),
+        edit(lambda d: d.update(InvoiceAddons="{broken")),
+    ],
+)
+def test_a_changed_response_shape_is_an_error(data):
+    with pytest.raises(FeedError, match="unexpected response"):
+        parsed(data)
 
 
 def test_night_ranges_merge_runs():
-    nights = [day("2026-12-22"), day("2026-12-20"), day("2026-12-21"), day("2026-12-11")]
-    assert night_ranges(nights) == [
-        ["2026-12-11", "2026-12-12"],
-        ["2026-12-20", "2026-12-23"],
+    assert night_ranges(
+        [day("2026-12-12"), day("2026-12-11"), day("2026-12-14"), day("2026-12-12")]
+    ) == [
+        ["2026-12-11", "2026-12-13"],
+        ["2026-12-14", "2026-12-15"],
     ]
     assert night_ranges([]) == []
 
 
 # ----- Fetching -----
+
+
+async def test_fetch_posts_one_request_for_the_horizon():
+    bodies = []
+
+    def handler(request):
+        bodies.append((str(request.url), json.loads(request.content)))
+        return response()
+
+    result = await provider(handler).fetch(prop())
+    assert bodies == [
+        (
+            BOOK_NOW_URL,
+            {
+                "Adult": 1,
+                "Child": 0,
+                "NoOfRooms": "1",
+                "RoomId": 0,
+                "SupplierId": "12358",
+                "ArrivalDate": "2026-12-14",
+                "DepartureDate": "2026-12-21",
+            },
+        )
+    ]
+    assert result["room-3"].nights == nights(16, 17, 18, 20)
 
 
 async def test_fetch_retries_a_timeout_then_succeeds():
@@ -211,14 +313,14 @@ async def test_fetch_retries_a_timeout_then_succeeds():
         calls.append(request)
         if len(calls) == 1:
             raise httpx.ReadTimeout("slow", request=request)
-        return httpx.Response(200, content=FIXTURE)
+        return response()
 
-    result = await provider(handler).fetch(source())
+    result = await provider(handler).fetch(prop())
     assert len(calls) == 2
-    assert result.event_count == 4
+    assert isinstance(result["room-1"], UnitResult)
 
 
-async def test_fetch_does_not_retry_a_404_and_hides_the_url():
+async def test_fetch_does_not_retry_a_404():
     calls = []
 
     def handler(request):
@@ -226,7 +328,7 @@ async def test_fetch_does_not_retry_a_404_and_hides_the_url():
         return httpx.Response(404)
 
     with pytest.raises(FeedError) as info:
-        await provider(handler).fetch(source())
+        await provider(handler).fetch(prop())
     assert len(calls) == 1
     assert str(info.value) == "HTTP 404"
 
@@ -236,35 +338,49 @@ async def test_fetch_gives_up_after_the_attempts():
         raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
 
     with pytest.raises(FeedError) as info:
-        await provider(handler, attempts=2).fetch(source())
+        await provider(handler, attempts=2).fetch(prop())
     assert str(info.value) == "request failed (ConnectError)"
-    assert "example.test" not in str(info.value)
+
+
+async def test_fetch_refuses_html():
+    with pytest.raises(FeedError, match="unexpected response"):
+        await provider(lambda r: httpx.Response(200, text="<html>")).fetch(prop())
 
 
 # ----- The cache -----
 
 
-async def test_refresh_stores_nights_and_keeps_the_last_good_copy(sessionmaker):
+async def test_refresh_stores_nights_and_rates_and_keeps_the_last_good_copy(sessionmaker):
     state = {"ok": True}
 
     def handler(request):
-        return httpx.Response(200, content=FIXTURE) if state["ok"] else httpx.Response(503)
+        return response() if state["ok"] else httpx.Response(503)
 
     clock = Clock(NOW)
-    svc = service(sessionmaker, provider(handler, attempts=1), [source()], clock)
-    assert await svc.refresh() == 1
+    svc = service(sessionmaker, provider(handler, attempts=1), clock=clock)
+    assert await svc.refresh() == 8
 
     state["ok"] = False
     clock.now += timedelta(minutes=10)
     assert await svc.refresh() == 0
     async with sessionmaker() as session:
         snap = await svc.snapshot(session, "shop")
-    [feed] = snap["feeds"]
-    assert feed["status"] == "error"
-    assert feed["last_error"] == "HTTP 503"
-    assert feed["blocked"] == [["2026-12-11", "2026-12-12"], ["2026-12-20", "2026-12-23"]]
-    assert feed["age_seconds"] == 600
-    assert (feed["stale"], snap["status"]) == (False, "ok")
+    assert (snap["source"], snap["book_url"]) == ("merusync", "https://book.example.test/villa")
+    feeds = {f["key"]: f for f in snap["feeds"]}
+    room3 = feeds["room-3"]
+    assert room3["status"] == "error"
+    assert room3["last_error"] == "HTTP 503"
+    assert room3["blocked"] == [["2026-12-16", "2026-12-19"], ["2026-12-20", "2026-12-21"]]
+    assert room3["rates"]["2026-12-14"] == 2860
+    assert (room3["currency"], room3["adults_in_price"], room3["extra_adult_price"]) == (
+        "INR",
+        2,
+        500,
+    )
+    assert room3["book_url"] == "https://book.example.test/villa"
+    assert feeds["full-house"]["scope"] == "full_house"
+    assert room3["age_seconds"] == 600
+    assert (room3["stale"], snap["status"]) == (False, "ok")
 
     clock.now += timedelta(minutes=25)  # 35 minutes since the last good fetch
     async with sessionmaker() as session:
@@ -272,65 +388,75 @@ async def test_refresh_stores_nights_and_keeps_the_last_good_copy(sessionmaker):
     assert (snap["feeds"][0]["stale"], snap["status"]) == (True, "stale")
 
 
+async def test_a_changed_shape_keeps_the_last_good_copy(sessionmaker):
+    state = {"data": FIXTURE}
+    clock = Clock(NOW)
+    svc = service(sessionmaker, provider(lambda r: response(state["data"])), clock=clock)
+    await svc.refresh()
+    state["data"] = {"lstBookNowRoomDetail": "{}"}
+    clock.now += timedelta(minutes=10)
+    assert await svc.refresh() == 0
+    async with sessionmaker() as session:
+        snap = await svc.snapshot(session, "shop")
+    room1 = snap["feeds"][0]
+    assert (room1["status"], room1["last_error"]) == ("error", "unexpected response")
+    assert room1["rates"]["2026-12-15"] == 2596
+    async with sessionmaker() as session:
+        from app.models import AvailabilityFeed
+
+        row = await session.get(AvailabilityFeed, ("shop", "room-1"))
+    assert row is not None and row.consecutive_failures == 1
+
+
 async def test_refresh_waits_for_the_poll_interval(sessionmaker):
     calls = []
 
     def handler(request):
         calls.append(request)
-        return httpx.Response(200, content=FIXTURE)
+        return response()
 
     clock = Clock(NOW)
-    svc = service(sessionmaker, provider(handler), [source()], clock, poll_seconds=300)
+    svc = service(sessionmaker, provider(handler), clock=clock, poll_seconds=300)
     await svc.refresh()
     clock.now += timedelta(minutes=2)
     await svc.refresh()
-    assert len(calls) == 1
+    assert len(calls) == 1  # one request for all eight units
     await svc.refresh(force=True)
     clock.now += timedelta(minutes=5)
     await svc.refresh()
     assert len(calls) == 3
 
 
-async def test_a_never_fetched_feed_makes_the_snapshot_unavailable(sessionmaker):
-    svc = service(
-        sessionmaker, provider(lambda r: httpx.Response(200, content=FIXTURE)), [source()]
-    )
+async def test_a_never_fetched_unit_makes_the_snapshot_unavailable(sessionmaker):
+    svc = service(sessionmaker, provider(lambda r: response()))
     async with sessionmaker() as session:
         snap = await svc.snapshot(session, "shop")
         other = await svc.snapshot(session, "other-business")
     assert snap["status"] == "unavailable"
     assert snap["feeds"][0]["status"] == "never"
+    assert snap["feeds"][0]["rates"] == {}
     assert other["status"] == "not_configured"
     assert other["feeds"] == []
 
 
-async def test_feed_urls_never_reach_logs_or_snapshots(sessionmaker, caplog):
-    configure_logging("debug")
-    caplog.set_level(logging.DEBUG)
-
-    def handler(request):
-        return (
-            httpx.Response(500)
-            if "room-2" in str(request.url)
-            else httpx.Response(200, content=FIXTURE)
-        )
-
-    sources = [source(), source("room-2", url=SECRET_URL + "&room-2")]
-    svc = service(sessionmaker, provider(handler, attempts=1), sources)
-    await svc.refresh()
+async def test_a_unit_missing_from_the_response_is_an_error_alone(sessionmaker):
+    config = copy.deepcopy(CONFIG)
+    config["shop"]["units"].append({"key": "room-9", "unit": "Room 9", "room_id": 1})
+    svc = service(sessionmaker, provider(lambda r: response()), prop(config=config))
+    assert await svc.refresh() == 8
     async with sessionmaker() as session:
         snap = await svc.snapshot(session, "shop")
-    assert "sid=99999" not in caplog.text
-    assert "feeds.example.test" not in caplog.text
-    assert "sid=99999" not in str(snap)
-    configure_logging("info")
+    feeds = {f["key"]: f for f in snap["feeds"]}
+    assert feeds["room-9"]["last_error"] == "room not in the response"
+    assert feeds["room-1"]["status"] == "ok"
+    assert snap["status"] == "unavailable"
 
 
 # ----- Checks and the reply worker -----
 
 
 async def test_a_check_is_kept_per_contact_and_replaced(sessionmaker):
-    svc = service(sessionmaker, provider(lambda r: httpx.Response(200, content=FIXTURE)), [])
+    svc = service(sessionmaker, provider(lambda r: response()), False)
     async with sessionmaker() as session:
         conversation, _, _ = await add_conversation(session, business_id="shop", messages=[])
         await session.commit()
@@ -353,6 +479,9 @@ async def test_a_check_is_kept_per_contact_and_replaced(sessionmaker):
                 "check_out": "2026-12-14",
                 "free_units": ["Room 1"],
                 "taken_units": ["Room 2"],
+                "prices": {"Room 1": 5192, "Room 2": "lots"},
+                "currency": "INR",
+                "price_from": False,
                 "nights": 2,
                 "party_size": 3,
                 "data_age_seconds": 120,
@@ -379,6 +508,7 @@ async def test_a_check_is_kept_per_contact_and_replaced(sessionmaker):
         day("2026-12-14"),
     )
     assert last.result["free_units"] == ["Room 1"]
+    assert (last.result["prices"], last.result["currency"]) == ({"Room 1": 5192}, "INR")
     assert "guest_text" not in last.result
 
 
@@ -396,9 +526,7 @@ async def _availability_chat(sessionmaker, text):
 async def test_worker_sends_the_snapshot_and_records_the_check(sessionmaker):
     conversation = await _availability_chat(sessionmaker, "Is a room free 12-14 Dec?")
     clock = Clock(T0 + timedelta(minutes=1))
-    svc = service(
-        sessionmaker, provider(lambda r: httpx.Response(200, content=FIXTURE)), [source()], clock
-    )
+    svc = service(sessionmaker, provider(lambda r: response()), clock=clock)
     await svc.refresh()
     check = {"status": "free", "check_in": "2026-12-12", "check_out": "2026-12-14"}
     admin = FakeAdmin(
@@ -416,6 +544,7 @@ async def test_worker_sends_the_snapshot_and_records_the_check(sessionmaker):
     [body] = admin.bodies
     assert body["availability"]["status"] == "ok"
     assert body["availability"]["feeds"][0]["key"] == "room-1"
+    assert body["availability"]["feeds"][0]["rates"]["2026-12-14"] == 2596
     async with sessionmaker() as session:
         last = await svc.last_check(session, "shop", conversation.contact_id)
     assert last is not None and last.status == "free"
@@ -424,7 +553,7 @@ async def test_worker_sends_the_snapshot_and_records_the_check(sessionmaker):
 async def test_worker_leaves_availability_out_without_feeds(sessionmaker):
     await _availability_chat(sessionmaker, "Is a room free 12-14 Dec?")
     clock = Clock(T0 + timedelta(minutes=1))
-    svc = service(sessionmaker, provider(lambda r: httpx.Response(200)), [], clock)
+    svc = service(sessionmaker, provider(lambda r: httpx.Response(200)), False, clock)
     admin = FakeAdmin()
     worker = ReplyWorker(
         sessionmaker,

@@ -2,7 +2,8 @@
 
 Purpose:
     Holds the single Jinja2Templates instance with the filters the templates use (pretty JSON
-    for the webhook log, names, times and labels for Chats), so routers share one setup.
+    for the webhook log, names, times and labels for Chats, prices for availability), so
+    routers share one setup.
 
 How it is used:
     Routers call render(request, "page.html", status_code, **context); the signed-in user
@@ -23,6 +24,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from . import chats
+from .availability import money
 from .stages import STAGE_LABELS, stage_label
 from .theme import THEME_LABELS, next_theme, theme_for
 from .llm_log import highlight_tags, pretty
@@ -50,6 +52,7 @@ for _name in (
 ):
     templates.env.filters[_name] = getattr(chats, _name)
 templates.env.filters["stage_label"] = stage_label  # WIZ-39
+templates.env.filters["money"] = money  # WIZ-49: "5,192 INR"
 templates.env.globals["stage_labels"] = STAGE_LABELS
 templates.env.globals["theme_labels"] = THEME_LABELS
 templates.env.globals["next_theme"] = next_theme

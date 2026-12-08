@@ -1,10 +1,12 @@
-"""Room availability from iCal feeds: the cached feeds and each contact's last check (WIZ-47).
+"""Room availability: each unit's cached nights and rates, and each contact's last check
+(WIZ-47, WIZ-49).
 
 Purpose:
-    availability_feeds keeps, per business and feed, the blocked nights parsed from the last
-    good fetch of the feed (a MeruSync iCal calendar), when it was fetched, and how the last
-    try went. A failed fetch never clears the last good copy. The feed URL itself is never
-    stored here: it is a secret setting (AVAILABILITY_SOURCES).
+    availability_feeds keeps one row per business and unit (room): the taken nights and
+    nightly rates from the last good read of MeruSync's Book Now endpoint, the price terms
+    (currency, adults in the price, extra adult price), when it was fetched, and how the last
+    try went. A failed fetch never clears the last good copy. (WIZ-47 created it for calendar
+    feeds; migration 0013 repurposed it per unit.)
 
     availability_checks keeps one row per contact: the last availability check an auto-reply
     made for them (dates asked, which units were free, how old the data was), for the Chats
@@ -12,11 +14,11 @@ Purpose:
 
 How it is used:
     app.services.availability reads and writes both tables; app.api.availability serves them.
-    Migration 0012 creates them; change the two together.
+    Migrations 0012 and 0013 shape them; change the model and a new migration together.
 
 Contents:
     FEED_STATUSES, CHECK_STATUSES: the allowed status values.
-    AvailabilityFeed: one cached feed.
+    AvailabilityFeed: one cached unit.
     AvailabilityCheck: one contact's last check.
 """
 
@@ -34,6 +36,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    Numeric,
     String,
     func,
 )
@@ -59,27 +62,38 @@ def _in(column: str, values: tuple[str, ...]) -> str:
 
 
 class AvailabilityFeed(Base):
-    """One iCal feed of one business, as last fetched."""
+    """One unit of one business, as last fetched."""
 
     __tablename__ = "availability_feeds"
     __table_args__ = (CheckConstraint(_in("last_status", FEED_STATUSES), name="last_status"),)
 
     business_id: Mapped[str] = mapped_column(String(BUSINESS_ID_LENGTH), primary_key=True)
     feed_key: Mapped[str] = mapped_column(
-        String(64), primary_key=True, comment="The feed's key in AVAILABILITY_SOURCES."
+        String(64), primary_key=True, comment="The unit's key in AVAILABILITY_PROPERTIES."
     )
     blocked_nights: Mapped[list[str]] = mapped_column(
         AvailabilityJSON,
-        comment="ISO dates of the nights the feed marks not available, from the last good fetch.",
+        comment="ISO dates of the nights the unit is taken, from the last good fetch.",
     )
-    event_count: Mapped[int] = mapped_column(Integer, default=0)
+    nightly_rates: Mapped[dict[str, Any]] = mapped_column(
+        AvailabilityJSON,
+        default=dict,
+        comment="ISO date -> direct-booking nightly rate, from the last good fetch.",
+    )
+    currency: Mapped[str] = mapped_column(String(8), default="INR")
+    adults_in_price: Mapped[int | None] = mapped_column(Integer)
+    max_adults: Mapped[int | None] = mapped_column(Integer)
+    extra_adult_price: Mapped[float | None] = mapped_column(
+        Numeric(12, 2, asdecimal=False), comment="Added per extra adult per night."
+    )
     fetched_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), comment="When blocked_nights was fetched (last good fetch)."
+        DateTime(timezone=True),
+        comment="When blocked_nights and nightly_rates were fetched (last good fetch).",
     )
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_status: Mapped[str] = mapped_column(String(16), default="never")
     last_error: Mapped[str | None] = mapped_column(
-        String(200), comment="Why the last try failed; never holds the feed URL."
+        String(200), comment="Why the last try failed (fixed text)."
     )
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(

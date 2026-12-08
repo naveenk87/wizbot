@@ -123,7 +123,8 @@ def _availability_on(request: Request) -> bool:
 
 def _availability(request: Request, user: AdminUser, parsed: dict):
     """The availability check for the question (WIZ-47), as an auto-reply would make it, or
-    with the typed test dates; None when it is off, there are no feeds or it doesn't apply."""
+    with the typed test dates; None when it is off, the business has no MeruSync property or
+    it doesn't apply."""
     if not _availability_on(request):
         return None
     settings = request.app.state.settings

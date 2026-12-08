@@ -187,11 +187,11 @@ class Settings:
     # Welcome line (WIZ-42, wizbot_admin.greeting): the default opening of the first reply to a
     # new enquirer, for businesses that haven't set their own on the Chats page.
     reply_greeting: str = DEFAULT_GREETING
-    # Room availability in replies (WIZ-47, wizbot_admin.availability). services/api caches the
-    # iCal feeds (its AVAILABILITY_* settings) and sends them with each reply; false here
-    # ignores them. Dates are read from the chat by the "extract" model within EXTRACT_TIMEOUT
-    # seconds, relative to today in AVAILABILITY_TIMEZONE (the property's), and a stay may be at
-    # most MAX_NIGHTS nights.
+    # Room availability in replies (WIZ-47, WIZ-49, wizbot_admin.availability). services/api
+    # caches MeruSync's rooms and rates (its AVAILABILITY_* settings) and sends them with each
+    # reply; false here ignores them. Dates are read from the chat by the "extract" model within
+    # EXTRACT_TIMEOUT seconds, relative to today in AVAILABILITY_TIMEZONE (the property's), and
+    # a stay may be at most MAX_NIGHTS nights.
     availability_enabled: bool = False
     availability_timezone: str = "Europe/London"
     availability_extract_timeout_seconds: float = 15.0

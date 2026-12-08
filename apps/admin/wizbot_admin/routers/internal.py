@@ -6,11 +6,11 @@ Purpose:
     context and asks here for the reply text: POST /internal/replies runs answer_question with
     the "chat_reply" model, the customer's history, stage and summary, logs it to
     knowledge_questions with source "whatsapp" (so it shows next to Ask answers), and returns
-    the text. It never sends anything. When services/api sends the business's cached iCal
-    feeds (`availability`, WIZ-47) and the message asks about free rooms, the dates are read
-    and checked first (wizbot_admin.availability) and the result goes into the prompt and back
-    in the response; stale data gives status availability_unconfirmed (services/api sends its
-    fallback). On the conversation's first reply to an enquirer
+    the text. It never sends anything. When services/api sends the business's cached MeruSync
+    rooms and rates (`availability`, WIZ-47, WIZ-49) and the message asks about free rooms,
+    the dates are read, checked and priced first (wizbot_admin.availability) and the result
+    goes into the prompt and back in the response; stale data gives status
+    availability_unconfirmed (services/api sends its fallback). On the conversation's first reply to an enquirer
     (first_reply, WIZ-42) the business's welcome line opens the reply (wizbot_admin.greeting):
     in front of an answer, or alone with status "greeted" instead of nothing_relevant /
     no_answer. After a sent reply, POST /internal/contacts/{id}/summary/
@@ -91,8 +91,8 @@ class ReplyRequest(BaseModel):
     # WIZ-42: no outbound message in the conversation yet, so the reply opens with the welcome
     # line (for enquirers).
     first_reply: bool = False
-    # WIZ-47: services/api's cached iCal feeds (GET /v1/availability's JSON), when the
-    # business has any.
+    # WIZ-47/49: services/api's cached MeruSync rooms and rates (GET /v1/availability's JSON),
+    # when the business has a property.
     availability: dict[str, Any] | None = None
 
 

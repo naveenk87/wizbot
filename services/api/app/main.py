@@ -48,7 +48,7 @@ from app.services.auto_reply import (
 from app.services.availability import (
     AvailabilityConfig,
     AvailabilityService,
-    ICalAvailabilityProvider,
+    MeruSyncBookNowProvider,
     availability_loop,
 )
 from app.services.customer_stages import advance_loop
@@ -124,11 +124,12 @@ def create_app(
         if app.state.reply_sender is None:
             app.state.reply_sender = app.state.send_service
         app.state.media_links = media_links_from_settings(settings, storage)
-        # Room availability from iCal feeds (WIZ-47); built when off too, so its routes answer.
+        # Room availability and rates from MeruSync Book Now (WIZ-49); built when off too, so
+        # its routes answer.
         app.state.availability = AvailabilityService(
             app.state.sessionmaker,
             availability_config,
-            ICalAvailabilityProvider(
+            MeruSyncBookNowProvider(
                 http,
                 timeout=availability_config.fetch_timeout_seconds,
                 attempts=availability_config.fetch_attempts,
@@ -186,7 +187,7 @@ def create_app(
                 )
             )
         availability_task: asyncio.Task[None] | None = None
-        if availability_config.enabled and availability_config.sources:
+        if availability_config.enabled and availability_config.properties:
             availability_task = asyncio.create_task(availability_loop(app.state.availability))
         reply_task: asyncio.Task[None] | None = None
         if auto_reply.enabled:

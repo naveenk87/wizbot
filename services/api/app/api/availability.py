@@ -1,11 +1,12 @@
 """Availability routes for the admin (WIZ-47).
 
 Purpose:
-    GET /v1/availability returns the caller's business's cached iCal feeds (blocked nights as
-    date ranges, when each was fetched, its last status and whether the data is stale), for
-    the admin's Ask page preview and Availability page. POST /v1/availability/refresh fetches
-    the business's feeds now. GET /v1/contacts/{id}/availability-check returns the contact's
-    last availability check, for the Chats page's right panel. Feed URLs never appear.
+    GET /v1/availability returns the caller's business's cached units from MeruSync (taken
+    nights as date ranges, nightly rates, when each was fetched, its last status and whether
+    the data is stale), for the admin's Ask page preview and Availability page.
+    POST /v1/availability/refresh fetches the business's units now.
+    GET /v1/contacts/{id}/availability-check returns the contact's last availability check,
+    for the Chats page's right panel.
 
 How it is used:
     Mounted by app.api.router. Service-key auth with X-Business-Id, like the other /v1 routes.
@@ -48,7 +49,7 @@ def _service(request: Request) -> AvailabilityService:
 async def get_availability(
     request: Request, caller: CallerDep, session: SessionDep
 ) -> dict[str, Any]:
-    """The business's availability feeds as last fetched; reading never fetches."""
+    """The business's units as last fetched; reading never fetches."""
     return await _service(request).snapshot(session, caller.business_id)
 
 
@@ -56,7 +57,7 @@ async def get_availability(
 async def refresh_availability(
     request: Request, caller: CallerDep, session: SessionDep
 ) -> dict[str, Any]:
-    """Fetch the business's feeds now, then return them as GET /v1/availability does."""
+    """Fetch the business's units now, then return them as GET /v1/availability does."""
     service = _service(request)
     await service.refresh(caller.business_id, force=True)
     return await service.snapshot(session, caller.business_id)

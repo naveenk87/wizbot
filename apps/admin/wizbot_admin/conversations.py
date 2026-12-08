@@ -282,12 +282,12 @@ class ConversationsClient:
     # ----- Availability (WIZ-47) -----
 
     def availability(self, business_id: str) -> dict:
-        """The business's cached iCal feeds (GET /v1/availability): {enabled, status,
-        fetched_at, age_seconds, feeds: [...]}. Feed URLs are never included."""
+        """The business's cached MeruSync rooms (GET /v1/availability): {enabled, status,
+        book_url, fetched_at, age_seconds, feeds: [one per unit, with blocked and rates]}."""
         return self._get(business_id, "/v1/availability")
 
     def refresh_availability(self, business_id: str) -> dict:
-        """Fetch the business's feeds now; returns the same JSON as availability()."""
+        """Fetch the business's rooms now; returns the same JSON as availability()."""
         return self._send("POST", business_id, "/v1/availability/refresh")
 
     def availability_check(self, business_id: str, contact_id: str) -> dict | None:

@@ -5,7 +5,7 @@ Purpose:
     WhatsApp Cloud API credentials and sending (WIZ-12), the webhook call log,
     media storage, the conversations API's service keys, the privacy page, chat history
     for answers, the customer stage date job, customer summary retention, auto-replies and
-    room availability from iCal feeds (WIZ-47).
+    room availability and rates from MeruSync's Book Now endpoint (WIZ-47, WIZ-49).
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -23,7 +23,7 @@ from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import SecretStr, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -155,24 +155,26 @@ class Settings(BaseSettings):
     admin_internal_key: str = ""
     answer_timeout_seconds: float = 30.0
 
-    # Room availability from iCal feeds (WIZ-47, app.services.availability). Off by default.
-    # AVAILABILITY_SOURCES is a SECRET: the feed URLs carry no token, so anyone holding one can
-    # read the calendar. Never commit it or log it. JSON, per business id, a list of feeds:
-    #   {"default": [{"key": "property", "unit": "Grand Beach Villa", "scope": "property",
-    #                 "ical_url": "https://...", "book_url": "https://..."},
-    #                {"key": "room-1", "unit": "Room 1", "room_code": "R1",
-    #                 "ical_url": "https://...", "book_url": "https://..."}]}
-    # A "property" feed closes every unit on its nights; "unit" feeds (the default) close one.
-    # Feeds are fetched every POLL_SECONDS (the feed's own REFRESH-INTERVAL is 5 minutes),
-    # each try waiting FETCH_TIMEOUT seconds, up to FETCH_ATTEMPTS tries with backoff; the last
-    # good copy is kept, and data older than STALE_MINUTES is not used to answer guests.
+    # Room availability and nightly rates from MeruSync's Book Now endpoint (WIZ-49, replacing
+    # WIZ-47's calendar feeds; app.services.availability). Off by default.
+    # AVAILABILITY_PROPERTIES is plain JSON (MeruSync's supplier id is public), per business id:
+    #   {"default": {"supplier_id": "12358",
+    #                "book_url": "https://app.merusync.com/booknow/grand-beach-villa-24726",
+    #                "units": [{"key": "room-1", "unit": "Room 1", "room_id": 23898,
+    #                           "room_code": "R1"}, ...,
+    #                          {"key": "full-house", "unit": "Full House", "room_id": 23904,
+    #                           "scope": "full_house", "covers": ["room-1", ..., "room-6"]}]}}
+    # A unit is matched by room_id, else room_name, else its unit name. One request per
+    # business is made every POLL_SECONDS for today up to HORIZON_DAYS ahead, each try waiting
+    # FETCH_TIMEOUT seconds, up to FETCH_ATTEMPTS tries with backoff; the last good copy is
+    # kept, and data older than STALE_MINUTES is not used to answer guests.
     availability_enabled: bool = False
-    availability_sources: SecretStr = SecretStr("")
+    availability_properties: str = ""
     availability_poll_seconds: int = 300
-    availability_fetch_timeout_seconds: float = 10.0
+    availability_fetch_timeout_seconds: float = 15.0
     availability_fetch_attempts: int = 3
     availability_stale_minutes: int = 30
-    availability_horizon_days: int = 400
+    availability_horizon_days: int = 120
 
     @field_validator("customer_stage_timezone")
     @classmethod

@@ -1,9 +1,9 @@
-"""Response models for the availability routes (WIZ-47).
+"""Response models for the availability routes (WIZ-47, WIZ-49).
 
 Purpose:
     The shapes GET /v1/availability and GET /v1/contacts/{id}/availability-check return, so
-    the OpenAPI document (and the Schemathesis contract tests) describe them. No feed URL
-    appears in either.
+    the OpenAPI document (and the Schemathesis contract tests) describe them. Each "feed" is
+    one unit (room) as last read from MeruSync's Book Now endpoint, with its nightly rates.
 
 How it is used:
     app.api.availability uses them as response_model; app.services.availability builds the
@@ -23,11 +23,13 @@ from pydantic import BaseModel
 
 
 class FeedOut(BaseModel):
-    """One feed as last fetched. `blocked` holds [start, end) ISO date ranges."""
+    """One unit as last fetched. `blocked` holds [start, end) ISO date ranges of taken nights;
+    `rates` maps ISO dates to the direct-booking nightly rate in `currency`, for up to
+    `adults_in_price` adults (each extra adult adds `extra_adult_price` per night)."""
 
     key: str
     unit: str
-    scope: Literal["property", "unit"]
+    scope: Literal["unit", "full_house"]
     room_code: str | None = None
     book_url: str | None = None
     status: Literal["never", "ok", "error"]
@@ -36,18 +38,24 @@ class FeedOut(BaseModel):
     last_attempt_at: datetime | None = None
     age_seconds: int | None = None
     stale: bool
-    event_count: int
     blocked_night_count: int
     blocked: list[list[str]]
+    currency: str
+    adults_in_price: int | None = None
+    max_adults: int | None = None
+    extra_adult_price: float | None = None
+    rates: dict[str, float]
 
 
 class AvailabilityOut(BaseModel):
-    """A business's availability feeds. status: not_configured, ok, stale or unavailable."""
+    """A business's units. status: not_configured, ok, stale or unavailable."""
 
     enabled: bool
     status: Literal["not_configured", "ok", "stale", "unavailable"]
+    source: Literal["merusync"]
     generated_at: datetime
     stale_after_minutes: int
+    book_url: str | None = None
     fetched_at: datetime | None = None
     age_seconds: int | None = None
     feeds: list[FeedOut]
@@ -59,6 +67,9 @@ class CheckResult(BaseModel):
     free_units: list[str] = []
     taken_units: list[str] = []
     unknown_units: list[str] = []
+    prices: dict[str, float] = {}
+    currency: str | None = None
+    price_from: bool = False
     nights: int | None = None
     party_size: int | None = None
     year_assumed: bool = False

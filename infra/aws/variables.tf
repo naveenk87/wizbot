@@ -420,9 +420,20 @@ variable "llm_prices" {
 }
 
 variable "availability_enabled" {
-  description = "AVAILABILITY_ENABLED (WIZ-47) for the API and the admin: room availability from the iCal feeds in the availability-sources secret. Keep false until that secret holds the feeds."
+  description = "AVAILABILITY_ENABLED (WIZ-47, WIZ-49) for the API and the admin: room availability and rates from MeruSync's Book Now endpoint. Keep false until availability_properties is set."
   type        = bool
   default     = false
+}
+
+variable "availability_properties" {
+  description = "AVAILABILITY_PROPERTIES for the API (WIZ-49): JSON of business id -> MeruSync property (supplier_id, book_url, units). Plain config, not a secret: the supplier id is in the public Book Now page. See services/api/README.md for Grand Beach Villa's."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.availability_properties == "" || can(jsondecode(var.availability_properties))
+    error_message = "availability_properties must be empty or JSON."
+  }
 }
 
 variable "availability_timezone" {

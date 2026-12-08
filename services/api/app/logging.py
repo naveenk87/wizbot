@@ -71,8 +71,8 @@ def configure_logging(level: str = "info") -> None:
     for name in ("uvicorn", "uvicorn.error"):
         logging.getLogger(name).handlers = []
         logging.getLogger(name).propagate = True
-    # httpx logs every request URL at INFO. iCal feed URLs are secrets (WIZ-47), so keep its
-    # request lines out of the logs; warnings and errors still come through.
+    # httpx logs every request URL at INFO (Graph API, MeruSync and admin calls every few
+    # seconds), so keep its request lines out of the logs; warnings and errors still come through.
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
 

@@ -1,14 +1,15 @@
-"""Tests for room availability in replies (WIZ-47).
+"""Tests for room availability and prices in replies (WIZ-47, WIZ-49).
 
 Purpose:
     Covers wizbot_admin.availability and where it plugs in: the word gate, reading and
     checking the dates (past dates, nights, assumed year, too long), the free-room rule (a
-    free range, one blocked night, a check-out on a blocked night counting as free, a
-    whole-property night closing everything, a property-only setup), stale or missing data
-    giving availability_unconfirmed without a model call, the <availability> block in the
-    answer prompt (asked even with no matching knowledge), POST /internal/replies returning
-    the check, the Ask page's test dates, the Chats panel's last check and the Availability
-    page. Feed URLs never reach the prompt or the LLM call log (the snapshot has none).
+    free range, one taken night, a check-out on a taken night counting as free, the Full
+    House on its own nights), prices (the sum of nightly rates, extra adults, "from" prices,
+    a night with no rate), stale or missing data giving availability_unconfirmed without a
+    model call, the <availability> block in the answer prompt (asked even with no matching
+    knowledge), POST /internal/replies returning the check, the Ask page's test dates, the
+    Chats panel's last check and the Availability page. Fields the prompt doesn't use never
+    reach it or the LLM call log.
 
 How it is used:
     Runs with the rest of the admin tests (`pytest` in apps/admin). The models, retriever and
@@ -59,11 +60,24 @@ def feed(key, unit, blocked=(), scope="unit", book_url=None, **extra):
         "last_attempt_at": "2026-12-08T11:58:00+00:00",
         "age_seconds": 120,
         "stale": False,
-        "event_count": len(blocked),
         "blocked_night_count": len(blocked),
         "blocked": [list(r) for r in blocked],
+        "currency": "INR",
+        "adults_in_price": 2,
+        "max_adults": 3,
+        "extra_adult_price": 500,
+        "rates": rates_for(2596),
         **extra,
     }
+
+
+def rates_for(weekday, weekend=None, first=10, last=25):
+    """Nightly rates 10 to 24 Dec 2026: `weekday`, and `weekend` on Fri 18 and Sat 19."""
+    out = {}
+    for n in range(first, last):
+        night = date(2026, 12, n)
+        out[night.isoformat()] = weekend if weekend and n in (18, 19) else weekday
+    return out
 
 
 def snapshot(*feeds, status="ok", age=120):
@@ -72,18 +86,23 @@ def snapshot(*feeds, status="ok", age=120):
         "status": status,
         "generated_at": "2026-12-08T12:00:00+00:00",
         "stale_after_minutes": 30,
+        "source": "merusync",
+        "book_url": "https://book.example.test/villa",
         "fetched_at": "2026-12-08T11:58:00+00:00",
         "age_seconds": age,
         "feeds": list(feeds),
     }
 
 
-# Room 1 is taken on the night of 13 Dec; Room 2 on 14 Dec; the property is closed on 20 Dec.
+# Room 1 is taken on the night of 13 Dec, Room 2 on 14 Dec, and every room on 20 Dec (a Full
+# House booking). services/api has already taken the Full House on its rooms' nights.
 ROOMS = snapshot(
-    feed("property", "Grand Beach Villa", [("2026-12-20", "2026-12-21")], scope="property",
-         book_url="https://book.example.test/villa"),
-    feed("room-1", "Room 1", [("2026-12-13", "2026-12-14")]),
-    feed("room-2", "Room 2", [("2026-12-14", "2026-12-15")]),
+    feed("room-1", "Room 1", [("2026-12-13", "2026-12-14"), ("2026-12-20", "2026-12-21")],
+         rates=rates_for(2596, 3432)),
+    feed("room-2", "Room 2", [("2026-12-14", "2026-12-15"), ("2026-12-20", "2026-12-21")],
+         rates=rates_for(2860, 3784)),
+    feed("full-house", "Full House", [("2026-12-13", "2026-12-15"), ("2026-12-20", "2026-12-21")],
+         scope="full_house", adults_in_price=12, max_adults=18, rates=rates_for(15928, 20240)),
 )
 
 
@@ -197,32 +216,73 @@ def test_extract_failures_give_none():
 def test_a_free_range():
     check = av.check_stay(ROOMS, date(2026, 12, 10), date(2026, 12, 12))
     assert check.status == "free"
-    assert [u.name for u in check.free] == ["Room 1", "Room 2"]
+    assert [u.name for u in check.free] == ["Room 1", "Room 2", "Full House"]
 
 
 def test_one_blocked_night_takes_that_room():
     check = av.check_stay(ROOMS, date(2026, 12, 12), date(2026, 12, 14))
     assert [u.name for u in check.free] == ["Room 2"]
-    assert check.taken == ("Room 1",)
+    assert check.taken == ("Room 1", "Full House")
 
 
 def test_check_out_on_a_blocked_night_is_free():
     check = av.check_stay(ROOMS, date(2026, 12, 11), date(2026, 12, 13))
-    assert [u.name for u in check.free] == ["Room 1", "Room 2"]
+    assert [u.name for u in check.free] == ["Room 1", "Room 2", "Full House"]
 
 
-def test_a_property_night_closes_every_room():
+def test_a_full_house_night_takes_everything():
     check = av.check_stay(ROOMS, date(2026, 12, 19), date(2026, 12, 22))
     assert check.status == "none_free"
-    assert check.taken == ("Room 1", "Room 2")
+    assert check.taken == ("Room 1", "Room 2", "Full House")
     assert check.book_url == "https://book.example.test/villa"
+    assert "Other dates can be checked at https://book.example.test/villa" in (
+        av.availability_block(check)
+    )
 
 
-def test_a_property_only_setup_answers_for_the_property():
-    only = snapshot(feed("property", "Grand Beach Villa", [("2026-12-11", "2026-12-12")],
-                         scope="property"))
-    assert av.check_stay(only, date(2026, 12, 12), date(2026, 12, 14)).status == "free"
-    assert av.check_stay(only, date(2026, 12, 10), date(2026, 12, 12)).status == "none_free"
+# ----- Prices -----
+
+
+def test_a_two_adult_stay_is_the_sum_of_the_nightly_rates():
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), party_size=2)
+    room1 = check.free[0]
+    assert (room1.name, room1.total, room1.price_from) == ("Room 1", 5192, False)
+    assert check.to_json()["prices"] == {"Room 1": 5192, "Room 2": 5720, "Full House": 31856}
+    assert check.to_json()["currency"] == "INR"
+
+
+def test_rates_vary_by_night():
+    check = av.check_stay(ROOMS, date(2026, 12, 17), date(2026, 12, 19), party_size=2)
+    assert check.free[0].total == 2596 + 3432
+
+
+def test_a_third_adult_adds_the_extra_adult_price_per_night():
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), party_size=3)
+    assert (check.free[0].total, check.free[0].price_from) == (5192 + 2 * 500, False)
+    assert check.free[2].total == 31856  # 3 adults are within the Full House's 12
+
+
+def test_unknown_or_too_big_parties_get_a_from_price():
+    unknown = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17))
+    assert (unknown.free[0].total, unknown.free[0].price_from) == (5192, True)
+    assert unknown.to_json()["price_from"] is True
+    big = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), party_size=8)
+    assert (big.free[0].total, big.free[0].price_from) == (5192, True)  # Room 1 sleeps 3
+    assert (big.free[2].total, big.free[2].price_from) == (31856, False)
+
+
+def test_a_night_without_a_rate_gives_no_price():
+    snap = snapshot(feed("room-1", "Room 1", rates=rates_for(2596, first=10, last=16)))
+    check = av.check_stay(snap, date(2026, 12, 15), date(2026, 12, 17), party_size=2)
+    assert check.status == "free"
+    assert check.free[0].total is None
+    assert check.to_json()["prices"] == {}
+    assert "Room 1: no price available, do not quote one" in av.availability_block(check)
+
+
+def test_money():
+    assert av.money(5192) == "5,192 INR"
+    assert av.money(15928.5) == "15,928.50 INR"
 
 
 @pytest.mark.parametrize(
@@ -230,7 +290,6 @@ def test_a_property_only_setup_answers_for_the_property():
     [
         [feed("room-1", "Room 1", stale=True, age_seconds=4000)],  # the only room is stale
         [feed("room-1", "Room 1", fetched_at=None, stale=True)],  # never fetched (feed down)
-        [feed("property", "Villa", scope="property", stale=True), feed("room-1", "Room 1")],
     ],
 )
 def test_stale_or_missing_data_is_unconfirmed(feeds):
@@ -245,7 +304,7 @@ def test_one_stale_room_is_left_out():
             "feeds": [*ROOMS["feeds"], feed("room-3", "Room 3", stale=True)]}
     check = av.check_stay(snap, date(2026, 12, 10), date(2026, 12, 12))
     assert check.status == "free"
-    assert [u.name for u in check.free] == ["Room 1", "Room 2"]
+    assert [u.name for u in check.free] == ["Room 1", "Room 2", "Full House"]
     assert check.unknown == ("Room 3",)
     assert "Could not be checked right now: Room 3" in av.availability_block(check)
 
@@ -258,8 +317,11 @@ def test_the_block_lists_free_rooms_with_links():
     assert "check-in Sat 12 Dec 2026, check-out Mon 14 Dec 2026 (2 nights)" in block
     assert "2026 was assumed" in block
     assert "subject to confirmation on booking" in block
-    assert "- Room 2: https://book.example.test/room-2" in block
-    assert "Not available: Room 1" in block
+    assert (
+        "- Room 2: 5,720 INR in total for the 2 nights for 2 adults (direct booking price), "
+        "book at https://book.example.test/room-2"
+    ) in block
+    assert "Not available: Room 1, Full House" in block
     assert "Calendar checked 2 minutes ago." in block
 
 
@@ -419,7 +481,8 @@ def test_internal_reply_returns_the_check(api, monkeypatch):
     assert body["status"] == "answered"
     assert body["availability"]["free_units"] == ["Room 2"]
     assert body["availability"]["year_assumed"] is True
-    assert "- Room 2: https://book.example.test/room-2" in answer.prompt
+    assert "- Room 2: 5,720 INR in total for the 2 nights for 2 adults" in answer.prompt
+    assert body["availability"]["prices"] == {"Room 2": 5720}
     assert SECRET not in answer.prompt
     client.__exit__(None, None, None)
 
@@ -446,13 +509,13 @@ def test_internal_reply_ignores_availability_when_off(api):
     client.__exit__(None, None, None)
 
 
-def test_feed_urls_never_reach_the_llm_log(api, monkeypatch):
+def test_unused_snapshot_fields_never_reach_the_llm_log(api, monkeypatch):
     """The LLM call log stores exactly the messages sent to the models: neither the extract
-    nor the answer prompt holds a feed URL (services/api never sends one)."""
+    nor the answer prompt holds snapshot fields the block doesn't use."""
     monkeypatch.setattr(av, "today_in", lambda tz, now=None: TODAY)
     answer, extract = FakeLLM(reply="Room 2 is free."), ExtractLLM(DATES)
     client, _ = _client(api, answer, extract)
-    leaky = {**ROOMS, "feeds": [{**f, "ical_url": f"https://feeds.test/ical?{SECRET}"}
+    leaky = {**ROOMS, "feeds": [{**f, "last_error": f"https://feeds.test/x?{SECRET}"}
                                 for f in ROOMS["feeds"]]}
     client.post("/internal/replies", json=reply_body(availability=leaky), headers=AUTH)
     sent = json.dumps(extract.calls + answer.calls)
@@ -498,6 +561,7 @@ def test_chats_panel_shows_the_last_check(api):
         "check_in": "2026-12-12",
         "check_out": "2026-12-14",
         "result": {"free_units": ["Room 2"], "taken_units": ["Room 1"], "nights": 2,
+                   "prices": {"Room 2": 5720}, "currency": "INR", "price_from": False,
                    "party_size": 2, "year_assumed": False, "data_status": "ok",
                    "data_age_seconds": 240},
     }
@@ -506,6 +570,7 @@ def test_chats_panel_shows_the_last_check(api):
     assert 'data-availability-status="free"' in page.text
     assert "12 Dec 2026 to 14 Dec 2026 (2 nights)" in page.text
     assert "Room 2" in page.text
+    assert "5,720 INR" in page.text
     assert "calendar data 4 minutes old" in page.text
     client.__exit__(None, None, None)
 
@@ -514,12 +579,14 @@ def test_availability_page_lists_feeds_and_checks_dates(api):
     client, _ = _client(api, FakeLLM(), ExtractLLM())
     failed = feed("room-3", "Room 3", status="error", last_error="HTTP 503")
     api.availability["default"] = {**ROOMS, "feeds": [*ROOMS["feeds"], failed]}
-    page = client.get("/availability?check_in=2026-12-12&check_out=2026-12-14")
+    page = client.get("/availability?check_in=2026-12-12&check_out=2026-12-14&adults=3")
     assert page.status_code == 200, page.text
     assert 'data-feed="room-1"' in page.text
     assert "HTTP 503" in page.text
     assert 'data-check-status="free"' in page.text
     assert "Room 2" in page.text
+    assert "6,720 INR" in page.text  # 2 nights at 2,860 plus a third adult at 500 a night
+    assert "for 3 adults" in page.text
     bad = client.get("/availability?check_in=2026-12-14&check_out=2026-12-12")
     assert bad.status_code == 422
     assert client.post("/availability/refresh").status_code == 303
