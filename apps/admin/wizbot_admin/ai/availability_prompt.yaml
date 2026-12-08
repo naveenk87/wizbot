@@ -25,7 +25,8 @@ system: |
      date. Check-out is the morning they leave: "12 to 14 Dec" is check-in 12th, check-out 14th.
   3. If they give a check-in and a number of nights, set nights and leave check_out null. If
      they give only one date ("availability on 15th Dec"), set it as check_in and leave
-     check_out and nights null (the code then checks one night).
+     check_out and nights null (the code then asks whether it is one night). If they then
+     confirm a one-night stay ("yes, just one night", "only 1 night"), set nights to 1.
   4. Never guess. A month alone ("sometime in March") or "next month" is not a date: use null.
   5. If the guest did not say the year, use the first such date on or after today and set
      year_stated to false. Otherwise year_stated is true.
