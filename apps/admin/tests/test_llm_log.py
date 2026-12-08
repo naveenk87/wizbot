@@ -218,6 +218,38 @@ class TestWrapper:
         assert full(factory, row.id).response_text == "We open at seven."
         assert row.status == "ok" and row.model_task == "chat_reply"
 
+    def test_anthropic_max_tokens_stop_is_flagged(self):
+        recorder, factory = recorder_for()
+        fake = FakeAnthropic(reply="Our rooms are: the Sea View suite, which")
+        fake.stop_reason = "max_tokens"
+        settings = make_settings(
+            model_overrides=(
+                ("MODEL_EMBEDDING_KNOWLEDGE", "none"),
+                ("MODEL_LLM_ANSWER", "anthropic:claude-haiku-5-5"),
+            ),
+            anthropic_api_key=TEST_KEY,
+        )
+        registry = load_registry(settings, anthropic_transport=fake.transport)
+        registry.use_call_log(recorder)
+        # The caller still gets the partial reply; only the log marks it.
+        assert registry.llm("answer").invoke("Rooms?").endswith("which")
+        [row] = rows(factory)
+        assert (row.status, row.stop_reason) == ("max_tokens", "max_tokens")
+        assert row.error is None
+
+    def test_ollama_length_stop_is_flagged_on_invoke_and_stream(self):
+        recorder, factory = recorder_for()
+        fake = FakeOllama(reply="We open at seven and")
+        fake.done_reason = "length"
+        registry = load_registry(make_settings(), transport=fake.transport)
+        registry.use_call_log(recorder)
+        registry.llm("answer").invoke("When?")
+        "".join(registry.llm("chat_reply").stream("When?"))
+        assert [(r.status, r.stop_reason) for r in rows(factory)] == [
+            ("max_tokens", "length"),
+            ("max_tokens", "length"),
+        ]
+
     def test_provider_error_is_recorded_and_still_raised(self):
         recorder, factory = recorder_for()
         fake = FakeAnthropic()
@@ -570,6 +602,7 @@ class TestPages:
         assert count("source=auto_reply") == 1
         assert count("task=chat_reply") == 1
         assert count("status=late") == 1
+        assert count("status=max_tokens") == 0
         assert count("slow=5") == 1
         assert count("conversation=conv-7") == 1
         assert count("model=claude-haiku-5-5") == 2
@@ -577,6 +610,27 @@ class TestPages:
         assert count(f"from={today}&to={today}") == 2
         assert count(f"to={today - timedelta(days=2)}") == 0
         assert web.get("/api/llm-calls?status=weird").status_code == 422
+
+    def test_max_tokens_rows_are_shown_counted_and_filtered(self, web):
+        f = web.app.state.session_factory
+        seed(f, business_id=web.business_id)
+        call_id = seed(
+            f,
+            business_id=web.business_id,
+            status="max_tokens",
+            stop_reason="max_tokens",
+            response_text="The Sea View suite has",
+        )
+        data = web.get("/api/llm-calls").json()
+        assert data["totals"]["max_tokens"] == 1 and data["totals"]["errors"] == 0
+        assert web.get("/api/llm-calls?status=max_tokens").json()["total"] == 1
+        page = web.get("/llm-log")
+        assert 'class="chip chip-llm-max-tokens"' in page.text
+        assert '<option value="max_tokens" >max tokens</option>' in page.text
+        assert "Hit max tokens" in page.text
+        detail = web.get(f"/llm-log/{call_id}")
+        assert "reached its output token limit (1,024 tokens)" in detail.text
+        assert "The Sea View suite has" in detail.text
 
     def test_paging(self, web):
         f = web.app.state.session_factory

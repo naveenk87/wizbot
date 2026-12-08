@@ -97,6 +97,16 @@ def with_llm_call_context(fn: Callable[..., Any], **fields: Any) -> Callable[...
     return run
 
 
+# Stop reasons that mean the model hit its output token limit and the reply was cut off:
+# Anthropic "max_tokens", Ollama done_reason "length", OpenAI-style finish_reason "length".
+LENGTH_STOP_REASONS = frozenset({"max_tokens", "length"})
+
+
+def is_length_stop(stop_reason: str | None) -> bool:
+    """True if `stop_reason` says the reply stopped at the max_tokens limit (WIZ-55)."""
+    return (stop_reason or "").strip().lower() in LENGTH_STOP_REASONS
+
+
 @dataclass
 class CallRecord:
     """One model call as the wrapper saw it. The recorder turns it into an llm_calls row."""
@@ -112,7 +122,7 @@ class CallRecord:
     started: float = field(default_factory=time.monotonic)
     finished_at: datetime | None = None
     duration_ms: int | None = None
-    status: str = "ok"  # ok | error | timeout | late
+    status: str = "ok"  # ok | max_tokens | error | timeout | late
     error: str | None = None
     response_text: str | None = None
     response_model: str | None = None

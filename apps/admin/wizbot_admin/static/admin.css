@@ -540,9 +540,11 @@ details.ask-source-text p { margin: 0; }
 .totals dt { font-size: 12px; color: var(--muted); }
 .totals dd { margin: 4px 0 0; font-size: 18px; font-weight: 500; color: var(--fg); }
 .totals dd.bad { color: var(--error-fg); }
+.totals dd.warn { color: var(--chip-pending-fg); }
+.alert.alert-warn { color: var(--chip-pending-fg); background: var(--chip-pending-bg); }
 .chip-llm-ok { color: var(--chip-ok-fg); background: var(--accent-soft); }
 .chip-llm-error, .chip-llm-timeout { color: var(--error-fg); background: var(--error-bg); }
-.chip-llm-late { color: var(--chip-pending-fg); background: var(--chip-pending-bg); }
+.chip-llm-late, .chip-llm-max-tokens { color: var(--chip-pending-fg); background: var(--chip-pending-bg); }
 table.llm-log td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.llm-log .preview-cell { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .call-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }

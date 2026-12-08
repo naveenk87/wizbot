@@ -32,6 +32,7 @@ class FakeOllama:
         """`dimensions` is the vector length /api/embed returns."""
         self.dimensions = dimensions
         self.reply = reply
+        self.done_reason = "stop"  # "length" when num_predict cut the reply off (WIZ-55)
         self.embed_requests: list[dict] = []
         self.chat_requests: list[dict] = []
         self.fail_status: int | None = None
@@ -68,7 +69,7 @@ class FakeOllama:
                 {
                     "message": {"role": "assistant", "content": self.reply[half:]},
                     "done": True,
-                    "done_reason": "stop",
+                    "done_reason": self.done_reason,
                     # Token counts, as Ollama reports them (WIZ-41 records these).
                     "prompt_eval_count": 42,
                     "eval_count": 7,

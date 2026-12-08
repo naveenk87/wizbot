@@ -40,6 +40,7 @@ class FakeAnthropic:
     def __init__(self, reply: str = "Checkout is at 11am [1]."):
         """`reply` is the text of every successful answer."""
         self.reply = reply
+        self.stop_reason = "end_turn"  # "max_tokens" for a cut-off reply (WIZ-55)
         self.requests: list[dict] = []
         self.headers: list[dict] = []
         self.fail_status: int | None = None
@@ -74,7 +75,7 @@ class FakeAnthropic:
                 "role": "assistant",
                 "model": body["model"],
                 "content": [{"type": "text", "text": self.reply}],
-                "stop_reason": "end_turn",
+                "stop_reason": self.stop_reason,
                 "stop_sequence": None,
                 "usage": {"input_tokens": 120, "output_tokens": 12},
             },
