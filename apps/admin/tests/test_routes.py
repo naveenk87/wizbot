@@ -64,6 +64,8 @@ EXPECTED_ROUTES = [
     ("/ask", ("POST",), "ask_submit"),
     ("/ask/{question_id}/rating", ("POST",), "ask_rating"),
     ("/api/ask", ("POST",), "api_ask"),
+    ("/availability", ("GET",), "availability_page"),  # WIZ-47
+    ("/availability/refresh", ("POST",), "availability_refresh"),
     ("/internal/replies", ("POST",), "internal_reply"),  # WIZ-40
     (
         "/internal/contacts/{contact_id}/summary/refresh",

@@ -44,6 +44,8 @@ class AdminAnswer:
     reply_text: str = ""
     question_id: str | None = None
     model: str | None = None
+    # WIZ-47: the availability check the admin made for this reply, if any.
+    availability: dict[str, Any] | None = None
 
 
 class AnswerSource(Protocol):
@@ -83,7 +85,8 @@ class AdminClient:
             raise AdminUnavailable(f"POST {path} failed: {type(exc).__name__}") from exc
 
     async def reply(self, body: dict[str, Any]) -> AdminAnswer:
-        """POST /internal/replies and read {status, reply_text, question_id, model}."""
+        """POST /internal/replies and read {status, reply_text, question_id, model,
+        availability}."""
         resp = await self._post("/internal/replies", body, self.timeout)
         if resp.status_code != 200:
             raise AdminUnavailable(f"POST /internal/replies returned {resp.status_code}")
@@ -94,6 +97,9 @@ class AdminClient:
                 reply_text=str(data.get("reply_text") or ""),
                 question_id=str(data["question_id"]) if data.get("question_id") else None,
                 model=data.get("model"),
+                availability=(
+                    data["availability"] if isinstance(data.get("availability"), dict) else None
+                ),
             )
         except (ValueError, KeyError, TypeError) as exc:
             raise AdminUnavailable("POST /internal/replies returned an unexpected body") from exc

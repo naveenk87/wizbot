@@ -60,6 +60,11 @@ class FakeConversationsApi:
         self.fail_auto_reply = False  # only the auto-reply routes return 500
         self.fail_ai_history = False  # only the AI history route returns 500 (WIZ-43)
         self.ai_history_calls: list[dict] = []  # PUT .../ai-history bodies (WIZ-43)
+        # WIZ-47: business -> GET /v1/availability JSON; contact id -> last check.
+        self.availability: dict[str, dict] = {}
+        self.availability_checks: dict[str, dict] = {}
+        self.availability_refreshes = 0
+        self.fail_availability = False
 
     def client(self) -> ConversationsClient:
         """A ConversationsClient that talks to this fake."""
@@ -175,6 +180,21 @@ class FakeConversationsApi:
         if not business:
             return httpx.Response(401, json={"detail": "Missing X-Business-Id."})
         parts = path.strip("/").split("/")
+        if parts[:2] == ["v1", "availability"] or parts[-1:] == ["availability-check"]:
+            if self.fail_availability:
+                return httpx.Response(500, json={"detail": "boom"})
+            if parts[-1:] == ["availability-check"]:
+                check = self.availability_checks.get(parts[2])
+                if check is None:
+                    return httpx.Response(404, json={"detail": "No availability check yet"})
+                return httpx.Response(200, json=check)
+            if parts[-1:] == ["refresh"]:
+                self.availability_refreshes += 1
+            snapshot = self.availability.get(business) or {
+                "enabled": True, "status": "not_configured", "generated_at": _iso(self.now),
+                "stale_after_minutes": 30, "fetched_at": None, "age_seconds": None, "feeds": [],
+            }
+            return httpx.Response(200, json=snapshot)
         if parts == ["v1", "auto-replies"]:
             if self.fail_auto_reply:
                 return httpx.Response(500, json={"detail": "boom"})

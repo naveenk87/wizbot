@@ -271,4 +271,8 @@ run "plan" {
     condition     = alltrue([for tg in [aws_lb_target_group.api, aws_lb_target_group.admin] : tg.health_check[0].timeout == 5 && tg.health_check[0].healthy_threshold == 2 && tg.health_check[0].unhealthy_threshold == 3]) && alltrue([for td in [aws_ecs_task_definition.api, aws_ecs_task_definition.admin] : jsondecode(td.container_definitions)[0].healthCheck.timeout == 5 && jsondecode(td.container_definitions)[0].healthCheck.retries == 3 && jsondecode(td.container_definitions)[0].healthCheck.startPeriod == 20]) && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.timeout == 10 && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.retries == 10 && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.startPeriod == 300
     error_message = "Only the health check intervals changed in WIZ-46: timeouts, thresholds, retries and start periods stay as they were."
   }
+  assert {
+    condition     = local.api_secrets.AVAILABILITY_SOURCES == aws_secretsmanager_secret.availability_sources.arn && !contains(keys(local.api_environment), "AVAILABILITY_SOURCES") && local.api_environment.AVAILABILITY_ENABLED == "false" && local.admin_environment.AVAILABILITY_ENABLED == "false" && local.admin_environment.MODEL_LLM_EXTRACT == "anthropic:claude-haiku-5-5"
+    error_message = "WIZ-47: the iCal feed URLs reach the API only as a secret, and availability starts off."
+  }
 }

@@ -84,6 +84,13 @@ router = APIRouter()
 
 CHATS_PAGE_SIZE = 30
 MESSAGES_PAGE_SIZE = 50
+# What the Availability section calls each check result (WIZ-47).
+AVAILABILITY_LABELS = {
+    "free": "Rooms free",
+    "none_free": "Nothing free",
+    "unconfirmed": "Couldn't check (calendar data out of date)",
+    "dates_needed": "Asked for dates",
+}
 # Most new messages one Refresh summary reads (the newest ones).
 SUMMARY_MAX_NEW_MESSAGES = 200
 # What the panel says after a summary action (?summary=<key>).
@@ -314,6 +321,8 @@ def chats_view(
         "summary_enabled": bool(request.app.state.settings.customer_summary_enabled),
         "summary_notice": SUMMARY_NOTICES.get(request.query_params.get("summary") or ""),
         "summary_labels": FIELD_LABELS,
+        "availability_enabled": bool(request.app.state.settings.availability_enabled),
+        "availability_labels": AVAILABILITY_LABELS,
         "auto_replies": None,
         "auto_replies_notice": AUTO_REPLY_NOTICES.get(
             request.query_params.get("auto_replies") or ""
@@ -353,6 +362,8 @@ def chats_view(
         ctx.update(_stage_context(request, user, api_business, contact_id))
     if ctx["summary_enabled"] and contact_id:
         ctx.update(_summary_context(request, api_business, contact_id, ctx["messages"]))
+    if ctx["availability_enabled"] and contact_id:
+        ctx.update(_availability_context(request, api_business, contact_id))
     return _chats_render(request, status_code, **ctx)
 
 
@@ -528,6 +539,16 @@ def _summary_context(request: Request, api_business: str, contact_id: str, messa
     through = summary.summarised_through_message_id if summary else None
     count, more = new_message_count(messages, through)
     return {"summary": summary, "summary_new": count, "summary_new_more": more}
+
+
+def _availability_context(request: Request, api_business: str, contact_id: str) -> dict:
+    """The Availability section's data: the contact's last check (WIZ-47), or None."""
+    try:
+        check = request.app.state.conversations.availability_check(api_business, contact_id)
+    except (ConversationNotFound, ConversationsUnavailable):
+        log.exception("availability check API unavailable")
+        return {"availability_unavailable": True}
+    return {"availability_check": check}
 
 
 def _conversation_contact(request: Request, user: AdminUser, conversation_id: str):

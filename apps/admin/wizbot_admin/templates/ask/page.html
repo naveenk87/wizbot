@@ -10,10 +10,12 @@
   "nothing_relevant": "Nothing relevant found",
   "timeout": "That took too long",
   "unavailable": "Answers aren't available",
+  "availability_unconfirmed": "Availability couldn't be checked",
 } %}
 {% set status_labels = {
   "answered": "Answered", "no_answer": "Didn't know", "nothing_relevant": "Nothing relevant",
   "timeout": "Timed out", "unavailable": "Unavailable",
+  "availability_unconfirmed": "Availability unchecked",
 } %}
 <div class="ask" data-ask>
   <div class="ask-main">
@@ -43,6 +45,18 @@
           <p class="hint" id="ask-stage-hint">Preview the reply for a customer at this stage. None answers without a stage, as before.</p>
           {% if errors.stage %}<p class="field-error" id="ask-stage-error" role="alert">{{ errors.stage }}</p>{% endif %}
         </div>
+        {% endif %}
+
+        {% if availability_enabled %}
+        <fieldset class="field ask-dates">
+          <legend>Test dates <span class="muted">(optional)</span></legend>
+          <div class="ask-dates-row">
+            <label>Check-in<input type="date" name="check_in" value="{{ form.check_in }}" aria-describedby="ask-dates-hint{{ ' ask-dates-error' if errors.check_in }}"></label>
+            <label>Check-out<input type="date" name="check_out" value="{{ form.check_out }}"></label>
+          </div>
+          <p class="hint" id="ask-dates-hint">Preview a room availability answer for these dates. Leave empty to read the dates from the question, as WhatsApp replies do.</p>
+          {% if errors.check_in %}<p class="field-error" id="ask-dates-error" role="alert">{{ errors.check_in }}</p>{% endif %}
+        </fieldset>
         {% endif %}
 
         <details class="ask-settings" {{ "open" if settings_open }}>
@@ -94,6 +108,22 @@
           <p>{{ answer.message }}</p>
           {% if answer.status == "no_answer" and answer.text %}<p class="ask-model-said"><span class="muted">The model said:</span> {{ answer.text }}</p>{% endif %}
           {% if answer.status == "nothing_relevant" and answer.best_score is not none %}<p class="muted">The closest chunk scored {{ "%.2f" % answer.best_score }}; the minimum is {{ "%.2f" % answer.min_score }}.</p>{% endif %}
+        </div>
+        {% endif %}
+
+        {% if answer.availability %}
+        {% set a = answer.availability %}
+        <div class="ask-availability" data-ask-availability="{{ a.status }}">
+          <h3 class="ask-sources-title">Availability check</h3>
+          <p>
+            {%- if a.status == "dates_needed" %}Asked about availability without usable dates, so WizBot asks for them.
+            {%- else %}{{ a.check_in | nice_date }} to {{ a.check_out | nice_date }}{% if a.nights %} ({{ a.nights }} night{{ "s" if a.nights != 1 }}){% endif %}:
+              {% if a.status == "free" %}free: {{ a.free_units | join(", ") }}{% elif a.status == "none_free" %}nothing free{% else %}calendar data out of date{% endif %}
+            {%- endif %}
+            {%- if a.year_assumed %} <span class="chip">year assumed</span>{% endif %}
+            {%- if a.source == "test" %} <span class="chip">test dates</span>{% endif %}
+          </p>
+          {% if a.data_age_seconds is not none %}<p class="muted">Calendar data {{ a.data_age_seconds | age_words }} old.</p>{% endif %}
         </div>
         {% endif %}
 

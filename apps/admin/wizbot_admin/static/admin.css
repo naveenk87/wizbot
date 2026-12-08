@@ -566,3 +566,18 @@ pre.response-text { margin: 0 0 24px; padding: 14px; background: var(--canvas); 
 .ai-history-state { margin: 0 0 8px; font-size: 14px; }
 .ai-history-form { margin: 0; display: grid; gap: 8px; }
 .ai-history-help { margin: 0; font-size: 13px; }
+
+/* Room availability (WIZ-47): Ask page test dates and answer note, the Availability page. */
+.ask-dates { margin: 0; padding: 0; border: 0; min-width: 0; }
+.ask-dates legend { padding: 0; margin-bottom: 8px; font-size: 14px; color: var(--fg); }
+.ask-dates-row { display: grid; grid-template-columns: repeat(2, minmax(0, 160px)); gap: 12px; }
+.ask-dates-row label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.ask-dates-row input {
+  padding: 7px 8px; font: inherit; font-size: 14px; color: var(--fg);
+  background: var(--panel); border: 1px solid var(--field-line); border-radius: 6px;
+}
+.ask-dates-row input:focus { border-color: var(--accent); }
+.ask-availability p { margin: 4px 0; }
+.availability-refresh { margin: 12px 0 24px; }
+.availability-result ul { margin: 4px 0 8px; padding-left: 20px; }
+@media (max-width: 420px) { .ask-dates-row { grid-template-columns: 1fr; } }

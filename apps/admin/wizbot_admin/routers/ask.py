@@ -8,6 +8,9 @@ Purpose:
     for the page script and later tools. Everything is scoped to the signed-in admin's business.
     "Answer as" (WIZ-39) previews the answer for a customer stage (enquirer, booked guest,
     current occupant, past guest); the default, None, asks with no stage section, as before.
+    Availability (WIZ-47, when AVAILABILITY_ENABLED): a question about free rooms gets the same
+    availability check as an auto-reply (dates read from the question by the extract model),
+    or optional test check-in/check-out dates skip the model; the answer shows the check.
 
 How it is used:
     main.create_app includes `router` (via ROUTERS). Handlers read app.state.settings (ANSWER_*
@@ -27,7 +30,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from .. import answering as ans
+from .. import availability as av
 from .. import knowledge as kb
+from ..conversations import ConversationNotFound, ConversationsUnavailable
 from ..ai.call_log import llm_call_context
 from ..stages import STAGE_LABELS, STAGES
 from ..deps import current_user, get_db
@@ -99,7 +104,43 @@ def _parse(request: Request, fields) -> dict:
     if stage and stage not in STAGES:
         raise AskError("Choose one of the listed customer stages, or None.", "stage")
     out["stage"] = (stage or None) if _stages_on(request) else None
+    # WIZ-47: test dates for the availability preview; both or neither.
+    check_in = str(fields.get("check_in") or "").strip()
+    check_out = str(fields.get("check_out") or "").strip()
+    out["test_dates"] = None
+    if _availability_on(request) and (check_in or check_out):
+        config = av.AvailabilityConfig.from_settings(request.app.state.settings)
+        try:
+            out["test_dates"] = av.parse_dates(check_in, check_out, config.max_nights)
+        except av.DateError as e:
+            raise AskError(str(e), "check_in") from None
     return out
+
+
+def _availability_on(request: Request) -> bool:
+    return bool(request.app.state.settings.availability_enabled)
+
+
+def _availability(request: Request, user: AdminUser, parsed: dict):
+    """The availability check for the question (WIZ-47), as an auto-reply would make it, or
+    with the typed test dates; None when it is off, there are no feeds or it doesn't apply."""
+    if not _availability_on(request):
+        return None
+    settings = request.app.state.settings
+    api_business = settings.api_business_id_for(user.business_id)
+    if api_business is None:
+        return None
+    try:
+        snapshot = request.app.state.conversations.availability(api_business)
+    except (ConversationNotFound, ConversationsUnavailable):
+        snapshot = {"status": "unavailable", "feeds": []}  # previews the fallback
+    return av.availability_for(
+        parsed["question"],
+        snapshot=snapshot,
+        config=av.AvailabilityConfig.from_settings(settings),
+        registry=request.app.state.models,
+        test_dates=parsed.get("test_dates"),
+    )
 
 
 def _stages_on(request: Request) -> bool:
@@ -114,6 +155,7 @@ def _ask(request: Request, db: Session, user: AdminUser, parsed: dict):
         admin_user_id=user.id,
         stage=parsed.get("stage") or None,
     ):
+        availability = _availability(request, user, parsed)
         answer = ans.answer_question(
             db,
             user.business_id,
@@ -125,6 +167,7 @@ def _ask(request: Request, db: Session, user: AdminUser, parsed: dict):
             model_task=parsed["model_task"],
             registry=request.app.state.models,
             stage=parsed.get("stage"),
+            availability=availability,
         )
     row = ans.save_question(
         db, answer, business_id=user.business_id, source="admin", admin_user_id=user.id
@@ -150,6 +193,8 @@ def _page(
         "min_score": config.min_score,
         "model_task": "answer",
         "stage": "",
+        "check_in": "",
+        "check_out": "",
     }
     if answer is not None:
         defaults.update(
@@ -159,6 +204,11 @@ def _page(
             model_task=answer.model_task,
             stage=answer.stage or "",
         )
+        tested = answer.availability or {}
+        if tested.get("source") == "test":
+            defaults.update(
+                check_in=tested.get("check_in") or "", check_out=tested.get("check_out") or ""
+            )
     form = {**defaults, **(form or {})}
     customised = (
         form["top_k"] != config.top_k
@@ -177,6 +227,7 @@ def _page(
         defaults=config,
         tasks=_tasks(request),
         stages_enabled=_stages_on(request),
+        availability_enabled=_availability_on(request),
         stage_labels=STAGE_LABELS,
         top_k_range=ans.TOP_K_RANGE,
         question_max=kb.QUESTION_MAX,
@@ -208,7 +259,7 @@ async def ask_submit(
     try:
         parsed = _parse(request, form)
     except AskError as e:
-        fields = ("question", "top_k", "min_score", "model_task", "stage")
+        fields = ("question", "top_k", "min_score", "model_task", "stage", "check_in", "check_out")
         kept = {k: (form.get(k) or "") for k in fields}
         kept["model_task"] = kept["model_task"] or "answer"
         return _page(request, db, user, 422, form=kept, errors={e.field: e.message})
@@ -243,8 +294,10 @@ async def ask_rating(
 async def api_ask(
     request: Request, db: Session = Depends(get_db), user: AdminUser = Depends(current_user)
 ):
-    """{"question": "...", "top_k"?, "min_score"?, "model_task"?, "stage"?} -> the whole
-    answer, logged. `stage` is a customer stage key (WIZ-39); missing or null means none."""
+    """{"question": "...", "top_k"?, "min_score"?, "model_task"?, "stage"?, "check_in"?,
+    "check_out"?} -> the whole answer, logged. `stage` is a customer stage key (WIZ-39);
+    missing or null means none. check_in/check_out are test dates for the availability
+    preview (WIZ-47), both or neither."""
     try:
         body = await request.json()
     except ValueError:

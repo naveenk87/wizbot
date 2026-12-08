@@ -42,4 +42,5 @@ def dashboard(request: Request, user: AdminUser = Depends(current_user)):
         business=user.business,
         can_view_webhook_log=may_view_log(request, user),
         can_view_llm_log=may_view_llm_log(request, user),
+        availability_enabled=bool(request.app.state.settings.availability_enabled),
     )
