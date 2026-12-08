@@ -21,7 +21,8 @@ Purpose:
     3. Asks the admin for the reply (app.services.admin_client, POST /internal/replies), which
        runs answer_question(model_task="chat_reply") and logs it to knowledge_questions.
     4. answered / greeted (WIZ-42: the welcome line alone, for a first message such as "Hi"):
-       sends the reply. no_answer / nothing_relevant: sends AUTO_REPLY_FALLBACK_TEXT,
+       sends the reply. no_answer / nothing_relevant / availability_unconfirmed: sends
+       AUTO_REPLY_FALLBACK_TEXT (after the admin's welcome sentence on a first reply, WIZ-52),
        at most once per chat per AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES (else skipped,
        fallback_cooldown). timeout / unavailable / admin down: retried with backoff up to
        AUTO_REPLY_MAX_ATTEMPTS, then the fallback (same cooldown) and the job is failed.
@@ -673,6 +674,8 @@ class ReplyWorker:
                 text, kind = answer.reply_text, ReplyKind.ANSWER
             elif status in FALLBACK_STATUSES:
                 text, kind = self.config.fallback_text, ReplyKind.FALLBACK
+                if answer and answer.greeting.strip():
+                    text = f"{answer.greeting.strip()}\n\n{text}"
             elif work.attempts < self.config.max_attempts:
                 backoff = self.config.retry_backoff_seconds * (2 ** (work.attempts - 1))
                 job.status = ReplyJobStatus.QUEUED

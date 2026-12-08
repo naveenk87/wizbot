@@ -474,6 +474,19 @@ async def test_fallback_is_sent_once_per_cooldown(sessionmaker, status):
     assert len(sender.sent) == 1
 
 
+@pytest.mark.parametrize("status", ["nothing_relevant", "no_answer", "availability_unconfirmed"])
+async def test_a_first_fallback_opens_with_the_admins_welcome(sessionmaker, status):
+    # WIZ-52: a first message that asks something we can't answer gets the welcome
+    # sentence and then the fallback, not the welcome line's own "How may I assist you?".
+    await chat(sessionmaker, [Msg(0, "Please give availability for 5th and 6th Jan")])
+    answer = AdminAnswer(status=status, greeting="Welcome to Grand Beach Villa.")
+    worker, admin, sender, clock = worker_for(sessionmaker, 3, CONFIG, answer)
+    await worker.run_once()
+    [job] = await jobs(sessionmaker)
+    assert (job.status, job.reply_kind) == (ReplyJobStatus.SENT, ReplyKind.FALLBACK)
+    assert sender.sent[0].text == f"Welcome to Grand Beach Villa.\n\n{CONFIG.fallback_text}"
+
+
 async def test_timeouts_are_retried_then_fall_back_and_fail(sessionmaker):
     await chat(sessionmaker, [Msg(0, "Parking?")])
     worker, admin, sender, clock = worker_for(
@@ -740,3 +753,19 @@ async def test_ai_history_route_clears_restores_and_is_scoped(database_url, sess
             assert (await client.put(url, json={"cleared": True, "x": 1})).status_code == 422
             wrong = {"Authorization": "Bearer wrong"}
             assert (await client.put(url, json={"cleared": True}, headers=wrong)).status_code == 401
+
+
+async def test_the_admin_client_reads_the_welcome_sentence():
+    # WIZ-52: /internal/replies returns `greeting` for services/api to put before its fallback.
+    import httpx
+
+    from app.services.admin_client import AdminClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {"status": "no_answer", "reply_text": "", "greeting": "Welcome to X."}
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = AdminClient(http, base_url="http://admin", key="k", timeout=5)
+        answer = await client.reply({"question": "Rooms on 5 Jan?"})
+    assert (answer.status, answer.greeting) == ("no_answer", "Welcome to X.")
