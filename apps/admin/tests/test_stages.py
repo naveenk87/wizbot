@@ -164,6 +164,75 @@ class TestPromptFiles:
             stages.load_stage_prompt.cache_clear()
 
 
+class TestExamples:
+    """WIZ-45: optional few-shot examples in the stage file, rendered in the system message."""
+
+    def test_enquirer_examples_sit_in_the_system_message_before_the_rules(self):
+        messages = ans.build_messages("Parking?", SOURCES, stage="enquirer")
+        system = system_of(messages)
+        assert len(messages) == 2  # never extra fake user/assistant turns
+        assert "<examples>" in system and "</examples>" in system
+        assert "Example 1:\nCustomer: I want to book a room." in system
+        assert "Assistant: Certainly! How many people are coming?" in system
+        assert "Never copy their\nwording" in system
+        assert system.index("Never ask where they are travelling from.") \
+            < system.index("<examples>") < system.index("</examples>") \
+            < system.index("never override the rules") < system.index(RULES)
+
+    def test_examples_come_before_the_real_still_to_ask_line(self):
+        system = system_of(ans.build_messages("Parking?", SOURCES, customer=Summary(),
+                                              stage="enquirer"))
+        assert system.index("</examples>") < system.index("<still_to_ask>what they")
+
+    def test_enquirer_examples_keep_the_ticket_rules(self):
+        examples = stages.load_stage_prompt("enquirer")["examples"]
+        assert 3 <= len(examples) <= 5
+        for turns in examples:
+            for turn in turns:
+                reply = turn["reply"]
+                assert "Welcome to" not in reply  # greeting.py adds the welcome line
+                assert not re.search(r"\[\d+\]", reply)  # no citations
+                assert "travel" not in reply.lower()
+                assert reply.count("?") <= 1
+
+    @pytest.mark.parametrize("stage", ["booked", "staying", "past"])
+    def test_stages_without_examples_are_unchanged(self, stage):
+        assert stages.load_stage_prompt(stage)["examples"] == []
+        assert ans.render_examples([]) == ""
+        assert "<examples>" not in system_of(ans.build_messages("Parking?", SOURCES, stage=stage))
+
+    def _load(self, tmp_path, monkeypatch, enquirer_yaml):
+        for stage in stages.STAGES:
+            (tmp_path / f"{stage}.yaml").write_text(
+                (stages.STAGE_DIR / f"{stage}.yaml").read_text())
+        (tmp_path / "enquirer.yaml").write_text(enquirer_yaml)
+        monkeypatch.setattr(stages, "STAGE_DIR", tmp_path)
+        stages.load_stage_prompt.cache_clear()
+
+    def test_missing_field_loads_as_empty(self, tmp_path, monkeypatch):
+        self._load(tmp_path, monkeypatch, "label: Enquirer\ninstructions: Be nice.\n")
+        try:
+            assert stages.load_stage_prompt("enquirer")["examples"] == []
+        finally:
+            stages.load_stage_prompt.cache_clear()
+
+    @pytest.mark.parametrize("examples", [
+        "examples: not a list",
+        "examples:\n  - customer: hi\n    reply: hello",  # no turns
+        "examples:\n  - turns: []",
+        "examples:\n  - turns:\n      - customer: hi",  # no reply
+        "examples:\n  - turns:\n      - reply: hello",  # no customer
+        "examples:\n  - turns:\n      - just text",
+    ])
+    def test_malformed_examples_fail_at_start_up(self, tmp_path, monkeypatch, examples):
+        self._load(tmp_path, monkeypatch, f"label: Enquirer\ninstructions: Be nice.\n{examples}\n")
+        try:
+            with pytest.raises(stages.StagePromptError, match="examples"):
+                stages.check_stage_prompts()
+        finally:
+            stages.load_stage_prompt.cache_clear()
+
+
 class TestAnswerQuestion:
     """answer_question(stage=): passed through, logged, unknown is enquirer, can be turned off."""
 

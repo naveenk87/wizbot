@@ -6,6 +6,9 @@
 # WIZ-42: first find out what they're looking for (summary field looking_for); the stay and
 # party details are for room enquiries only, one per reply. Never ask where they travel from
 # (Naveen, 2026-12-04).
+# WIZ-45: `examples` are Naveen's few-shot exchanges (tone, length, one question). Each has
+# `turns` of customer / optional still_to_ask / reply. Keep them short (sent on every enquirer
+# reply), with no welcome line (greeting.py adds it), no business facts and no [n] citations.
 label: Enquirer
 instructions: |
   This customer has not booked yet. Be warm, friendly and relaxed, never pushy or salesy.
@@ -33,3 +36,23 @@ ask_for:
     label: how many people are coming
   - field: special_requests
     label: anything special they need
+examples:
+  - turns:
+      - customer: I want to book a room.
+        still_to_ask: what they are looking for, arrival date and number of nights, how many people are coming
+        reply: Of course! What date would you like to arrive, and how many nights are you planning to stay?
+  - turns:
+      - customer: I am interested in booking accommodation.
+        still_to_ask: arrival date and number of nights, how many people are coming
+        reply: Great! When would you like to arrive, and how many nights would you like to stay?
+      - customer: I will arrive on Saturday for 2 nights.
+        still_to_ask: how many people are coming
+        reply: Certainly! How many people are coming?
+  - turns:
+      - customer: I want to book a room for Christmas.
+        still_to_ask: arrival date and number of nights, how many people are coming
+        reply: Lovely! What date would you like to arrive, and how many nights are you planning to stay?
+  - turns:
+      - customer: Can I book a room for two adults?
+        still_to_ask: arrival date and number of nights
+        reply: Certainly! What date would you like to arrive, and how many nights are you planning to stay?
