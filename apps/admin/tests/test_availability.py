@@ -164,6 +164,32 @@ def test_dates_from_nights_and_assumed_year():
     assert (stay.check_out, stay.year_assumed) == (date(2027, 1, 8), True)
 
 
+def test_a_single_date_is_one_night():
+    stay = av.resolve_stay({"about_availability": True, "check_in": "2026-12-15"}, TODAY)
+    assert (stay.check_in, stay.check_out, stay.nights) == (
+        date(2026, 12, 15), date(2026, 12, 16), 1)
+    assert stay.one_night_assumed is True
+    both = av.resolve_stay(
+        {"about_availability": True, "check_in": "2026-12-15", "check_out": "2026-12-17"}, TODAY
+    )
+    assert both.one_night_assumed is False
+
+
+def test_availability_for_a_single_date_checks_one_night():
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15", "check_out": None,
+                      "nights": None, "party_size": None, "year_stated": False})
+    check = av.availability_for("What is the availablity on 15th Dec?", snapshot=ROOMS,
+                                config=ON, llm=llm, today=TODAY)
+    assert check is not None
+    assert (check.status, check.check_in, check.check_out) == (
+        "free", date(2026, 12, 15), date(2026, 12, 16))
+    assert check.one_night_assumed and check.to_json()["one_night_assumed"]
+    block = av.availability_block(check)
+    assert "one night was assumed" in block
+    assert "ask how many adults are coming" in block
+    assert "- Room 1: from 2,596 INR in total for the 1 night" in block
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -173,6 +199,7 @@ def test_dates_from_nights_and_assumed_year():
         {"check_in": "2028-12-12", "check_out": "2028-12-14"},  # too far ahead
         {"check_in": "sometime in March", "check_out": None},
         {"check_in": None, "check_out": None},
+        {"check_in": None, "check_out": None, "nights": 3},
     ],
 )
 def test_unusable_dates_are_dropped(data):
@@ -327,7 +354,8 @@ def test_the_block_lists_free_rooms_with_links():
 
 def test_the_block_asks_for_dates():
     block = av.availability_block(av.Availability(status="dates_needed"))
-    assert "Ask for their check-in and check-out dates" in block
+    assert "asking for the details still needed: their check-in date and how many nights" in block
+    assert "do not say you don't know" in block
 
 
 def test_availability_for_skips_ordinary_questions_and_missing_feeds():
@@ -386,6 +414,33 @@ def test_answer_uses_the_block_even_with_no_matching_knowledge(app_db):
     row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
     assert db.get(KnowledgeQuestion, row.id).availability["status"] == "free"
     assert ans.answer_from_row(row).availability["check_in"] == "2026-12-12"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I don't know. How many people are coming for your stay on 5th to 6th January?",
+        "I don’t know! Room 1 is free from 2,596 INR, subject to confirmation on booking.",
+    ],
+)
+def test_an_availability_reply_never_opens_with_i_dont_know(app_db, reply):
+    _, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 16))
+    answer = ans.answer_question(db, business_id, "Free on 15 Dec?", retriever=pipeline,
+                                 llm=FakeLLM(reply=reply), availability=check)
+    assert answer.status == "answered"
+    assert not answer.text.lower().startswith("i don")
+    assert answer.text.startswith(("How many", "Room 1"))
+
+
+def test_a_bare_i_dont_know_is_still_no_answer(app_db):
+    _, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 16))
+    answer = ans.answer_question(db, business_id, "Free on 15 Dec?", retriever=pipeline,
+                                 llm=FakeLLM(reply="I don't know."), availability=check)
+    assert answer.status == "no_answer"
 
 
 def test_unconfirmed_availability_never_calls_the_model(app_db):

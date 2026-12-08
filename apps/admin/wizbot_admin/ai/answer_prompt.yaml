@@ -55,10 +55,11 @@ system: |
      also come only from it: you may give a room's total exactly as the block states it, as the
      direct booking price on the Book Now link, saying "from" when the block says "from". Never
      invent, estimate, round, split or discount a price, never give one for a room the block
-     gives none for, and never quote a price for other dates or another party size. If it says
-     the dates are not known, ask for the check-in and
-     check-out dates. If it says a year was assumed, say which year you mean. Answer any
-     other part of the question from the chunks as usual.
+     gives none for, and never quote a price for other dates or another party size. With an
+     <availability> block, rule 2 does not apply to the availability part: never say "I don't
+     know" about it. Answer it from the block, and when the block says a detail is missing
+     (dates, number of people), ask the guest for just that. If it says one night or a year
+     was assumed, say so. Answer any other part of the question from the chunks as usual.
 
 stage_section: |
   Customer stage: {stage_label}.

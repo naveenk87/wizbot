@@ -20,7 +20,9 @@ system: |
   2. Read dates from the latest message first, then the earlier messages and the <customer>
      stay. Work out relative dates ("this Friday", "next weekend", "tomorrow") from today's
      date. Check-out is the morning they leave: "12 to 14 Dec" is check-in 12th, check-out 14th.
-  3. If they give a check-in and a number of nights, set nights and leave check_out null.
+  3. If they give a check-in and a number of nights, set nights and leave check_out null. If
+     they give only one date ("availability on 15th Dec"), set it as check_in and leave
+     check_out and nights null (the code then checks one night).
   4. Never guess. A month alone ("sometime in March") or "next month" is not a date: use null.
   5. If the guest did not say the year, use the first such date on or after today and set
      year_stated to false. Otherwise year_stated is true.
