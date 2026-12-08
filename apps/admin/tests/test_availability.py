@@ -193,11 +193,48 @@ def test_availability_for_a_single_date_checks_one_night():
     assert (check.status, check.check_in, check.check_out) == (
         "free", date(2026, 12, 15), date(2026, 12, 16))
     assert check.one_night_assumed and check.to_json()["one_night_assumed"]
+    # WIZ-54: ask for the party and confirm one night before listing anything.
+    assert check.needs == ("party", "nights") and check.to_json()["needs"] == ["party", "nights"]
     block = av.availability_block(check)
-    assert "one night was assumed" in block
-    assert "ask how many adults and children are coming" in block
-    assert "- Room 1 (up to 3 adults" in block
+    assert "the guest must tell us how many adults and children" in block
+    assert "whether they are staying just one night" in block
+    assert "Room 1" not in block and "one night was assumed" not in block
+
+
+def test_party_and_nights_known_lists_the_rooms():
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15", "check_out": None,
+                      "nights": 1, "adults": 2, "children": 0, "year_stated": False})
+    history = [ChatTurn("customer", "What is the availability for the 15th of Dec?"),
+               ChatTurn("business", "How many are coming, and is it just one night?")]
+    check = av.availability_for("2 adults, just one night", snapshot=ROOMS, config=ON, llm=llm,
+                                history=history, today=TODAY)
+    assert check is not None and check.needs == ()
+    assert not check.one_night_assumed
+    block = av.availability_block(check)
+    assert "- Room 1 (up to 3 adults" in block and "Before saying what is free" not in block
     assert "INR" not in block  # WIZ-53: no price before rooms are chosen
+
+
+def test_only_the_missing_detail_is_asked():
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15",
+                      "check_out": "2026-12-17", "adults": None, "year_stated": True})
+    check = av.availability_for("Free 15 to 17 Dec?", snapshot=ROOMS, config=ON, llm=llm,
+                                today=TODAY)
+    assert check.needs == ("party",)
+    block = av.availability_block(check)
+    assert "how many adults and children" in block and "one night" not in block
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15", "adults": 2,
+                      "year_stated": True})
+    check = av.availability_for("Free on 15 Dec 2026 for 2?", snapshot=ROOMS, config=ON,
+                                llm=llm, today=TODAY)
+    assert check.needs == ("nights",)
+    assert "how many adults" not in av.availability_block(check)
+
+
+def test_ask_page_test_dates_need_nothing():
+    check = av.availability_for("anything", snapshot=ROOMS, config=ON, llm=ExtractLLM(),
+                                test_dates=(date(2026, 12, 15), date(2026, 12, 16)))
+    assert check.needs == ()
 
 
 @pytest.mark.parametrize(

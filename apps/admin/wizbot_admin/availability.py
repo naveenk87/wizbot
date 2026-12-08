@@ -46,7 +46,10 @@ Purpose:
        total. answer_prompt.yaml's rule 9 says to use only this block for availability and
        prices, never to promise or hold a room, to say "subject to confirmation on booking",
        and to quote only the amounts the block gives. Admin pages still show every free
-       unit's price (FreeUnit.total) for the team.
+       unit's price (FreeUnit.total) for the team. WIZ-54 (Naveen): before any of that, a
+       chat check with no party size, or with only a check-in date, has `needs` set
+       (needs_for()), and the block lists nothing and asks for just those details (how
+       many people; one night or the check-out date). The Ask page's test dates skip it.
 
     No guest data goes to MeruSync: services/api reads it with no guest details. The check
     that is kept (Availability.to_json, stored by services/api for the Chats panel and in
@@ -68,6 +71,7 @@ Contents:
     money(amount, currency): "5,192 INR".
     availability_block(check): the prompt block.
     availability_for(...): steps 1 to 3 together.
+    needs_for(party, one_night_assumed), NEED_WORDS: what to ask first (WIZ-54).
     today_in(timezone): today's date at the property.
     DateError, parse_dates(check_in, check_out, max_nights): dates typed by an admin.
 """
@@ -521,6 +525,8 @@ class Availability:
     adults: int | None = None  # WIZ-53
     children: int | None = None
     choice: Choice | None = None  # the rooms the guest chose, when they have
+    # WIZ-54: details to ask for before saying what is free: "party", "nights".
+    needs: tuple[str, ...] = ()
     taken: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()  # units whose own data is stale or missing: not checked
     book_url: str | None = None  # the property's own Book Now link, when there is one
@@ -548,6 +554,7 @@ class Availability:
             "adults": self.adults,
             "children": self.children,
             "choice": self.choice.to_json() if self.choice else None,
+            "needs": list(self.needs),
             "year_assumed": self.year_assumed,
             "one_night_assumed": self.one_night_assumed,
             "free_units": [u.name for u in self.free],
@@ -817,6 +824,35 @@ def _choice_lines(check: Availability, choice: Choice, nights: int) -> list[str]
     return lines
 
 
+NEED_WORDS = {
+    "party": "how many adults and children are coming",
+    "nights": "whether they are staying just one night or, if longer, their check-out date "
+    "(they gave only a check-in date)",
+}
+
+
+def _needs_lines(check: Availability) -> list[str]:
+    """WIZ-54: ask for the party size and the length of stay before saying what is free."""
+    asks = [NEED_WORDS[n] for n in check.needs if n in NEED_WORDS]
+    return [
+        "Before saying what is free, the guest must tell us "
+        + " and ".join(asks)
+        + ". Reply only by asking for that, in one short message. Do not list rooms, do not "
+        "say whether anything is free, and do not say you don't know."
+    ]
+
+
+def needs_for(stay_party: int | None, one_night_assumed: bool) -> tuple[str, ...]:
+    """What to ask before showing availability (WIZ-54, Naveen): the party size when it is
+    unknown, and whether it is one night when only a check-in date was given."""
+    needs = []
+    if not stay_party:
+        needs.append("party")
+    if one_night_assumed:
+        needs.append("nights")
+    return tuple(needs)
+
+
 def availability_block(check: Availability | None) -> str:
     """The <availability> block for the answer prompt, or "" for no check. Unit names and
     links come from the admin's own config; nothing in it is guest text.
@@ -842,7 +878,7 @@ def availability_block(check: Availability | None) -> str:
         f"Dates asked: check-in {_day(check.check_in)}, check-out {_day(check.check_out)} "
         f"({nights} night{'s' if nights != 1 else ''})."
     ]
-    if check.one_night_assumed:
+    if check.one_night_assumed and "nights" not in check.needs:
         lines.append(
             "The guest gave one date, so one night was assumed: say these results are for one "
             "night and offer to check a longer stay."
@@ -854,6 +890,9 @@ def availability_block(check: Availability | None) -> str:
         )
     if party:
         lines.append(f"Party: {party}")
+    if check.needs and check.status != "unconfirmed":
+        lines.extend(_needs_lines(check))
+        return "<availability>\n" + "\n".join(lines) + "\n</availability>"
     if check.status == "unconfirmed":
         lines.append("Availability could not be checked: say the team will confirm shortly.")
     elif check.free:
@@ -954,7 +993,7 @@ def availability_for(
             adults=stay.adults,
             children=stay.children,
         )
-    return check_stay(
+    check = check_stay(
         snapshot,
         stay.check_in,
         stay.check_out,
@@ -965,3 +1004,4 @@ def availability_for(
         children=stay.children,
         chosen=stay.rooms,
     )
+    return replace(check, needs=needs_for(stay.party_size, stay.one_night_assumed))
