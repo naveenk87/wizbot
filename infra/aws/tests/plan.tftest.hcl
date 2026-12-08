@@ -253,4 +253,17 @@ run "plan" {
     condition     = aws_ecs_task_definition.ollama.memory >= 8192 && aws_efs_file_system.ollama.encrypted
     error_message = "Ollama needs at least 8 GB for a 4B model on CPU, and an encrypted model store."
   }
+
+  assert {
+    condition = alltrue([
+      for interval in [
+        aws_lb_target_group.api.health_check[0].interval,
+        aws_lb_target_group.admin.health_check[0].interval,
+        jsondecode(aws_ecs_task_definition.api.container_definitions)[0].healthCheck.interval,
+        jsondecode(aws_ecs_task_definition.admin.container_definitions)[0].healthCheck.interval,
+        jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.interval,
+      ] : interval == 60
+    ])
+    error_message = "The load balancer and container health checks run once a minute (WIZ-46)."
+  }
 }
