@@ -13,7 +13,9 @@ Purpose:
     same transaction. Once the message is committed, the MediaDownloader fetches the file, so a
     failed download never loses the message. With auto-replies enabled (WIZ-40) each new
     message also gets its reply_jobs row in that transaction (app.services.auto_reply), so a
-    repeated delivery, rolled back above, never queues a second reply.
+    repeated delivery, rolled back above, never queues a second reply. With a ChatResetter
+    (WIZ-50) a RESET CHAT text is not stored at all: it deletes the customer's data instead
+    (app.services.chat_reset).
 
     Statuses (WIZ-10) move a message's current status forward only: sent < delivered < read,
     with failed ranked alongside read, so neither replaces the other and nothing replaces
@@ -68,6 +70,7 @@ from app.models.messaging import (
 from app.schemas.whatsapp_webhook import MediaContent, MessageType
 from app.schemas.whatsapp_webhook import Message as WebhookMessage
 from app.services.auto_reply import AutoReplyConfig, queue_reply_job
+from app.services.chat_reset import ChatResetter, is_reset_command
 from app.services.media import MediaDownloader
 from app.services.whatsapp_webhook import InboundMessage, StatusUpdate
 
@@ -160,12 +163,14 @@ class MessageStore:
         *,
         media: MediaDownloader | None = None,
         auto_reply: AutoReplyConfig | None = None,
+        chat_reset: ChatResetter | None = None,
         status_match_wait_seconds: float = 0.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.media = media
         self.auto_reply = auto_reply
+        self.chat_reset = chat_reset
         self.status_match_wait_seconds = status_match_wait_seconds
         self.sleep = sleep
 
@@ -188,6 +193,13 @@ class MessageStore:
         business_id = item.business.id
         message = item.message
         log_extra = {"business_id": business_id, "wa_message_id": message.id}
+
+        if self.chat_reset is not None and is_reset_command(message):
+            # RESET CHAT (WIZ-50): wipe the customer's data; the command itself is never stored.
+            await self.chat_reset.reset(
+                business_id, message.from_, wa_message_id=message.id, sent_at=message.timestamp
+            )
+            return None
 
         async with self.sessionmaker() as session, session.begin():
             insert = _insert_for(session)

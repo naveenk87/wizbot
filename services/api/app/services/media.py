@@ -22,7 +22,8 @@ Contents:
     AccessTokenProvider, SettingsAccessTokenProvider: the business's Graph API token.
     MediaInfo, DownloadedMedia, GraphMediaClient: the two Graph API calls.
     MediaStorage, LocalMediaStorage, S3MediaStorage, storage_from_settings(): where files go;
-    LocalMediaStorage.path_for and S3MediaStorage.presigned_url serve them back (WIZ-11).
+    LocalMediaStorage.path_for and S3MediaStorage.presigned_url serve them back (WIZ-11);
+    delete() removes one for RESET CHAT (WIZ-50).
     media_key(media, mime_type, now): the storage key, business/yyyy/mm/<id><ext>.
     MediaDownloader: downloads a media row's file with retries and records the outcome.
 """
@@ -210,6 +211,10 @@ class MediaStorage(Protocol):
         """Store the file under key and return its storage path."""
         ...
 
+    async def delete(self, storage_path: str) -> None:
+        """Remove a stored file (RESET CHAT, WIZ-50). A missing file is not an error."""
+        ...
+
 
 class LocalMediaStorage:
     """Files under a local folder (development). The storage path is relative to that folder."""
@@ -222,6 +227,10 @@ class LocalMediaStorage:
     async def save(self, key: str, content: bytes, content_type: str | None) -> str:
         await asyncio.to_thread(self._write, key, content)
         return key
+
+    async def delete(self, storage_path: str) -> None:
+        path = self.path_for(storage_path)
+        await asyncio.to_thread(path.unlink, missing_ok=True)
 
     def path_for(self, storage_path: str) -> Path:
         """The file a storage path names. Raises ValueError if it would leave the folder."""
@@ -261,6 +270,14 @@ class S3MediaStorage:
             self.client.put_object, Bucket=self.bucket, Key=object_key, Body=content, **extra
         )
         return f"s3://{self.bucket}/{object_key}"
+
+    async def delete(self, storage_path: str) -> None:
+        prefix = f"s3://{self.bucket}/"
+        if not storage_path.startswith(prefix):
+            raise ValueError(f"media path is not in bucket {self.bucket!r}: {storage_path!r}")
+        await asyncio.to_thread(
+            self.client.delete_object, Bucket=self.bucket, Key=storage_path[len(prefix) :]
+        )
 
     async def presigned_url(
         self, storage_path: str, expires_in: int, *, filename: str | None = None

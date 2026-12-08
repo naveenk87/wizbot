@@ -90,6 +90,8 @@ Image, audio, video, document and sticker messages get a `media` row (`pending`)
 
 `MEDIA_STORAGE_BACKEND=local` (the default) writes files under `MEDIA_LOCAL_DIR` (`var/media`, ignored by git) and stores the path relative to it. `MEDIA_STORAGE_BACKEND=s3` puts them in `MEDIA_S3_BUCKET` under `MEDIA_S3_PREFIX` and stores `s3://bucket/key`. Set `MEDIA_S3_ENDPOINT_URL` for an S3-compatible store such as MinIO or R2. Credentials come from boto3's usual sources (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, or an instance role).
 
+**RESET CHAT (WIZ-50).** A text message that says exactly `RESET CHAT` (uppercase, one space; spaces and full stops around it are ignored) is never stored: `app/services/chat_reset.py` deletes the customer's media files and their `contacts` row, which cascades to the conversation, messages, status events, media rows, reply jobs, summary, stage and stage history and availability check, then sends "Data wiped. You will be considered as a new customer from now." through `SendService.send_unstored_text` without saving it, so the next message gets the first-reply welcome line. It is sent whatever the auto-reply switches say. The webhook call log and the admin's LLM call log are kept until their retention ends. A repeat of the command older than the contact's first message is ignored. `CHAT_RESET_ENABLED=false` stores the text as an ordinary message.
+
 ### Settings
 
 - **`WHATSAPP_WEBHOOK_VERIFY_TOKEN`**: any random string you make up, for example `openssl rand -hex 32`. You type the same value into Meta when you register the webhook.

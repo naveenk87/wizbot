@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     # messages and the summary included) for this many days (0: until deleted). The API only
     # states it on /privacy; set it to the admin's LLM_CALL_LOG_RETENTION_DAYS.
     llm_call_log_retention_days: int = 14
+    # RESET CHAT (WIZ-50, app.services.chat_reset): a customer who sends exactly RESET CHAT
+    # has their stored chat, summary and stage deleted and gets a confirmation. False stores
+    # the text as an ordinary message.
+    chat_reset_enabled: bool = True
 
     # Auto-replies to inbound messages (WIZ-40, app.services.auto_reply). AUTO_REPLY_ENABLED is
     # the global kill switch over every business's own switch (which starts off). A job waits

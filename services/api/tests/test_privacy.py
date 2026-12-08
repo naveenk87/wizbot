@@ -67,3 +67,9 @@ def test_privacy_page_states_webhook_log_retention():
 
 def test_privacy_page_is_not_in_openapi_schema(client):
     assert "/privacy" not in client.get("/openapi.json").json()["paths"]
+
+
+def test_privacy_page_explains_reset_chat():
+    text = render_privacy_policy(make_settings())
+    assert "<strong>RESET CHAT</strong>" in text
+    assert "not deleted by this" in text
