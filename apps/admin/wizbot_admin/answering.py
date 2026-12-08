@@ -64,7 +64,8 @@ Contents:
     trim_history(history, ...), retrieval_query(question, history, turns): chat history helpers.
     SourceChunk: one chunk sent to the model, and whether the answer cited it.
     Answer: the result (status, text, sources, model, settings used, duration_ms).
-    load_prompt(), stage_section(stage, customer), opening_note(greeting),
+    load_prompt(), stage_section(stage, customer), render_examples(examples) (WIZ-45),
+        opening_note(greeting),
         build_messages(question, sources, history, customer, stage, greeting=): the grounded
         prompt.
     answer_question(...): the service. save_question, get_question, recent_questions,
@@ -287,11 +288,13 @@ class Answer:
 
 @lru_cache(maxsize=1)
 def load_prompt() -> dict[str, str]:
-    """The system, stage_section, opening_note and user templates from ai/answer_prompt.yaml."""
+    """The system, stage_section, examples_section, opening_note and user templates from
+    ai/answer_prompt.yaml."""
     data = yaml.safe_load(PROMPT_FILE.read_text(encoding="utf-8"))
     return {
         "system": data["system"].strip(),
         "stage_section": data["stage_section"].strip(),
+        "examples_section": data["examples_section"].strip(),
         "opening_note": data["opening_note"].strip(),
         "user": data["user"].strip(),
     }
@@ -347,10 +350,30 @@ def stage_section(stage: str | None, customer: Any = None) -> str:
         load_prompt()["stage_section"]
         .replace("{stage_label}", stage_prompt["label"])
         .replace("{instructions}", stage_prompt["instructions"])
+        .replace("{examples}", render_examples(stage_prompt["examples"]))
         .replace("{still_to_ask}", still)
     )
     lines = [line for line in section.splitlines() if line.strip()]  # drops an empty still_to_ask
     return "\n".join(lines).strip() + "\n\n"
+
+
+def render_examples(examples: list[list[dict[str, str]]]) -> str:
+    """A stage's few-shot examples (WIZ-45) as an <examples> block, or "" when it has none.
+
+    Filled from answer_prompt.yaml's examples_section. The examples are trusted admin text
+    from the stage file, kept in the system message so they never mix with the real chat."""
+    if not examples:
+        return ""
+    blocks = []
+    for n, turns in enumerate(examples, 1):
+        lines = [f"Example {n}:"]
+        for turn in turns:
+            lines.append(f"Customer: {turn['customer']}")
+            if turn["still_to_ask"]:
+                lines.append(f"Still to ask: {turn['still_to_ask']}")
+            lines.append(f"Assistant: {turn['reply']}")
+        blocks.append("\n".join(lines))
+    return load_prompt()["examples_section"].replace("{examples}", "\n".join(blocks))
 
 
 def opening_note(greeting: str) -> str:

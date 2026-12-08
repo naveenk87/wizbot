@@ -21,8 +21,11 @@ How it is used:
 Contents:
     STAGES, DEFAULT_STAGE, STAGE_LABELS: the keys (journey order) and display labels.
     DATED_STAGES: the stages that keep confirmed stay dates.
-    StagePromptError: a stage prompt file is missing or has no instructions.
+    StagePromptError: a stage prompt file is missing, has no instructions or a bad entry.
     load_stage_prompt(stage), check_stage_prompts(): the per-stage prompt files.
+    Few-shot examples (WIZ-45): a stage file may have an optional `examples:` list; each
+    example has `turns`, each turn a `customer` message, an optional `still_to_ask` and the
+    `reply`. answering.stage_section renders them in the system message (never as chat turns).
     normalise_stage(value): a stage key, enquirer for an unknown one, None for none.
     missing_details(customer, ask_for): ask_for labels the summary doesn't have yet.
     stage_label(stage): the label for a key, or the key itself.
@@ -58,12 +61,44 @@ STAGE_LABELS = {
 
 
 class StagePromptError(RuntimeError):
-    """A stage has no prompt file, or its file has no instructions."""
+    """A stage has no prompt file, or its file has no instructions or a malformed entry."""
+
+
+def _text(value: Any) -> str:
+    return str(value).strip() if isinstance(value, (str, int, float)) else ""
+
+
+def _load_examples(name: str, raw: Any) -> list[list[dict[str, str]]]:
+    """The optional `examples:` list (WIZ-45) as a list of turn lists; [] when missing."""
+    if raw is None:
+        return []
+    bad = StagePromptError(
+        f"{name}: examples must be a list of {{turns: [{{customer, reply, still_to_ask?}}]}}"
+    )
+    if not isinstance(raw, list):
+        raise bad
+    examples = []
+    for example in raw:
+        turns = example.get("turns") if isinstance(example, Mapping) else None
+        if not isinstance(turns, list) or not turns:
+            raise bad
+        out = []
+        for turn in turns:
+            if not isinstance(turn, Mapping):
+                raise bad
+            customer, reply = _text(turn.get("customer")), _text(turn.get("reply"))
+            if not customer or not reply:
+                raise bad
+            out.append({"customer": customer, "still_to_ask": _text(turn.get("still_to_ask")),
+                        "reply": reply})
+        examples.append(out)
+    return examples
 
 
 @lru_cache(maxsize=len(STAGES))
 def load_stage_prompt(stage: str) -> dict[str, Any]:
-    """ai/stages/<stage>.yaml as {label, instructions, ask_for: [{field, label}, ...]}."""
+    """ai/stages/<stage>.yaml as {label, instructions, ask_for: [{field, label}, ...],
+    examples: [[{customer, still_to_ask, reply}, ...], ...]}."""
     if stage not in STAGES:
         raise StagePromptError(f"unknown stage {stage!r}")
     path = STAGE_DIR / f"{stage}.yaml"
@@ -82,6 +117,7 @@ def load_stage_prompt(stage: str) -> dict[str, Any]:
         "label": str(data.get("label") or STAGE_LABELS[stage]),
         "instructions": instructions,
         "ask_for": ask_for,
+        "examples": _load_examples(path.name, data.get("examples")),
     }
 
 
