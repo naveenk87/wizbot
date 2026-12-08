@@ -4,7 +4,8 @@ Purpose:
     One typed place for every setting the API reads: environment, logging, server, database,
     WhatsApp Cloud API credentials and sending (WIZ-12), the webhook call log,
     media storage, the conversations API's service keys, the privacy page, chat history
-    for answers, the customer stage date job, customer summary retention and auto-replies.
+    for answers, the customer stage date job, customer summary retention, auto-replies and
+    room availability from iCal feeds (WIZ-47).
 
 How it is used:
     app.main.create_app takes a Settings (tests build one with tests.conftest.make_settings);
@@ -22,7 +23,7 @@ from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -98,7 +99,7 @@ class Settings(BaseSettings):
     # Empty contact email leaves the page's email line out.
     privacy_operator_name: str = "WizBot"
     privacy_contact_email: str = ""
-    privacy_last_updated: str = "4 December 2026"
+    privacy_last_updated: str = "8 December 2026"
 
     # Chat history for answers to WhatsApp messages (WIZ-36, app.services.chat_history): the
     # last N messages of the conversation (0 = off), their token budget, how old a message may
@@ -153,6 +154,25 @@ class Settings(BaseSettings):
     admin_base_url: str = "http://localhost:3000"
     admin_internal_key: str = ""
     answer_timeout_seconds: float = 30.0
+
+    # Room availability from iCal feeds (WIZ-47, app.services.availability). Off by default.
+    # AVAILABILITY_SOURCES is a SECRET: the feed URLs carry no token, so anyone holding one can
+    # read the calendar. Never commit it or log it. JSON, per business id, a list of feeds:
+    #   {"default": [{"key": "property", "unit": "Grand Beach Villa", "scope": "property",
+    #                 "ical_url": "https://...", "book_url": "https://..."},
+    #                {"key": "room-1", "unit": "Room 1", "room_code": "R1",
+    #                 "ical_url": "https://...", "book_url": "https://..."}]}
+    # A "property" feed closes every unit on its nights; "unit" feeds (the default) close one.
+    # Feeds are fetched every POLL_SECONDS (the feed's own REFRESH-INTERVAL is 5 minutes),
+    # each try waiting FETCH_TIMEOUT seconds, up to FETCH_ATTEMPTS tries with backoff; the last
+    # good copy is kept, and data older than STALE_MINUTES is not used to answer guests.
+    availability_enabled: bool = False
+    availability_sources: SecretStr = SecretStr("")
+    availability_poll_seconds: int = 300
+    availability_fetch_timeout_seconds: float = 10.0
+    availability_fetch_attempts: int = 3
+    availability_stale_minutes: int = 30
+    availability_horizon_days: int = 400
 
     @field_validator("customer_stage_timezone")
     @classmethod

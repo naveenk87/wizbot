@@ -221,6 +221,12 @@ variable "chat_reply_model" {
   default     = "anthropic:claude-haiku-5-5"
 }
 
+variable "extract_model" {
+  description = "MODEL_LLM_EXTRACT for the admin (provider:model): reads stay dates from guest messages for availability checks (WIZ-47). Claude by default, like chat_reply; ollama:qwen3:4b-instruct keeps it on our own servers."
+  type        = string
+  default     = "anthropic:claude-haiku-5-5"
+}
+
 variable "answer_model" {
   description = "MODEL_LLM_ANSWER for the admin's Ask page (provider:model). Claude by default (WIZ-35): the local 4B model is too slow on CPU. ollama:qwen3:4b-instruct keeps answers on our own servers."
   type        = string
@@ -411,4 +417,16 @@ variable "llm_prices" {
   description = "LLM_PRICES (WIZ-41): provider:model=input/output USD per million tokens, comma separated, for the cost estimate. Haiku 5.5 is $0.10/$0.50 for prompts up to 100K tokens (platform.claude.com pricing, checked 2026-12-04). Ollama is always 0."
   type        = string
   default     = "anthropic:claude-haiku-5-5=0.10/0.50"
+}
+
+variable "availability_enabled" {
+  description = "AVAILABILITY_ENABLED (WIZ-47) for the API and the admin: room availability from the iCal feeds in the availability-sources secret. Keep false until that secret holds the feeds."
+  type        = bool
+  default     = false
+}
+
+variable "availability_timezone" {
+  description = "AVAILABILITY_TIMEZONE for the admin (WIZ-47): the property's IANA timezone, so \"tomorrow\" and \"this Friday\" are worked out from the property's date."
+  type        = string
+  default     = "Asia/Kolkata"
 }

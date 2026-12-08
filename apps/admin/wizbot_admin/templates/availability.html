@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{#- Availability page (WIZ-47): the iCal feeds services/api caches for this business, and a
+    date check with the same rule auto-replies use. Feed URLs are never shown. -#}
+{% block title %}Availability · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+<section class="panel panel-single availability-page">
+  <p class="crumbs"><a href="/">Dashboard</a></p>
+  <h1>Availability</h1>
+  <p class="lede">Rooms WizBot tells guests are free come from these calendar feeds. A night is taken when the room's own feed or a whole-property feed marks it not available; the check-out morning never counts. Data older than {{ snapshot.stale_after_minutes if snapshot else 30 }} minutes isn't used: a room with old data is left out, and if the whole-property feed is old, guests are told the team will confirm.</p>
+  {% if notice %}<p class="summary-notice" role="status">{{ notice }}</p>{% endif %}
+
+  {% if not_connected %}
+  <p class="alert">This account isn't linked to a WhatsApp business yet.</p>
+  {% elif unavailable %}
+  <p class="alert" role="alert">Availability isn't available right now. Try again in a minute.</p>
+  {% elif snapshot.status == "not_configured" %}
+  <p class="empty">No availability feeds are set up for this business. Whoever runs WizBot adds them to <code>AVAILABILITY_SOURCES</code> in the messaging API.</p>
+  {% else %}
+  <p class="count" data-availability-overall="{{ snapshot.status }}">
+    {%- if snapshot.status == "ok" %}All feeds are up to date{% elif snapshot.status == "stale" %}Some feed data is out of date{% else %}Some feeds haven't been fetched yet{% endif %}
+    {%- if snapshot.fetched_at %} · oldest data <span title="{{ snapshot.fetched_at | short_time }} UTC">{{ snapshot.fetched_at | ago }}</span>{% endif %}</p>
+  <div class="table-wrap">
+    <table class="log availability-feeds">
+      <thead>
+        <tr><th>Unit</th><th>Covers</th><th>Last fetch</th><th>Data from</th><th>Nights taken</th><th>Next taken</th></tr>
+      </thead>
+      <tbody>
+        {% for f in snapshot.feeds %}
+        <tr data-feed="{{ f.key }}" data-feed-status="{{ f.status }}">
+          <td>{{ f.unit }}{% if f.room_code %} <span class="muted">{{ f.room_code }}</span>{% endif %}</td>
+          <td>{{ "Whole property" if f.scope == "property" else "This unit" }}</td>
+          <td>
+            {%- if f.status == "ok" %}<span class="chip chip-valid">OK</span>
+            {%- elif f.status == "error" %}<span class="chip chip-failed" title="{{ f.last_error or '' }}">Failed</span> <span class="muted">{{ f.last_error }}</span>
+            {%- else %}<span class="chip">Not yet</span>{% endif %}
+            {%- if f.last_attempt_at %} <span class="muted">{{ f.last_attempt_at | ago }}</span>{% endif %}
+          </td>
+          <td>{% if f.fetched_at %}{{ f.fetched_at | ago }}{% if f.stale %} <span class="chip chip-failed">out of date</span>{% endif %}{% else %}<span class="muted">none</span>{% endif %}</td>
+          <td>{{ f.blocked_night_count }}</td>
+          <td>{% set upcoming = f.blocked | selectattr(1, "gt", today) | list %}{% if upcoming %}{{ upcoming[0][0] | nice_date }}{% else %}<span class="muted">none</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form method="post" action="/availability/refresh" class="availability-refresh">
+    <button type="submit" class="btn btn-small">Fetch now</button>
+  </form>
+  {% endif %}
+
+  <h2>Check dates</h2>
+  <form class="filters" method="get" action="/availability">
+    <label>Check-in<input type="date" name="check_in" value="{{ form.check_in }}" required></label>
+    <label>Check-out<input type="date" name="check_out" value="{{ form.check_out }}" required></label>
+    <div class="filter-actions"><button type="submit" class="btn btn-small">Check</button></div>
+  </form>
+  {% if error %}<p class="field-error" role="alert">{{ error }}</p>{% endif %}
+  {% if check %}
+  <div class="availability-result" data-check-status="{{ check.status }}">
+    {% if check.status == "unconfirmed" %}
+    <p class="alert">The calendar data is out of date or missing, so WizBot would say the team will confirm.</p>
+    {% elif check.free %}
+    <p><strong>Free</strong> {{ check.check_in | nice_date }} to {{ check.check_out | nice_date }} ({{ check.nights }} night{{ "s" if check.nights != 1 }}):</p>
+    <ul>{% for u in check.free %}<li>{{ u.name }}{% if u.book_url %} · <a href="{{ u.book_url }}" rel="noopener" target="_blank">Book Now link</a>{% endif %}</li>{% endfor %}</ul>
+    {% if check.taken %}<p class="muted">Taken: {{ check.taken | join(", ") }}</p>{% endif %}
+    {% if check.unknown %}<p class="muted">Not checked (feed out of date): {{ check.unknown | join(", ") }}</p>{% endif %}
+    {% else %}
+    <p><strong>Nothing free</strong> {{ check.check_in | nice_date }} to {{ check.check_out | nice_date }}.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

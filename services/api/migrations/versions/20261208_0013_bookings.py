@@ -7,15 +7,15 @@ Purpose:
     night) is the clash rule. Room-nights go with their booking (ON DELETE CASCADE).
 
 How it is used:
-    Applied by `alembic upgrade head`, after WIZ-43's 0010. It mirrors app.models.booking;
+    Applied by `alembic upgrade head`, after WIZ-47's 0012. It mirrors app.models.booking;
     change them together.
 
 Contents:
     upgrade(): create bookings and booking_room_nights.
     downgrade(): drop them again.
 
-Revision ID: 0011
-Revises: 0010
+Revision ID: 0013
+Revises: 0012
 Create Date: 2026-12-08
 """
 
@@ -24,8 +24,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0011"
-down_revision: str | None = "0010"
+revision: str = "0013"
+down_revision: str | None = "0012"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

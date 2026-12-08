@@ -143,6 +143,35 @@ Sending goes through a `ReplySender` (`create_app(reply_sender=...)`), by defaul
 
 Messages in `GET /v1/conversations/{id}/messages` carry `reply` (an inbound message's job: status, skip reason, answer status, fallback or answer, the outbound message) and `auto_reply` (an outbound message a job sent); conversations carry `auto_reply_paused`.
 
+## Room availability from iCal feeds (WIZ-47)
+
+Grand Beach Villa's channel manager, MeruSync, has no API, but it publishes iCal feeds of the nights a room (or the whole property) is not available: **Setup › Book And Pay Now Settings › HTML Code › Tracking Link › ICAL**, for the whole property ("Property ICal") or one room. Keep **Need Guest** off (it adds guest names to the feed; the parser ignores them anyway).
+
+**What the feeds mean** (checked against **Rates & Inventory › Calendar View** on 2026-12-08): the property feed lists exactly the grey "not available" dates of the Calendar View's **Hotel** tab (11, 20–23, 25, 26, 28, 29 and 31 Dec 2026 when checked), so a night in it means the whole property is closed, not that every room is booked. Rooms can be taken on nights it leaves open (12 Dec, with most rooms booked, isn't in it). So the property feed alone can only say "the villa is closed"; to say which rooms are free, add each room's own feed. Each event is one all-day night (`DTSTART;VALUE=DATE` to the next day) with `SUMMARY:Not Available`, a fresh UID on every fetch, and `REFRESH-INTERVAL` of 5 minutes.
+
+Set `AVAILABILITY_ENABLED=true` and `AVAILABILITY_SOURCES`, JSON per business id. **It is a secret**: the feed URLs have no token, so anyone with one can read the calendar. Never commit it; on AWS it is the `availability-sources` secret.
+
+```json
+{"default": [
+  {"key": "property", "unit": "Grand Beach Villa", "scope": "property",
+   "ical_url": "https://app.merusync.com/booknow/home/ical?sid=...", "book_url": "https://app.merusync.com/booknow/grand-beach-villa-24726"},
+  {"key": "room-1", "unit": "Room 1", "room_code": "R1",
+   "ical_url": "https://...", "book_url": "https://app.merusync.com/booknow/.../booking?rid=..."}
+]}
+```
+
+A `property` feed closes every unit on its nights; `unit` feeds (the default) close one unit. With only a property feed, the property is the one unit guests are told about. `room_code` (R1..R7) matches WIZ-48's bookings for later.
+
+`availability_loop` fetches each feed every `AVAILABILITY_POLL_SECONDS` (300) with a `AVAILABILITY_FETCH_TIMEOUT_SECONDS` timeout and up to `AVAILABILITY_FETCH_ATTEMPTS` tries with backoff, parses it with `icalendar` (dates only), and stores the blocked nights in `availability_feeds` with `fetched_at`. A failed fetch records the error and keeps the last good copy. Data older than `AVAILABILITY_STALE_MINUTES` (30) is stale. Feed URLs never appear in logs (httpx's request log is turned down), the database or any response.
+
+The reply worker adds the snapshot to the `POST /internal/replies` body when the business has feeds; the admin reads the dates, works out which rooms are free and returns the check, which is kept per contact in `availability_checks`. `availability_unconfirmed` (stale or missing data) sends the fallback.
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/availability` | The business's feeds as cached: status (`not_configured`, `ok`, `stale`, `unavailable`), each feed's blocked nights as `[start, end)` ranges, last status and error, data age. Reading never fetches. |
+| `POST /v1/availability/refresh` | Fetch the business's feeds now, then the same JSON. |
+| `GET /v1/contacts/{id}/availability-check` | The contact's last check (dates, free and taken units, data age), or `404`. |
+
 ### Register the webhook with Meta
 
 1. Deploy the API somewhere Meta can reach over HTTPS. For local testing, expose it with a tunnel such as `cloudflared tunnel --url http://localhost:8000` or `ngrok http 8000`.

@@ -108,6 +108,17 @@ The first auto-reply in a conversation (services/api sends `first_reply` when th
 
 The enquirer prompt (`ai/stages/enquirer.yaml`) first finds out what the customer is looking for (summary field `looking_for`), then, for a room, the arrival date and number of nights, how many people, and anything special, one question per reply. It never asks where they are travelling from.
 
+### Room availability (WIZ-47)
+
+When `AVAILABILITY_ENABLED=true` here and in services/api (which holds the iCal feeds, see its README), a WhatsApp question about free rooms is answered from MeruSync's calendar. It is a fixed step, not a model tool call (`wizbot_admin/availability.py`):
+
+1. A word check (available, free, book, nights, check-in, dates, or a date after such a message) picks the messages worth a look.
+2. The `extract` model reads check-in, check-out or nights, party size and whether the guest said the year, as JSON (`ai/availability_prompt.yaml`), from the message, the last few turns and the summary's stay. It shows in the LLM call log with source `availability`. The code drops past dates, check-out before check-in, stays over `AVAILABILITY_MAX_NIGHTS` and dates more than 400 days out; then the guest is asked for dates.
+3. A unit is free when none of the nights from check-in up to, not including, check-out is blocked in its own feed or in a whole-property feed.
+4. `answer_question(availability=...)` adds an `<availability>` block (dates, free units with their Book Now links, taken ones, data age, an assumed year) and rule 9 of `ai/answer_prompt.yaml`: use only that block for availability, never promise or hold a room, say "subject to confirmation on booking", no prices. The model is asked even when no knowledge chunk matches. Stale or missing calendar data gives `availability_unconfirmed` with no model call, and services/api sends its fallback ("we'll get back to you shortly").
+
+The check (dates, unit names, data age; never guest text) goes back to services/api, which shows it in the Chats contact panel under **Availability**, and into `knowledge_questions.availability`. The Ask page takes optional test check-in/check-out dates (they skip the model) and shows the check under the answer. The **Availability** page (`/availability`, linked from the dashboard) lists each feed's last fetch, errors and data age, has **Fetch now**, and checks typed dates with the same rule, to compare with MeruSync's Calendar View.
+
 ### Knowledge
 
 Admins add what the chatbot answers from as pasted text, an uploaded file (PDF, DOCX or TXT) or a URL. The text option is a full-width, resizable text area (18 rows, scrolls for long content) with a title and a live character count against `KNOWLEDGE_MAX_TEXT_CHARS` (200,000). Characters are counted as Unicode code points with `\n` line endings, the same way in the browser and on the server. The form blocks empty or over-limit text with a message, and the server rejects it too (`422` empty, `413` over the limit). Uploads are checked on the server by extension, by their first bytes (a `.pdf` must start `%PDF-`, a `.docx` must be a zip with `word/document.xml`, a `.txt` must be UTF-8) and against `KNOWLEDGE_MAX_FILE_MB`. URLs must be `http(s)` with a host and no credentials.
@@ -376,6 +387,10 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `CUSTOMER_SUMMARY_TIMEOUT_SECONDS` | No | `30` | How long the `summarise` model may take before the summary is left unchanged |
 | `CHAT_HISTORY_MESSAGES_WITH_SUMMARY` | No | `4` | Earlier messages sent with an answer when a customer summary is sent too |
 | `ADMIN_INTERNAL_KEYS` | Yes for auto-replies | empty (closed) | Comma-separated keys services/api may send to `/internal/` as `Authorization: Bearer` (its `ADMIN_INTERNAL_KEY`, WIZ-40) |
+| `AVAILABILITY_ENABLED` | No | `false` | Room availability in replies, the Chats Availability section and the Availability page (WIZ-47); services/api's switch of the same name holds the feeds |
+| `AVAILABILITY_TIMEZONE` | No | `Europe/London` | The property's timezone: "tomorrow" and "this Friday" are worked out from its date |
+| `AVAILABILITY_EXTRACT_TIMEOUT_SECONDS` | No | `15` | How long the `extract` model may take to read the dates before the reply goes ahead without availability |
+| `AVAILABILITY_MAX_NIGHTS` | No | `30` | Longest stay checked; longer ones get asked for dates again |
 | `REPLY_GREETING` | No | `Welcome to Grand Beach Villa. How may I assist you?` | Welcome line of the first reply to a new enquirer, for businesses that haven't set their own on the Chats page (WIZ-42) |
 | `KNOWLEDGE_REEMBED_ON_MODEL_CHANGE` | No | `true` in development and test, else `false` | Rebuild the vector table and re-embed everything on start-up when the embedding dimensions change |
 | `EMBEDDING_PROVIDER` | No | empty (use the registry) | Older setting for the `knowledge` task: `ollama`, `openai`, `hashing` or `none`. A `MODELS_CONFIG` entry or `MODEL_EMBEDDING_KNOWLEDGE` wins over it |

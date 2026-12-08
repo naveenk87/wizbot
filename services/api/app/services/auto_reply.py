@@ -13,9 +13,10 @@ Purpose:
        replies in the last hour.
     2. Builds the context here, where the data lives: the burst (every customer message since
        the last one that was handled on its own, joined in order as the question), the stage
-       (WIZ-39), the summary (WIZ-38), recent_history before the burst (WIZ-36) and first_reply
+       (WIZ-39), the summary (WIZ-38), recent_history before the burst (WIZ-36), first_reply
        (WIZ-42: no outbound message in the conversation yet, so the admin can open with the
-       business's welcome line). Every read uses the job's business_id.
+       business's welcome line) and, when the business has iCal feeds, the availability
+       snapshot (WIZ-47, app.services.availability). Every read uses the job's business_id.
     3. Asks the admin for the reply (app.services.admin_client, POST /internal/replies), which
        runs answer_question(model_task="chat_reply") and logs it to knowledge_questions.
     4. answered / greeted (WIZ-42: the welcome line alone, for a first message such as "Hi"):
@@ -28,7 +29,8 @@ Purpose:
        the 24-hour window and calls the Graph API. UnavailableSender, which refuses, is kept
        for tests.
     6. After a sent reply, asks the admin to refresh the customer summary when due. A failed
-       refresh never touches the job.
+       refresh never touches the job. An availability check the admin made (WIZ-47) is kept
+       as the contact's last check; availability_unconfirmed sends the fallback.
 
     The switches are checked again just before sending, so turning auto-replies off or pausing
     a chat stops a reply that is still being written. Nothing here logs message or reply text:
@@ -81,6 +83,7 @@ from app.models.messaging import (
 )
 from app.schemas.conversations import utc
 from app.services.admin_client import AdminAnswer, AdminUnavailable, AnswerSource
+from app.services.availability import AvailabilityService
 from app.services.chat_history import history_cutoff, recent_history
 from app.services.customer_stages import ContactNotFound
 from app.services.customer_summaries import SummaryStore
@@ -95,7 +98,9 @@ MAX_QUESTION_CHARS = 4000
 # Answer statuses whose reply_text is sent (greeted: the welcome line alone, WIZ-42), and those
 # that send the fallback straight away; anything else is retried first.
 REPLY_STATUSES = ("answered", "greeted")
-FALLBACK_STATUSES = ("no_answer", "nothing_relevant")
+# availability_unconfirmed (WIZ-47): the guest asked about dates while the iCal data was
+# missing or stale, so the fallback ("we'll get back to you shortly") goes out.
+FALLBACK_STATUSES = ("no_answer", "nothing_relevant", "availability_unconfirmed")
 RETRY_BACKOFF_SECONDS = 2.0
 
 
@@ -288,12 +293,14 @@ class ReplyWorker:
         *,
         admin: AnswerSource,
         sender: ReplySender,
+        availability: AvailabilityService | None = None,
         clock: Callable[[], datetime] = _now,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.config = config
         self.admin = admin
         self.sender = sender
+        self.availability = availability
         self.clock = clock
 
     async def run_once(self, limit: int = 10) -> int:
@@ -375,7 +382,30 @@ class ReplyWorker:
                 "duration_ms": int((time.monotonic() - started) * 1000),
             },
         )
+        if answer is not None and answer.availability:
+            await self._record_availability(work, answer.availability)
         await self._decide(work, answer, error)
+
+    async def _record_availability(self, work: _Work, check: dict[str, Any]) -> None:
+        """Keep the admin's availability check as the contact's last one (WIZ-47), for the
+        Chats page. A failure is logged and never stops the reply."""
+        if self.availability is None:
+            return
+        try:
+            async with self.sessionmaker() as session:
+                await self.availability.record_check(
+                    session,
+                    business_id=work.business_id,
+                    contact_id=work.contact_id,
+                    conversation_id=work.conversation_id,
+                    check=check,
+                )
+        except Exception:
+            logger.warning(
+                "auto-reply availability check not recorded",
+                extra={"reply_job_id": str(work.job_id)},
+                exc_info=True,
+            )
 
     # ----- Steps -----
 
@@ -601,7 +631,7 @@ class ReplyWorker:
                 *([Message.sent_at > cutoff] if cutoff is not None else []),
             )
         )
-        return {
+        body: dict[str, Any] = {
             "business_id": job.business_id,
             "conversation_id": str(job.conversation_id),
             "contact_id": str(job.contact_id),
@@ -619,6 +649,11 @@ class ReplyWorker:
             "stage": stage,
             "customer": customer,
         }
+        # WIZ-47: the cached iCal feeds, when the business has any. The admin decides whether
+        # the message is about availability, reads the dates and works out which units are free.
+        if self.availability is not None and self.availability.config.feeds(job.business_id):
+            body["availability"] = await self.availability.snapshot(session, job.business_id)
+        return body
 
     async def _decide(self, work: _Work, answer: AdminAnswer | None, error: str) -> None:
         """Choose the answer, the fallback, a retry or the end; then send outside any

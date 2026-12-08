@@ -1,0 +1,31 @@
+{#- The Availability section of the details panel (WIZ-47): the last room availability check an
+    auto-reply made for this contact (dates, which rooms were free, how old the calendar data
+    was), from GET /v1/contacts/{id}/availability-check. Read-only. -#}
+<section class="details-section availability-section" aria-labelledby="availability-heading" data-availability-section>
+  <h3 class="details-section-title" id="availability-heading">Availability</h3>
+  {% if availability_unavailable %}
+  <p class="alert" role="alert">The last availability check isn't available right now.</p>
+  {% elif availability_check %}
+  {% set c = availability_check %}
+  {% set r = c.result or {} %}
+  <dl class="details-facts availability-facts">
+    <dt>Result</dt>
+    <dd data-availability-status="{{ c.status }}">{{ availability_labels.get(c.status, c.status) }}</dd>
+    {% if c.check_in and c.check_out %}
+    <dt>Dates</dt>
+    <dd>{{ c.check_in | nice_date }} to {{ c.check_out | nice_date }}{% if r.nights %} ({{ r.nights }} night{{ "s" if r.nights != 1 }}){% endif %}{% if r.year_assumed %} <span class="chip" title="The guest didn't say the year">year assumed</span>{% endif %}</dd>
+    {% endif %}
+    {% if r.party_size %}<dt>Party</dt><dd>{{ r.party_size }}</dd>{% endif %}
+    {% if r.free_units %}<dt>Free</dt><dd>{{ r.free_units | join(", ") }}</dd>{% endif %}
+    {% if r.taken_units %}<dt>Taken</dt><dd>{{ r.taken_units | join(", ") }}</dd>{% endif %}
+    {% if r.unknown_units %}<dt>Not checked</dt><dd>{{ r.unknown_units | join(", ") }}</dd>{% endif %}
+  </dl>
+  <p class="muted availability-meta">
+    Checked <span title="{{ c.checked_at | short_time }} UTC">{{ c.checked_at | ago }}</span>
+    {%- if r.data_age_seconds is not none %} · calendar data {{ r.data_age_seconds | age_words }} old{% endif -%}
+    {%- if r.data_status and r.data_status != "ok" %} ({{ r.data_status }}){% endif %}
+  </p>
+  {% else %}
+  <p class="muted availability-empty">No availability check yet.</p>
+  {% endif %}
+</section>

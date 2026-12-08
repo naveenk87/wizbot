@@ -37,7 +37,15 @@ from .ai.call_log import capture
 if TYPE_CHECKING:
     from .ai.llm import ChatModel
 
-PROMPT_TAGS = ("chunk", "still_to_ask", "customer", "stage", "message", "previous_summary")
+PROMPT_TAGS = (
+    "chunk",
+    "still_to_ask",
+    "customer",
+    "stage",
+    "message",
+    "previous_summary",
+    "availability",
+)
 _TAG = re.compile(r"<\s*/?\s*(?:" + "|".join(PROMPT_TAGS) + ")", re.I)
 THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 

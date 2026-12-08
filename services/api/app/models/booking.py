@@ -15,7 +15,7 @@ Purpose:
     Guest name and phone are personal data; nothing logs them.
 
 How it is used:
-    Read and written by app.services.bookings; re-exported from app.models. Migration 0011
+    Read and written by app.services.bookings; re-exported from app.models. Migration 0013
     creates the tables; change the two together. booking_room_nights is also an availability
     source next to the MeruSync iCal feed (WIZ-47): see app.services.bookings.booked_nights.
 

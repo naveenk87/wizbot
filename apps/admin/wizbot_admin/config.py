@@ -187,6 +187,15 @@ class Settings:
     # Welcome line (WIZ-42, wizbot_admin.greeting): the default opening of the first reply to a
     # new enquirer, for businesses that haven't set their own on the Chats page.
     reply_greeting: str = DEFAULT_GREETING
+    # Room availability in replies (WIZ-47, wizbot_admin.availability). services/api caches the
+    # iCal feeds (its AVAILABILITY_* settings) and sends them with each reply; false here
+    # ignores them. Dates are read from the chat by the "extract" model within EXTRACT_TIMEOUT
+    # seconds, relative to today in AVAILABILITY_TIMEZONE (the property's), and a stay may be at
+    # most MAX_NIGHTS nights.
+    availability_enabled: bool = False
+    availability_timezone: str = "Europe/London"
+    availability_extract_timeout_seconds: float = 15.0
+    availability_max_nights: int = 30
     # LLM call log (WIZ-41, wizbot_admin.llm_log): one row per chat model call with the full
     # prompt and reply. ENABLED false records nothing; STORE_TEXT false keeps only metadata
     # (tokens, latency, model, status). Rows older than RETENTION_DAYS (0 = forever) are purged
@@ -307,6 +316,14 @@ class Settings:
                 k.strip() for k in os.environ.get("ADMIN_INTERNAL_KEYS", "").split(",") if k.strip()
             ),
             reply_greeting=os.environ.get("REPLY_GREETING", cls.reply_greeting),
+            availability_enabled=_bool(os.environ.get("AVAILABILITY_ENABLED"), False),
+            availability_timezone=os.environ.get("AVAILABILITY_TIMEZONE")
+            or cls.availability_timezone,
+            availability_extract_timeout_seconds=float(
+                os.environ.get("AVAILABILITY_EXTRACT_TIMEOUT_SECONDS")
+                or cls.availability_extract_timeout_seconds
+            ),
+            availability_max_nights=_int("AVAILABILITY_MAX_NIGHTS", cls.availability_max_nights),
             llm_call_log_enabled=_bool(os.environ.get("LLM_CALL_LOG_ENABLED"), True),
             llm_call_log_store_text=_bool(os.environ.get("LLM_CALL_LOG_STORE_TEXT"), True),
             llm_call_log_retention_days=_int(

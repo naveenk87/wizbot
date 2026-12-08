@@ -45,6 +45,7 @@ for _name in (
     "format_number",
     "ago",
     "nice_date",
+    "age_words",
     "reply_note",
 ):
     templates.env.filters[_name] = getattr(chats, _name)
