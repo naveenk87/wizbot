@@ -187,6 +187,7 @@ class StayRequest:
     check_out: date | None = None
     party_size: int | None = None
     year_assumed: bool = False
+    one_night_assumed: bool = False  # WIZ-51: only a check-in was given
     detail: str = ""  # why dates were thrown away, for the log only
 
     @property
@@ -262,7 +263,8 @@ def _whole(value: Any, low: int, high: int) -> int | None:
 def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> StayRequest:
     """The model's JSON as a checked StayRequest.
 
-    Check-out comes from check_out, else check_in + nights. Dates are dropped (so the guest is
+    Check-out comes from check_out, else check_in + nights, else (WIZ-51: one date, as in
+    "availability on 15th Dec") check_in + 1 night, flagged one_night_assumed. Dates are dropped (so the guest is
     asked) when check-in is in the past or more than HORIZON_DAYS ahead, check-out isn't after
     check-in, or the stay is longer than `max_nights`.
     """
@@ -271,8 +273,11 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
     check_in = _parse_date(data.get("check_in"))
     check_out = _parse_date(data.get("check_out"))
     nights = _whole(data.get("nights"), 1, 366)
+    one_night = False
     if check_in and not check_out and nights:
         check_out = check_in + timedelta(days=nights)
+    elif check_in and not check_out:
+        check_out, one_night = check_in + timedelta(days=1), True
     year_assumed = not bool(data.get("year_stated", True))
     base = StayRequest(about, party_size=party)
     if check_in is None or check_out is None:
@@ -285,7 +290,13 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
         return replace(base, detail="check-out not after check-in")
     if (check_out - check_in).days > max_nights:
         return replace(base, detail="stay longer than the maximum")
-    return replace(base, check_in=check_in, check_out=check_out, year_assumed=year_assumed)
+    return replace(
+        base,
+        check_in=check_in,
+        check_out=check_out,
+        year_assumed=year_assumed,
+        one_night_assumed=one_night,
+    )
 
 
 def extract_stay(
@@ -384,6 +395,7 @@ class Availability:
     check_out: date | None = None
     party_size: int | None = None
     year_assumed: bool = False
+    one_night_assumed: bool = False
     free: tuple[FreeUnit, ...] = ()
     taken: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()  # units whose own data is stale or missing: not checked
@@ -410,6 +422,7 @@ class Availability:
             "nights": self.nights,
             "party_size": self.party_size,
             "year_assumed": self.year_assumed,
+            "one_night_assumed": self.one_night_assumed,
             "free_units": [u.name for u in self.free],
             "taken_units": list(self.taken),
             "unknown_units": list(self.unknown),
@@ -451,6 +464,7 @@ def check_stay(
     *,
     party_size: int | None = None,
     year_assumed: bool = False,
+    one_night_assumed: bool = False,
     source: str = "chat",
 ) -> Availability:
     """Which units are free from check_in to check_out (check-out morning excluded), and what
@@ -469,6 +483,7 @@ def check_stay(
         check_out=check_out,
         party_size=party_size,
         year_assumed=year_assumed,
+        one_night_assumed=one_night_assumed,
         book_url=snapshot.get("book_url") or None,
         data_status=data_status,
         fetched_at=_parse_time(snapshot.get("fetched_at")),
@@ -540,8 +555,9 @@ def availability_block(check: Availability | None) -> str:
     if check.status == "dates_needed" or not (check.check_in and check.check_out):
         lines = [
             "The guest is asking about availability but their dates are not known yet.",
-            "Ask for their check-in and check-out dates (and how many people). Do not say "
-            "whether anything is free.",
+            "Reply only by asking for the details still needed: their check-in date and how "
+            "many nights (and how many people, if not given). Do not say whether anything is "
+            "free, and do not say you don't know.",
         ]
         if check.party_size:
             lines.append(f"Party size: {check.party_size}")
@@ -551,6 +567,11 @@ def availability_block(check: Availability | None) -> str:
         f"Dates asked: check-in {_day(check.check_in)}, check-out {_day(check.check_out)} "
         f"({nights} night{'s' if nights != 1 else ''})."
     ]
+    if check.one_night_assumed:
+        lines.append(
+            "The guest gave one date, so one night was assumed: say these results are for one "
+            "night and offer to check a longer stay."
+        )
     if check.year_assumed:
         lines.append(
             f"The guest did not say the year; {check.check_in.year} was assumed. Say which "
@@ -558,6 +579,11 @@ def availability_block(check: Availability | None) -> str:
         )
     if check.party_size:
         lines.append(f"Party size: {check.party_size}")
+    elif check.status == "free":
+        lines.append(
+            "Party size not known: give the free rooms with their \"from\" prices, then ask "
+            "how many adults are coming so the exact price can be given."
+        )
     if check.status == "unconfirmed":
         lines.append("Availability could not be checked: say the team will confirm shortly.")
     elif check.free:
@@ -656,4 +682,5 @@ def availability_for(
         stay.check_out,
         party_size=stay.party_size,
         year_assumed=stay.year_assumed,
+        one_night_assumed=stay.one_night_assumed,
     )

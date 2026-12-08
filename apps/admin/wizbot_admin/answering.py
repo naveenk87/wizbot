@@ -523,6 +523,15 @@ def _pack(results: list[dict], top_k: int, budget: int, tokenizer: Tokenizer) ->
     return out
 
 
+_LEADING_NO_ANSWER = re.compile(r"^\s*i\s+(?:don'?t|do\s+not)\s+know[.!,:;]*\s*", re.I)
+
+
+def _strip_no_answer(text: str) -> str:
+    """`text` without a leading "I don't know." (WIZ-51: with an <availability> block the
+    model sometimes opens with it before asking for the party size)."""
+    return _LEADING_NO_ANSWER.sub("", text.replace("’", "'"), count=1).strip()
+
+
 def _is_no_answer(text: str) -> bool:
     """The model said the fixed "I don't know" phrase (and cited nothing)."""
     plain = text.replace("’", "'").strip().lower()
@@ -667,6 +676,12 @@ def answer_question(
 
     # 6. The result: status, text and which sources were cited.
     text = _THINK.sub("", reply or "").strip()
+    if availability is not None:
+        # WIZ-51: an availability reply never opens with "I don't know"; what follows it (the
+        # free rooms, or a question for the missing details) is the answer.
+        rest = _strip_no_answer(text)
+        if rest and rest != text.replace("’", "'").strip():
+            text = rest
     if _is_no_answer(text):
         return done(status="no_answer", text=text or f"{NO_ANSWER}.", sources=tuple(sources))
     cited = {int(n) for n in _CITATION.findall(text)}
