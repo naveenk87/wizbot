@@ -1,5 +1,5 @@
 """Room availability and prices in replies: dates from the chat, the free-room check and the
-prompt block (WIZ-47, WIZ-49).
+prompt block (WIZ-47, WIZ-49, WIZ-53).
 
 Purpose:
     services/api caches each room's taken nights and nightly rates from MeruSync's Book Now
@@ -8,12 +8,16 @@ Purpose:
     into what the answer prompt needs, as a fixed step rather than a model tool call:
 
     1. Gate: looks_like_availability() is a cheap word check (available, free, book, nights,
-       check-in, dates...), so ordinary questions never pay for step 2.
+       check-in, dates...), so ordinary questions never pay for step 2. While the last few
+       turns were about availability, every follow-up passes (WIZ-53: "4 adults and 1
+       child", "Room 1 and 2") and the extract model decides.
     2. Dates: extract_stay() asks the "extract" model (one small call, logged in the LLM call
        log with source "availability") for check-in, check-out or nights, party size and
        whether the guest said the year, as JSON, from the message, the last few turns and the
-       customer summary's stay. resolve_stay() then checks it: no past dates, check-out after
-       check-in, at most AVAILABILITY_MAX_NIGHTS, at most 400 days ahead.
+       customer summary's stay. WIZ-53: also adults, children and the rooms the guest chose,
+       named from our room list (given in the prompt). resolve_stay() then checks it: no
+       past dates, check-out after check-in, at most AVAILABILITY_MAX_NIGHTS, at most 400
+       days ahead.
     3. Check: check_stay() works out which units are free. A unit is free when none of the
        nights from check-in up to, not including, check-out is taken in its own data.
        services/api already applies the Full House rule (a Full House booking takes Rooms 1
@@ -28,13 +32,21 @@ Purpose:
        size is known and fits the unit, extra_adult_price per extra adult per night. With no
        party size, or a party too big for one unit, the total is a "from" price. No price
        when any night has no rate.
+       Chosen rooms (WIZ-53): _choose() matches the guest's rooms to our units, and
+       split_adults() puts the adults in them (included places first, then extra beds up to
+       max_adults). The Choice is quoted (each room's adults and total, and the sum), or says
+       what is missing: the number of adults, rooms that aren't free, too many adults for
+       the rooms, or a night with no rate.
     4. Block: availability_block() renders the <availability> block for the answer prompt:
-       the dates, the free units with their Book Now links, the taken ones, and how old the
-       data is, each free unit's total in INR; or a note to ask for the dates.
-       answer_prompt.yaml's rule 9 says to use only this block for availability and prices,
-       never to promise or hold a room, to say "subject to confirmation on booking", to quote
-       a total only as the direct-booking price on the Book Now link ("from" when the block
-       says so) and never to invent or discount a price.
+       the dates, the party, the free units with their sizes, the taken ones, and how old the
+       data is; or a note to ask for the dates. WIZ-53 (Naveen): no prices until the guest
+       has chosen rooms; the reply describes the free rooms from the knowledge base
+       (answering adds their names to the retrieval query) and helps the guest choose. Once
+       they have, the block gives the split, each room's price and Book Now link, and the
+       total. answer_prompt.yaml's rule 9 says to use only this block for availability and
+       prices, never to promise or hold a room, to say "subject to confirmation on booking",
+       and to quote only the amounts the block gives. Admin pages still show every free
+       unit's price (FreeUnit.total) for the team.
 
     No guest data goes to MeruSync: services/api reads it with no guest details. The check
     that is kept (Availability.to_json, stored by services/api for the Chats panel and in
@@ -51,6 +63,7 @@ Contents:
     StayRequest, load_prompt(), build_extract_messages(...), extract_stay(...),
         resolve_stay(data, today, max_nights): reading the dates.
     FreeUnit, quote(unit, check_in, check_out, party_size): a free unit and its price.
+    ChosenRoom, Choice, CHOICE_STATUSES, split_adults(units, adults): the guest's rooms.
     Availability, check_stay(snapshot, check_in, check_out, ...): the check.
     money(amount, currency): "5,192 INR".
     availability_block(check): the prompt block.
@@ -91,6 +104,7 @@ PROMPT_FILE = Path(__file__).parent / "ai" / "availability_prompt.yaml"
 STATUSES = ("free", "none_free", "unconfirmed", "dates_needed")
 EXTRACT_TASK = "extract"
 HISTORY_TURNS = 6
+FOLLOW_UP_TURNS = 4  # WIZ-53: turns that keep a chat "about availability" for follow-ups
 HORIZON_DAYS = 400
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
@@ -165,14 +179,18 @@ def today_in(timezone: str, now: datetime | None = None) -> date:
 
 
 def looks_like_availability(question: str, history: Sequence[Any] = ()) -> bool:
-    """Whether the message may be about availability: an availability word in it, or a date
-    in it while one of the last few customer turns had an availability word."""
+    """Whether the message may be about availability: an availability word in it, a date in
+    it while one of the last few customer turns had an availability word, or (WIZ-53) any
+    follow-up while the last few turns, ours or the guest's, were about availability, such as
+    "4 adults and 1 child" or "Room 1 and Room 2". The extract model then decides."""
     if _INTENT.search(question):
         return True
-    if not _DATEISH.search(question):
-        return False
-    recent = [t for t in history if getattr(t, "role", "") == "customer"][-3:]
-    return any(_INTENT.search(str(t.text or "")) for t in recent)
+    turns = [t for t in history if str(getattr(t, "text", "") or "").strip()]
+    if _DATEISH.search(question):
+        recent = [t for t in turns if getattr(t, "role", "") == "customer"][-3:]
+        if any(_INTENT.search(str(t.text or "")) for t in recent):
+            return True
+    return any(_INTENT.search(str(t.text or "")) for t in turns[-FOLLOW_UP_TURNS:])
 
 
 # ----- Reading the dates -----
@@ -188,6 +206,9 @@ class StayRequest:
     party_size: int | None = None
     year_assumed: bool = False
     one_night_assumed: bool = False  # WIZ-51: only a check-in was given
+    adults: int | None = None  # WIZ-53
+    children: int | None = None
+    rooms: tuple[str, ...] = ()  # the rooms the guest chose, as the model named them
     detail: str = ""  # why dates were thrown away, for the log only
 
     @property
@@ -223,10 +244,15 @@ def _stay_line(customer: Any) -> str:
 
 
 def build_extract_messages(
-    question: str, history: Sequence[Any], customer: Any, today: date
+    question: str,
+    history: Sequence[Any],
+    customer: Any,
+    today: date,
+    units: Sequence[str] = (),
 ) -> list[tuple[str, str]]:
-    """The extract prompt: rules, then today's date, the summary's stay, the last
-    HISTORY_TURNS turns and the message (guest text defused with prompting.clean)."""
+    """The extract prompt: rules, then today's date, our room names (WIZ-53, from the
+    admin's own config), the summary's stay, the last HISTORY_TURNS turns and the message
+    (guest text defused with prompting.clean)."""
     prompt = load_prompt()
     turns = [t for t in history if str(getattr(t, "text", "") or "").strip()][-HISTORY_TURNS:]
     lines = []
@@ -237,6 +263,7 @@ def build_extract_messages(
     user = (
         prompt["user"]
         .replace("{today}", today.strftime("%A %-d %B %Y"))
+        .replace("{rooms}", ", ".join(clean(u) for u in units) or "(none listed)")
         .replace("{stay}", _stay_line(customer))
         .replace("{history}", history_text)
         .replace("{message}", clean(" ".join(question.split())))
@@ -269,7 +296,13 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
     check-in, or the stay is longer than `max_nights`.
     """
     about = bool(data.get("about_availability"))
+    adults = _whole(data.get("adults"), 1, 100)
+    children = _whole(data.get("children"), 0, 100)
     party = _whole(data.get("party_size"), 1, 100)
+    if adults is not None:
+        party = adults + (children or 0)
+    raw_rooms = data.get("rooms") if isinstance(data.get("rooms"), list) else []
+    rooms = tuple(str(r).strip()[:60] for r in raw_rooms if isinstance(r, str) and r.strip())
     check_in = _parse_date(data.get("check_in"))
     check_out = _parse_date(data.get("check_out"))
     nights = _whole(data.get("nights"), 1, 366)
@@ -279,7 +312,9 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
     elif check_in and not check_out:
         check_out, one_night = check_in + timedelta(days=1), True
     year_assumed = not bool(data.get("year_stated", True))
-    base = StayRequest(about, party_size=party)
+    base = StayRequest(
+        about, party_size=party, adults=adults, children=children, rooms=rooms[:10]
+    )
     if check_in is None or check_out is None:
         return base
     if check_in < today:
@@ -308,10 +343,11 @@ def extract_stay(
     today: date,
     timeout: float = 15.0,
     max_nights: int = 30,
+    units: Sequence[str] = (),
 ) -> StayRequest | None:
     """Ask the extract model for the stay; None when the model fails or its reply isn't JSON
     (the reply then goes ahead without availability)."""
-    messages = build_extract_messages(question, history, customer, today)
+    messages = build_extract_messages(question, history, customer, today, units)
     try:
         with llm_call_context(source="availability"):
             reply = invoke_with_timeout(llm, messages, timeout, name="availability")
@@ -341,6 +377,91 @@ class FreeUnit:
     total: float | None = None  # None: some night has no rate, so no price is given
     currency: str = "INR"
     price_from: bool = False  # party size unknown or too big for one unit: a "from" price
+    adults_in_price: int | None = None  # WIZ-53: for the block's room sizes
+    max_adults: int | None = None
+
+
+@dataclass(frozen=True)
+class ChosenRoom:
+    """One room the guest chose, the adults put in it and its total for the stay (WIZ-53)."""
+
+    name: str
+    adults: int
+    total: float | None
+    book_url: str | None = None
+
+
+CHOICE_STATUSES = ("quoted", "adults_needed", "too_many_adults", "not_free", "no_price")
+
+
+@dataclass(frozen=True)
+class Choice:
+    """The rooms the guest chose and what happens next (WIZ-53).
+
+    quoted: every chosen room is free and priced, with the adults split between them.
+    adults_needed: the number of adults isn't known, so there is no price yet.
+    too_many_adults: the chosen rooms take at most `capacity` adults.
+    not_free: some chosen rooms (`not_free`) are taken or couldn't be checked.
+    no_price: some night of a chosen room has no rate.
+    """
+
+    status: str
+    rooms: tuple[ChosenRoom, ...] = ()
+    not_free: tuple[str, ...] = ()
+    unmatched: tuple[str, ...] = ()  # names the guest used that are not our rooms
+    capacity: int | None = None
+    currency: str = "INR"
+
+    @property
+    def total(self) -> float | None:
+        """The whole quote, when every room has a price."""
+        if self.status != "quoted" or any(r.total is None for r in self.rooms):
+            return None
+        return sum(r.total or 0 for r in self.rooms)
+
+    def to_json(self) -> dict[str, Any]:
+        """Names and numbers only."""
+        return {
+            "status": self.status,
+            "rooms": [{"name": r.name, "adults": r.adults, "total": r.total} for r in self.rooms],
+            "not_free": list(self.not_free),
+            "unmatched": list(self.unmatched),
+            "capacity": self.capacity,
+            "total": self.total,
+            "currency": self.currency,
+        }
+
+
+def _key(name: str) -> str:
+    """A room name for matching: "Room 1", "room1" and "ROOM-1" are the same room."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def split_adults(units: Sequence[dict[str, Any]], adults: int) -> list[int] | None:
+    """How many adults go in each chosen unit, or None when they don't fit.
+
+    Each unit is filled up to adults_in_price first (in turn, so the party is spread out),
+    then extra adults go where the extra-adult price is lowest, up to max_adults."""
+    base = [int(_number(u.get("adults_in_price")) or 0) for u in units]
+    cap = [int(_number(u.get("max_adults")) or b or 99) for u, b in zip(units, base, strict=True)]
+    base = [b or c for b, c in zip(base, cap, strict=True)]
+    if adults > sum(cap):
+        return None
+    alloc = [0] * len(units)
+    left = adults
+    while left:
+        under = [i for i in range(len(units)) if alloc[i] < base[i]]
+        if under:
+            i = min(under, key=lambda n: (alloc[n], n))
+        else:
+            spare = [i for i in range(len(units)) if alloc[i] < cap[i]]
+            i = min(
+                spare,
+                key=lambda n: (_number(units[n].get("extra_adult_price")) or 0, alloc[n], n),
+            )
+        alloc[i] += 1
+        left -= 1
+    return alloc
 
 
 def _number(value: Any) -> float | None:
@@ -397,6 +518,9 @@ class Availability:
     year_assumed: bool = False
     one_night_assumed: bool = False
     free: tuple[FreeUnit, ...] = ()
+    adults: int | None = None  # WIZ-53
+    children: int | None = None
+    choice: Choice | None = None  # the rooms the guest chose, when they have
     taken: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()  # units whose own data is stale or missing: not checked
     book_url: str | None = None  # the property's own Book Now link, when there is one
@@ -421,6 +545,9 @@ class Availability:
             "check_out": self.check_out.isoformat() if self.check_out else None,
             "nights": self.nights,
             "party_size": self.party_size,
+            "adults": self.adults,
+            "children": self.children,
+            "choice": self.choice.to_json() if self.choice else None,
             "year_assumed": self.year_assumed,
             "one_night_assumed": self.one_night_assumed,
             "free_units": [u.name for u in self.free],
@@ -466,6 +593,9 @@ def check_stay(
     year_assumed: bool = False,
     one_night_assumed: bool = False,
     source: str = "chat",
+    adults: int | None = None,
+    children: int | None = None,
+    chosen: Sequence[str] = (),
 ) -> Availability:
     """Which units are free from check_in to check_out (check-out morning excluded), and what
     each free one costs (see quote()).
@@ -482,6 +612,8 @@ def check_stay(
         check_in=check_in,
         check_out=check_out,
         party_size=party_size,
+        adults=adults,
+        children=children,
         year_assumed=year_assumed,
         one_night_assumed=one_night_assumed,
         book_url=snapshot.get("book_url") or None,
@@ -506,6 +638,7 @@ def check_stay(
     oldest = max((a for a in ages if isinstance(a, int)), default=base.data_age_seconds)
     free: list[FreeUnit] = []
     taken: list[str] = []
+    free_feeds: dict[str, dict[str, Any]] = {}
     for unit in checked:
         name = str(unit.get("unit") or unit.get("key") or "Room")
         if _ranges_hit(unit.get("blocked") or [], check_in, check_out):
@@ -519,17 +652,80 @@ def check_stay(
                 total=total,
                 currency=str(unit.get("currency") or "INR")[:8],
                 price_from=price_from,
+                adults_in_price=_whole(unit.get("adults_in_price"), 1, 100),
+                max_adults=_whole(unit.get("max_adults"), 1, 100),
             )
         )
+        free_feeds[name] = unit
+    names = [str(u.get("unit") or u.get("key") or "Room") for u in feeds]
+    choice = (
+        _choose(chosen, names, free_feeds, check_in, check_out, adults, base.book_url)
+        if chosen
+        else None
+    )
     return replace(
         base,
         status="free" if free else "none_free",
         free=tuple(free),
+        choice=choice,
         taken=tuple(taken),
         unknown=unknown,
         data_age_seconds=oldest,
         data_status="ok" if not unknown else data_status,
     )
+
+
+def _choose(
+    chosen: Sequence[str],
+    names: Sequence[str],
+    free_feeds: dict[str, dict[str, Any]],
+    check_in: date,
+    check_out: date,
+    adults: int | None,
+    book_url: str | None,
+) -> Choice | None:
+    """The guest's chosen rooms, matched to our units, checked and priced (WIZ-53)."""
+    by_key = {_key(n): n for n in names}
+    picked: list[str] = []
+    unmatched: list[str] = []
+    for raw in chosen:
+        name = by_key.get(_key(raw))
+        if name is None:
+            unmatched.append(raw)
+        elif name not in picked:
+            picked.append(name)
+    if not picked:
+        return None
+    feeds = [free_feeds[n] for n in picked if n in free_feeds]
+    currency = str((feeds[0].get("currency") if feeds else None) or "INR")[:8]
+    base = Choice("quoted", unmatched=tuple(unmatched), currency=currency)
+    not_free = tuple(n for n in picked if n not in free_feeds)
+    if not_free:
+        return replace(base, status="not_free", not_free=not_free)
+    capacity: int | None = 0
+    for unit in feeds:
+        most = _number(unit.get("max_adults")) or _number(unit.get("adults_in_price"))
+        capacity = capacity + int(most) if most and capacity is not None else None
+    base = replace(base, capacity=capacity)
+    if adults is None:
+        return replace(base, status="adults_needed")
+    split = split_adults(feeds, adults)
+    if split is None:
+        return replace(base, status="too_many_adults")
+    rooms = []
+    for name, unit, count in zip(picked, feeds, split, strict=True):
+        total, price_from = quote(unit, check_in, check_out, count)
+        rooms.append(
+            ChosenRoom(
+                name,
+                count,
+                None if price_from else total,
+                unit.get("book_url") or book_url,
+            )
+        )
+    if any(r.total is None for r in rooms):
+        return replace(base, status="no_price", rooms=tuple(rooms))
+    return replace(base, rooms=tuple(rooms))
 
 
 def _age(seconds: int | None) -> str:
@@ -547,20 +743,99 @@ def _day(value: date) -> str:
     return value.strftime("%a %-d %b %Y")
 
 
+def _party(check: Availability) -> str:
+    if check.adults:
+        text = f"{check.adults} adult{'s' if check.adults != 1 else ''}"
+        if check.children:
+            text += f" and {check.children} child{'ren' if check.children != 1 else ''}"
+        return text
+    if check.party_size:
+        return f"{check.party_size} people (how many are adults is not known)"
+    return ""
+
+
+def _size(unit: FreeUnit) -> str:
+    if unit.max_adults and unit.adults_in_price and unit.max_adults > unit.adults_in_price:
+        return (
+            f" (up to {unit.max_adults} adults, with an extra bed for adults over "
+            f"{unit.adults_in_price})"
+        )
+    if unit.max_adults:
+        return f" (up to {unit.max_adults} adults)"
+    return ""
+
+
+def _choice_lines(check: Availability, choice: Choice, nights: int) -> list[str]:
+    lines: list[str] = []
+    if choice.unmatched:
+        lines.append(
+            f"The guest also named {', '.join(choice.unmatched)}, which is not one of our rooms."
+        )
+    if choice.status == "not_free":
+        lines.append(
+            f"The guest chose {', '.join(choice.not_free)}, which is not free for these dates. "
+            "Say so, offer the free rooms above, and ask which they would like. No prices yet."
+        )
+        return lines
+    if choice.status == "adults_needed":
+        lines.append(
+            "The guest chose rooms but the number of adults is not known: ask how many adults "
+            "and children are coming before giving any price."
+        )
+        return lines
+    if choice.status == "too_many_adults":
+        lines.append(
+            f"The guest's chosen rooms take at most {choice.capacity} adults, but "
+            f"{check.adults} are coming. Say so and suggest adding one of the other free rooms. "
+            "No prices yet."
+        )
+        return lines
+    if choice.status == "no_price":
+        lines.append(
+            "Some of the chosen rooms have no price for these dates: do not quote any price; "
+            "say the team will confirm the price."
+        )
+        return lines
+    plural = "s" if nights != 1 else ""
+    lines.append(
+        f"The guest chose: {', '.join(r.name for r in choice.rooms)}. Quote exactly this "
+        f"split and total (direct booking price for the {nights} night{plural}):"
+    )
+    for room in choice.rooms:
+        line = f"- {room.name}: {room.adults} adult{'s' if room.adults != 1 else ''}, "
+        line += f"{money(room.total or 0, choice.currency)}"
+        if room.book_url:
+            line += f", book at {room.book_url}"
+        lines.append(line)
+    if len(choice.rooms) > 1 and choice.total is not None:
+        lines.append(f"Total: {money(choice.total, choice.currency)}")
+    if check.children:
+        lines.append(
+            "Children are not in these prices: use the context chunks for children's rules, "
+            "and if they say nothing, say the team will confirm."
+        )
+    return lines
+
+
 def availability_block(check: Availability | None) -> str:
     """The <availability> block for the answer prompt, or "" for no check. Unit names and
-    links come from the admin's own config; nothing in it is guest text."""
+    links come from the admin's own config; nothing in it is guest text.
+
+    WIZ-53: until the guest has chosen rooms the block lists the free rooms and their sizes
+    with no prices; once they have, it gives each chosen room's adults and price and the
+    total."""
     if check is None:
         return ""
+    party = _party(check)
     if check.status == "dates_needed" or not (check.check_in and check.check_out):
         lines = [
             "The guest is asking about availability but their dates are not known yet.",
             "Reply only by asking for the details still needed: their check-in date and how "
-            "many nights (and how many people, if not given). Do not say whether anything is "
-            "free, and do not say you don't know.",
+            "many nights (and how many adults and children, if not given). Do not say whether "
+            "anything is free, and do not say you don't know.",
         ]
-        if check.party_size:
-            lines.append(f"Party size: {check.party_size}")
+        if party:
+            lines.append(f"Party: {party}")
         return "<availability>\n" + "\n".join(lines) + "\n</availability>"
     nights = check.nights or 0
     lines = [
@@ -577,35 +852,27 @@ def availability_block(check: Availability | None) -> str:
             f"The guest did not say the year; {check.check_in.year} was assumed. Say which "
             "year you mean."
         )
-    if check.party_size:
-        lines.append(f"Party size: {check.party_size}")
-    elif check.status == "free":
-        lines.append(
-            "Party size not known: give the free rooms with their \"from\" prices, then ask "
-            "how many adults are coming so the exact price can be given."
-        )
+    if party:
+        lines.append(f"Party: {party}")
     if check.status == "unconfirmed":
         lines.append("Availability could not be checked: say the team will confirm shortly.")
     elif check.free:
         lines.append("Free for these dates (subject to confirmation on booking):")
-        for unit in check.free:
-            line = f"- {unit.name}"
-            if unit.total is not None:
-                words = "from " if unit.price_from else ""
-                party = (
-                    f" for {check.party_size} adults"
-                    if check.party_size and not unit.price_from
-                    else ""
-                )
-                line += (
-                    f": {words}{money(unit.total, unit.currency)} in total for the "
-                    f"{nights} night{'s' if nights != 1 else ''}{party} (direct booking price)"
-                )
-            else:
-                line += ": no price available, do not quote one"
-            if unit.book_url:
-                line += f", book at {unit.book_url}"
-            lines.append(line)
+        lines.extend(f"- {unit.name}{_size(unit)}" for unit in check.free)
+        if check.choice is not None:
+            lines.extend(_choice_lines(check, check.choice, nights))
+        else:
+            ask = (
+                "suggest which free rooms, alone or together, fit the party, then ask which "
+                "rooms they would like"
+                if check.adults
+                else "ask how many adults and children are coming and which rooms they would like"
+            )
+            lines.append(
+                "The guest has not chosen rooms yet. Do not give any price: prices are given "
+                "once they choose. Describe each free room briefly from the context chunks so "
+                f"they can choose, then {ask}."
+            )
     else:
         lines.append("Nothing is free for these dates.")
         if check.book_url:
@@ -657,6 +924,11 @@ def availability_for(
         return check_stay(snapshot, check_in, check_out, source="test")
     if not looks_like_availability(question, history):
         return None
+    units = [
+        str(f.get("unit") or f.get("key"))
+        for f in snapshot.get("feeds") or []
+        if isinstance(f, dict) and (f.get("unit") or f.get("key"))
+    ]
     model = llm or _extract_llm(registry)
     if model is None:
         log.warning("availability: no extract model configured")
@@ -669,13 +941,19 @@ def availability_for(
         today=today,
         timeout=config.extract_timeout_seconds,
         max_nights=config.max_nights,
+        units=units,
     )
     if stay is None or not stay.about_availability:
         return None
     if stay.check_in is None or stay.check_out is None:
         if stay.detail:
             log.info("availability dates dropped: %s", stay.detail)
-        return Availability(status="dates_needed", party_size=stay.party_size)
+        return Availability(
+            status="dates_needed",
+            party_size=stay.party_size,
+            adults=stay.adults,
+            children=stay.children,
+        )
     return check_stay(
         snapshot,
         stay.check_in,
@@ -683,4 +961,7 @@ def availability_for(
         party_size=stay.party_size,
         year_assumed=stay.year_assumed,
         one_night_assumed=stay.one_night_assumed,
+        adults=stay.adults,
+        children=stay.children,
+        chosen=stay.rooms,
     )

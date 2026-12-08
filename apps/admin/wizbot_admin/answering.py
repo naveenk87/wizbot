@@ -603,6 +603,9 @@ def answer_question(
         tokenizer=tokenizer,
     )
     query = retrieval_query(question, turns, config.history_retrieval_turns)
+    if availability is not None and availability.free and availability.choice is None:
+        # WIZ-53: the reply describes the free rooms, so search for them too.
+        query = f"{query} {' '.join(u.name for u in availability.free)}"
     stage = normalise_stage(stage) if config.stages_enabled else None
     base = Answer(
         status="unavailable",
