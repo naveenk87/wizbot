@@ -51,6 +51,7 @@ from app.services.availability import (
     MeruSyncBookNowProvider,
     availability_loop,
 )
+from app.services.chat_reset import ChatResetter
 from app.services.customer_stages import advance_loop
 from app.services.customer_summaries import purge_loop as summary_purge_loop
 from app.services.media import (
@@ -151,10 +152,16 @@ def create_app(
                 attempts=settings.media_download_attempts,
                 backoff_seconds=settings.media_download_backoff_seconds,
             )
+            chat_reset = (
+                ChatResetter(app.state.sessionmaker, sender=app.state.send_service, storage=storage)
+                if settings.chat_reset_enabled
+                else None
+            )
             app.state.webhook_processor = MessageStore(
                 app.state.sessionmaker,
                 media=media,
                 auto_reply=auto_reply,
+                chat_reset=chat_reset,
                 status_match_wait_seconds=settings.whatsapp_status_match_wait_seconds,
             )
         purge_task: asyncio.Task[None] | None = None

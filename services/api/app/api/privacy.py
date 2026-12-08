@@ -132,6 +132,11 @@ messages, unless you or the business ask us to delete them sooner. {log_retentio
 kept {llm_retention} for quality checks and troubleshooting.</p>
 
 <h2>Your choices and rights</h2>
+<p>You can delete your stored chat yourself: send the message <strong>RESET CHAT</strong> (in
+capitals) to the business. We then delete your messages, any photos or files you sent, the
+summary and your booking status, and reply to confirm; your next message starts a new chat.
+Raw webhook deliveries and the copies kept from the AI model are not deleted by this, and are
+removed when their retention period above ends. The chat on your own phone is not changed.</p>
 <p>You can stop messaging the business at any time. You can ask for a copy of your information,
 or ask us to correct or delete it, and we will do so unless the law requires us to keep it.
 Depending on where you live, you may also be able to complain to your data protection

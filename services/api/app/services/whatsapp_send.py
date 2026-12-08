@@ -33,7 +33,8 @@ Contents:
     GraphSendError, GraphSendClient: one Graph API call and its error.
     SentMessage, ConversationNotFound, OutsideServiceWindow, WhatsAppNotConfigured,
         InvalidText, SendFailed: results and errors of a send.
-    SendService: send_text(business_id, conversation_id, text), send_reply(reply).
+    SendService: send_text(business_id, conversation_id, text), send_reply(reply),
+        send_unstored_text(business_id, wa_id, text) for the RESET CHAT confirmation (WIZ-50).
 """
 
 from __future__ import annotations
@@ -342,6 +343,36 @@ class SendService:
             )
         logger.info("whatsapp send accepted", extra={**log_extra, "wa_message_id": wamid})
         return SentMessage(message_id=message_id, wa_message_id=wamid)
+
+    async def send_unstored_text(self, business_id: str, wa_id: str, text: str) -> str:
+        """Send `text` to `wa_id` without saving it anywhere, and return Meta's wamid (WIZ-50).
+
+        Only for the RESET CHAT confirmation: the customer's data has just been deleted, and a
+        stored outbound message would make their next message look like a returning chat (no
+        welcome line). Its status webhooks then match no message and are ignored. The caller
+        must only use it in reply to a message the customer just sent, so the service window
+        is open. Raises InvalidText, WhatsAppNotConfigured or GraphSendError.
+        """
+        if not text.strip() or len(text) > MAX_TEXT_LENGTH:
+            raise InvalidText("The message text is empty or too long")
+        phone_number_id = await self.numbers.phone_number_id_for(business_id)
+        token = await self.tokens.token_for(business_id)
+        if not phone_number_id or not token:
+            raise WhatsAppNotConfigured(
+                "WhatsApp is not connected for this business: set WHATSAPP_PHONE_NUMBER_ID "
+                "and WHATSAPP_ACCESS_TOKEN"
+            )
+        payload: dict[str, Any] = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": wa_id,
+            "type": "text",
+            "text": {"preview_url": False, "body": text},
+        }
+        log_extra: dict[str, Any] = {"business_id": business_id, "unstored": True}
+        wamid = await self._call_with_retries(phone_number_id, token, payload, log_extra)
+        logger.info("whatsapp send accepted", extra={**log_extra, "wa_message_id": wamid})
+        return wamid
 
     async def _save_pending(
         self, business_id: str, conversation_id: uuid.UUID, text: str
