@@ -1,10 +1,11 @@
-"""Tests for WIZ-42: the welcome line on the first reply and the enquirer's looking_for detail.
+"""Tests for WIZ-42 and WIZ-52: the welcome line on the first reply, and looking_for.
 
 Purpose:
     Covers wizbot_admin.greeting (which line, when to greet, how it joins the reply), POST
-    /internal/replies with first_reply (the line in front of an answer, alone as "greeted"
-    for a first "Hi", never for later replies or booked guests, the business's own line or
-    none), the opening note in the prompt, the Chats page's Welcome message form, the
+    /internal/replies with first_reply (WIZ-52: the welcome sentence without its "How may I
+    assist you?" in front of an answer or, as `greeting`, of services/api's fallback; the
+    whole line alone as "greeted" only for a bare "Hi"; never for later replies or booked
+    guests; the business's own line or none), the opening note in the prompt, the Chats page's Welcome message form, the
     REPLY_GREETING setting, and the new looking_for summary field (block line, edit form).
 
 How it is used:
@@ -31,13 +32,18 @@ from wizbot_admin.greeting import (
     MAX_GREETING_CHARS,
     business_greeting,
     clean_greeting,
+    fallback_greeting,
     greet,
+    is_bare_greeting,
+    short_welcome,
     should_greet,
 )
 from wizbot_admin.ingestion.embeddings import ApproxTokenizer
 from wizbot_admin.models import Business
 
 WELCOME = "Welcome to Grand Beach Villa. How may I assist you?"
+SHORT = "Welcome to Grand Beach Villa."
+ASKS = "Please give availablity for 5th and 6th Jan"
 
 
 def set_greeting(app, value):
@@ -79,13 +85,50 @@ class TestGreetingRules:
     def test_should_greet(self, first, stage, expected):
         assert should_greet(first, stage) is expected
 
+    def test_short_welcome_drops_the_closing_question(self):
+        assert short_welcome(WELCOME) == SHORT
+        assert short_welcome("Hello from the villa!") == "Hello from the villa!"
+        assert short_welcome("How can I help?") == "How can I help?"  # nothing would be left
+        assert short_welcome("Hi! We are open. Ask away!") == "Hi! We are open. Ask away!"
+
+    @pytest.mark.parametrize(
+        "question, expected",
+        [
+            ("Hi", True),
+            ("hello there!", True),
+            ("Good morning", True),
+            ("Namaste 🙏", True),
+            ("", True),
+            ("Hi, do you have parking?", False),
+            (ASKS, False),
+            ("Is it free on 15th?", False),
+        ],
+    )
+    def test_is_bare_greeting(self, question, expected):
+        assert is_bare_greeting(question) is expected
+
     def test_greet_joins_the_line_to_the_reply(self):
-        assert greet("answered", "Yes [1].", WELCOME) == ("answered", f"{WELCOME}\n\nYes [1].")
+        assert greet("answered", "Yes [1].", WELCOME) == ("answered", f"{SHORT}\n\nYes [1].")
         assert greet("nothing_relevant", "", WELCOME) == ("greeted", WELCOME)
-        assert greet("no_answer", "", WELCOME) == ("greeted", WELCOME)
+        assert greet("no_answer", "", WELCOME, "Hi") == ("greeted", WELCOME)
+        # WIZ-52: a real question with no answer is not swapped for the welcome line.
+        assert greet("no_answer", "", WELCOME, ASKS) == ("no_answer", "")
+        assert greet("availability_unconfirmed", "", WELCOME, ASKS) == (
+            "availability_unconfirmed",
+            "",
+        )
         assert greet("timeout", "", WELCOME) == ("timeout", "")  # services/api retries
         assert greet("answered", "Yes.", "") == ("answered", "Yes.")
         assert greet("nothing_relevant", "", "") == ("nothing_relevant", "")
+
+    def test_fallback_greeting_for_services_api(self):
+        assert fallback_greeting("no_answer", WELCOME, ASKS) == SHORT
+        assert fallback_greeting("nothing_relevant", WELCOME, ASKS) == SHORT
+        assert fallback_greeting("availability_unconfirmed", WELCOME, ASKS) == SHORT
+        assert fallback_greeting("answered", WELCOME, ASKS) == ""  # already in the reply
+        assert fallback_greeting("greeted", WELCOME, "Hi") == ""
+        assert fallback_greeting("timeout", WELCOME, ASKS) == ""
+        assert fallback_greeting("no_answer", "", ASKS) == ""
 
     def test_opening_note_only_with_a_greeting(self):
         system = ans.build_messages("Parking?", [], stage="enquirer", greeting=WELCOME)[0][1]
@@ -110,20 +153,31 @@ class TestFirstReply:
         body = self.post(client, stage="enquirer", first_reply=True)
         assert body["status"] == "answered"
         assert body["reply_text"] == (
-            f"{WELCOME}\n\nYes, there is free parking behind the house [1]."
+            f"{SHORT}\n\nYes, there is free parking behind the house [1]."
         )
+        assert "How may I assist you" not in body["reply_text"]
+        assert body["greeting"] == ""
         assert "do not greet the customer" in llm.prompt
 
     def test_a_first_hi_gets_the_welcome_line_alone(self, client, pipeline, llm):
         pipeline.chunks = []
         body = self.post(client, stage="enquirer", first_reply=True, question="Hi", history=[])
         assert (body["status"], body["reply_text"]) == ("greeted", WELCOME)
+        assert body["greeting"] == ""
         assert llm.calls == []
 
-    def test_first_i_dont_know_gets_the_welcome_line_alone(self, client, llm):
+    def test_first_i_dont_know_leaves_the_welcome_to_the_fallback(self, client, llm):
+        # WIZ-52: the customer asked something; services/api sends the welcome, then its
+        # fallback, instead of "How may I assist you?".
         llm.reply = "I don't know."
-        body = self.post(client, stage="enquirer", first_reply=True)
-        assert (body["status"], body["reply_text"]) == ("greeted", WELCOME)
+        body = self.post(client, stage="enquirer", first_reply=True, question=ASKS)
+        assert (body["status"], body["reply_text"]) == ("no_answer", "")
+        assert body["greeting"] == SHORT
+
+    def test_later_i_dont_know_has_no_welcome(self, client, llm):
+        llm.reply = "I don't know."
+        body = self.post(client, stage="enquirer", first_reply=False, question=ASKS)
+        assert (body["status"], body["greeting"]) == ("no_answer", "")
 
     def test_later_replies_have_no_welcome_line(self, client, llm):
         body = self.post(client, stage="enquirer", first_reply=False)

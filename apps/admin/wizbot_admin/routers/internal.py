@@ -10,10 +10,12 @@ Purpose:
     rooms and rates (`availability`, WIZ-47, WIZ-49) and the message asks about free rooms,
     the dates are read, checked and priced first (wizbot_admin.availability) and the result
     goes into the prompt and back in the response; stale data gives status
-    availability_unconfirmed (services/api sends its fallback). On the conversation's first reply to an enquirer
-    (first_reply, WIZ-42) the business's welcome line opens the reply (wizbot_admin.greeting):
-    in front of an answer, or alone with status "greeted" instead of nothing_relevant /
-    no_answer. After a sent reply, POST /internal/contacts/{id}/summary/
+    availability_unconfirmed (services/api sends its fallback). On the conversation's first
+    reply to an enquirer (first_reply, WIZ-42, WIZ-52) the business's welcome line opens the
+    reply (wizbot_admin.greeting): its welcome sentence goes in front of an answer, and the
+    response's `greeting` carries it for services/api to put in front of its fallback when
+    there is no answer. Only a bare "Hi" gets the whole line alone, with status "greeted".
+    After a sent reply, POST /internal/contacts/{id}/summary/
     refresh refreshes the customer summary in the background when refresh_due() says so, with
     the same flow as the Chats Refresh button, and answers 202 straight away.
 
@@ -51,7 +53,13 @@ from .. import answering as ans
 from .. import availability as av
 from ..ai.call_log import llm_call_context, with_llm_call_context
 from ..customer_summary import CustomerSummary, SummaryConfig, refresh_if_due
-from ..greeting import business_greeting, greet, should_greet
+from ..greeting import (
+    business_greeting,
+    fallback_greeting,
+    greet,
+    short_welcome,
+    should_greet,
+)
 from ..models import Business
 from ..stages import normalise_stage
 
@@ -172,15 +180,17 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             history=history,
             stage=body.stage,
             customer=customer,
-            greeting=greeting,
+            greeting=short_welcome(greeting) if greeting else "",
             availability=availability,
         )
         row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
         text = answer.text if answer.status == "answered" else ""
-        status, text = greet(answer.status, text, greeting)
+        status, text = greet(answer.status, text, greeting, body.question)
         return {
             "status": status,
             "reply_text": text,
+            # WIZ-52: the welcome for services/api to put before its fallback text ("" if none).
+            "greeting": fallback_greeting(status, greeting, body.question),
             "question_id": row.id,
             "model": answer.model,
             "sources": [
