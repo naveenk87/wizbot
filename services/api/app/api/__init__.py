@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api import (
     auto_replies,
+    bookings,
     conversations,
     customer_stages,
     customer_summaries,
@@ -20,5 +21,6 @@ router.include_router(conversations.router)
 router.include_router(customer_stages.router)
 router.include_router(customer_summaries.router)
 router.include_router(auto_replies.router)
+router.include_router(bookings.router)
 router.include_router(media.router)
 router.include_router(privacy.router)

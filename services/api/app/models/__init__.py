@@ -11,6 +11,16 @@ from app.models.auto_reply import (
     SkipReason,
 )
 from app.models.base import Base
+from app.models.booking import (
+    FULL_HOUSE,
+    FULL_HOUSE_ROOMS,
+    ROOM_CODES,
+    SOURCE_LABELS,
+    Booking,
+    BookingRoomNight,
+    BookingSource,
+    BookingStatus,
+)
 from app.models.customer_stage import (
     STAGE_LABELS,
     CustomerStage,
@@ -40,6 +50,14 @@ from app.models.webhook_log import (
 )
 
 __all__ = [
+    "FULL_HOUSE",
+    "FULL_HOUSE_ROOMS",
+    "ROOM_CODES",
+    "SOURCE_LABELS",
+    "Booking",
+    "BookingRoomNight",
+    "BookingSource",
+    "BookingStatus",
     "MEDIA_MESSAGE_TYPES",
     "STAGE_LABELS",
     "AutoReplySetting",
