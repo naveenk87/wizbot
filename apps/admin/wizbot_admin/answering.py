@@ -409,6 +409,7 @@ def build_messages(
     *,
     greeting: str = "",
     availability: Availability | None = None,
+    discount: str = "",
     customer_tokens: int = 300,
     tokenizer: Tokenizer | None = None,
 ) -> list[tuple[str, str]]:
@@ -418,7 +419,8 @@ def build_messages(
     no stage gives the system message exactly as before; no summary gives the human message
     exactly as before. A `greeting` adds the opening note after the stage section. An
     `availability` check (WIZ-47) adds the <availability> block after the <customer> block;
-    with none the human message is exactly as before."""
+    with none the human message is exactly as before. `discount` (WIZ-58: "first" or "again",
+    see discount_round) adds the discount note to that block when a price was quoted."""
     prompt = load_prompt()
     block = customer_block(
         CustomerSummary.coerce(customer), customer_tokens, tokenizer or ApproxTokenizer()
@@ -429,7 +431,7 @@ def build_messages(
     )
     if not sources:  # availability block or discount ask: nothing in the knowledge matched
         context = "(none)"
-    available = availability_block(availability)
+    available = availability_block(availability, discount=discount)
     user = (
         prompt["user"]
         .replace("{customer}", f"{block}\n\n" if block else "")
@@ -541,6 +543,19 @@ _DISCOUNT = re.compile(
 def asks_for_discount(question: str) -> bool:
     """Whether the guest is asking for a discount or a lower price (WIZ-56)."""
     return bool(_DISCOUNT.search(question or ""))
+
+
+def discount_round(question: str, history: Sequence[Any] | None = ()) -> str:
+    """WIZ-58 (Naveen): "" when the message doesn't ask for a discount, "first" for the first
+    ask (the block offers the total less 200, rounded down to 100), "again" when an earlier
+    customer turn in the history already asked (no lower price: we'll check with the team)."""
+    if not asks_for_discount(question):
+        return ""
+    earlier = [
+        t for t in history or () if getattr(t, "role", "") == "customer"
+        and asks_for_discount(str(getattr(t, "text", "") or ""))
+    ]
+    return "again" if earlier else "first"
 
 
 def _strip_no_answer(text: str) -> str:
@@ -658,9 +673,9 @@ def answer_question(
     # 2. Relevance cutoff: with nothing left, don't call the model (unless there is an
     #    availability block to answer from, or the guest asks for a discount).
     relevant = [r for r in results if r.get("score") is not None and r["score"] >= min_score]
-    discount = asks_for_discount(question)
+    discount = discount_round(question, history)
     if discount:
-        log.info("answer for business %s: discount asked", business_id)
+        log.info("answer for business %s: discount asked (%s)", business_id, discount)
     if not relevant and availability is None and not discount:
         scores = [r["score"] for r in results if r.get("score") is not None]
         return done(status="nothing_relevant", best_score=max(scores) if scores else None)
@@ -683,6 +698,7 @@ def answer_question(
         stage=stage,
         greeting=greeting,
         availability=availability,
+        discount=discount,
         customer_tokens=config.summary_tokens,
         tokenizer=tokenizer,
     )

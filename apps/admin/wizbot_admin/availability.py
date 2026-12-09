@@ -517,6 +517,17 @@ def quote(
     return total, False
 
 
+DISCOUNT_OFF = 200  # WIZ-58 (Naveen): a discount ask takes 200 off the total...
+PRICE_STEP = 100  # ...then rounds it down to the nearest 100
+
+
+def discounted_total(total: float) -> float:
+    """The total offered when the guest asks for a discount (WIZ-58): `total` minus
+    DISCOUNT_OFF, rounded down to a whole PRICE_STEP. 11,912 -> 11,712 -> 11,700."""
+    less = max(total - DISCOUNT_OFF, 0)
+    return float(int(less // PRICE_STEP) * PRICE_STEP)
+
+
 def money(amount: float, currency: str = "INR") -> str:
     """An amount for people: "5,192 INR", "5,192.50 INR"."""
     text = f"{amount:,.0f}" if float(amount).is_integer() else f"{amount:,.2f}"
@@ -784,7 +795,9 @@ def _size(unit: FreeUnit) -> str:
     return ""
 
 
-def _choice_lines(check: Availability, choice: Choice, nights: int) -> list[str]:
+def _choice_lines(
+    check: Availability, choice: Choice, nights: int, discount: str = ""
+) -> list[str]:
     lines: list[str] = []
     if choice.unmatched:
         lines.append(
@@ -828,6 +841,20 @@ def _choice_lines(check: Availability, choice: Choice, nights: int) -> list[str]
         lines.append(line)
     if len(choice.rooms) > 1 and choice.total is not None:
         lines.append(f"Total: {money(choice.total, choice.currency)}")
+    if discount == "again" and choice.total is not None:
+        lines.append(
+            "The guest is asking for a further discount after we already offered our lowest "
+            "total. Do not lower the price again: say this is the lowest we can go, but you "
+            "will check with the team and come back to them."
+        )
+    elif discount and choice.total is not None:
+        offer = money(discounted_total(choice.total), choice.currency)
+        lines.append(
+            f"The guest asked for a discount. The lowest we can offer is {offer} in total for "
+            f"the whole stay (instead of {money(choice.total, choice.currency)}). Offer exactly "
+            "this total as our best price. Do not change the room prices above, never go "
+            "lower, and never offer any other discount."
+        )
     if check.children:
         lines.append(
             "Children are not in these prices: use the context chunks for children's rules, "
@@ -865,13 +892,15 @@ def needs_for(stay_party: int | None, one_night_assumed: bool) -> tuple[str, ...
     return tuple(needs)
 
 
-def availability_block(check: Availability | None) -> str:
+def availability_block(check: Availability | None, discount: str = "") -> str:
     """The <availability> block for the answer prompt, or "" for no check. Unit names and
     links come from the admin's own config; nothing in it is guest text.
 
     WIZ-53: until the guest has chosen rooms the block lists the free rooms and their sizes
     with no prices; once they have, it gives each chosen room's adults and price and the
-    total."""
+    total. WIZ-58: with a quoted total, `discount` "first" (the guest's first discount ask)
+    adds the discounted total (discounted_total) to offer, and "again" (a further ask) says
+    not to go lower but to check with the team."""
     if check is None:
         return ""
     party = _party(check)
@@ -906,7 +935,7 @@ def availability_block(check: Availability | None) -> str:
         lines.append("Free for these dates (subject to confirmation on booking):")
         lines.extend(f"- {unit.name}{_size(unit)}" for unit in check.free)
         if check.choice is not None:
-            lines.extend(_choice_lines(check, check.choice, nights))
+            lines.extend(_choice_lines(check, check.choice, nights, discount))
         else:
             ask = (
                 "suggest which free rooms, alone or together, fit the party, then ask which "

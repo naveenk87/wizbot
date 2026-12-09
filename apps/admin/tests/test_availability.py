@@ -829,3 +829,58 @@ def test_availability_page_is_hidden_when_off(api):
     client, _ = _client(api, FakeLLM(), ExtractLLM(), availability_enabled=False)
     assert client.get("/availability").status_code == 404
     client.__exit__(None, None, None)
+
+
+# ----- WIZ-58: discounted total on a discount ask -----
+
+
+def test_discounted_total_takes_200_off_and_rounds_down():
+    assert av.discounted_total(11912) == 11700  # 11,712 -> 11,700
+    assert av.discounted_total(5720) == 5500  # 5,520 -> 5,500
+    assert av.discounted_total(5800) == 5600  # exactly 5,600 stays
+    assert av.discounted_total(150) == 0
+
+
+def _quoted():
+    return av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=5,
+                         chosen=["Room 1", "Room 2"])
+
+
+def test_a_first_discount_ask_offers_the_discounted_total_only():
+    block = av.availability_block(_quoted(), discount="first")
+    assert "The lowest we can offer is 11,700 INR in total" in block
+    assert "(instead of 11,912 INR)" in block
+    # the room prices stay exact
+    assert "- Room 1: 3 adults, 6,192 INR" in block and "- Room 2: 2 adults, 5,720 INR" in block
+
+
+def test_a_further_discount_ask_checks_with_the_team():
+    block = av.availability_block(_quoted(), discount="again")
+    assert "11,700" not in block
+    assert "check with the team and come back" in block
+
+
+def test_no_discount_line_without_an_ask_or_a_quote():
+    assert "discount" not in av.availability_block(_quoted())
+    unchosen = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    assert "discount" not in av.availability_block(unchosen, discount="first")
+
+
+def test_discount_round_counts_earlier_asks():
+    history = [ChatTurn("customer", "Room 1 and 2 please"),
+               ChatTurn("business", "Room 1: 6,192 INR, Room 2: 5,720 INR")]
+    assert ans.discount_round("Is wifi free?", history) == ""
+    assert ans.discount_round("Any discount?", history) == "first"
+    again = [*history, ChatTurn("customer", "Can you give a discount?"),
+             ChatTurn("business", "The lowest we can offer is 11,700 INR in total.")]
+    assert ans.discount_round("Please reduce the price a bit more", again) == "again"
+
+
+def test_a_discount_ask_sends_the_offer_to_the_model(app_db):
+    _, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    llm = FakeLLM(reply="The best we can do is 11,700 INR in total.")
+    answer = ans.answer_question(db, business_id, "Can you give a discount?",
+                                 retriever=pipeline, llm=llm, availability=_quoted())
+    assert answer.status == "answered"
+    assert "The lowest we can offer is 11,700 INR in total" in llm.prompt
