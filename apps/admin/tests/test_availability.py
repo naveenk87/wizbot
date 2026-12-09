@@ -400,7 +400,11 @@ def test_chosen_rooms_get_the_split_and_the_total():
     block = av.availability_block(check)
     assert "Party: 5 adults and 1 child" in block
     assert "The guest chose: Room 1, Room 2. Quote exactly this split and total" in block
-    assert "- Room 1: 3 adults, 6,192 INR, book at https://book.example.test/room-1" in block
+    assert ("- Room 1: 3 adults, 6,192 INR (includes 1 extra bed at 500 INR per bed per "
+            "night), book at https://book.example.test/room-1") in block
+    room2 = next(line for line in block.splitlines() if line.startswith("- Room 2:"))
+    assert "extra bed" not in room2  # no extra bed, no note
+    assert "the extra bed costs the amount shown per night" in block
     assert "- Room 2: 2 adults, 5,720 INR" in block
     assert "Total: 11,912 INR" in block
     assert "Children are not in these prices" in block
