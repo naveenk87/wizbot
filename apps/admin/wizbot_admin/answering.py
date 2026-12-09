@@ -640,8 +640,13 @@ def answer_question(
     )
     query = retrieval_query(question, turns, config.history_retrieval_turns)
     if availability is not None and availability.free and availability.choice is None:
-        # WIZ-53: the reply describes the free rooms, so search for them too.
+        # WIZ-53: the reply describes the free rooms, so search for them too. WIZ-60: it lists
+        # every free room, so fetch at least one chunk per room (plus two, within 1 to 10).
         query = f"{query} {' '.join(u.name for u in availability.free)}"
+        top_k = clamp_top_k(max(top_k, len(availability.free) + 2))
+    elif availability is not None and availability.choice and len(availability.choice.rooms) > 1:
+        # WIZ-60: several chosen rooms: search for them so the reply can see their floors.
+        query = f"{query} {' '.join(r.name for r in availability.choice.rooms)}"
     stage = normalise_stage(stage) if config.stages_enabled else None
     base = Answer(
         status="unavailable",

@@ -405,6 +405,10 @@ class ChosenRoom:
     adults: int
     total: float | None
     book_url: str | None = None
+    # WIZ-60 (Naveen): extra beds in this room (adults over adults_in_price) and the price
+    # of one extra bed per night; both are already in `total`.
+    extra_beds: int = 0
+    extra_bed_price: float | None = None
 
 
 CHOICE_STATUSES = ("quoted", "adults_needed", "too_many_adults", "not_free", "no_price")
@@ -757,12 +761,15 @@ def _choose(
     rooms = []
     for name, unit, count in zip(picked, feeds, split, strict=True):
         total, price_from = quote(unit, check_in, check_out, count)
+        included = int(_number(unit.get("adults_in_price")) or count)
         rooms.append(
             ChosenRoom(
                 name,
                 count,
                 None if price_from else total,
                 unit.get("book_url") or book_url,
+                extra_beds=max(count - included, 0),
+                extra_bed_price=_number(unit.get("extra_adult_price")),
             )
         )
     if any(r.total is None for r in rooms):
@@ -842,6 +849,21 @@ def _discount_lines(total: float, currency: str, discount: str) -> list[str]:
     return lines
 
 
+# WIZ-60 (Naveen): list every free room, never recommend one.
+FREE_ROOMS_LIST = (
+    "List every free room above, one short line each, with what sets it apart from the "
+    "context chunks: its floor and its main features or drawbacks (balcony, view, small room, "
+    "bed type and so on). Say once, in one line, what all the rooms have in common (such as "
+    "air conditioning, private bathroom, hot water), only as the context chunks state it, "
+    "instead of repeating it for each room. Do not recommend, suggest or single out any room, "
+    "and do not leave any free room out. Then {ask}."
+)
+DIFFERENT_FLOORS = (
+    "If the context chunks show these rooms are on different floors, tell the guest so "
+    "(for example, Room 1 is on the ground floor and Room 5 on the first floor)."
+)
+
+
 def _choice_lines(
     check: Availability, choice: Choice, nights: int, discount: str = ""
 ) -> list[str]:
@@ -883,11 +905,24 @@ def _choice_lines(
     for room in choice.rooms:
         line = f"- {room.name}: {room.adults} adult{'s' if room.adults != 1 else ''}, "
         line += f"{money(room.total or 0, choice.currency)}"
+        if room.extra_beds and room.extra_bed_price:
+            beds = f"{room.extra_beds} extra bed{'s' if room.extra_beds != 1 else ''}"
+            line += (
+                f" (includes {beds} at {money(room.extra_bed_price, choice.currency)} "
+                "per bed per night)"
+            )
         if room.book_url and not discount:
             line += f", book at {room.book_url}"
         lines.append(line)
     if len(choice.rooms) > 1 and choice.total is not None:
         lines.append(f"Total: {money(choice.total, choice.currency)}")
+    if any(r.extra_beds and r.extra_bed_price for r in choice.rooms):
+        lines.append(
+            "Tell the guest the extra bed costs the amount shown per night and is already "
+            "added to that room's price."
+        )
+    if len(choice.rooms) > 1:
+        lines.append(DIFFERENT_FLOORS)
     if discount and choice.total is not None:
         lines.extend(_discount_lines(choice.total, choice.currency, discount))
     if check.children:
@@ -975,16 +1010,15 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
             lines.extend(_choice_lines(check, check.choice, nights, discount))
         else:
             ask = (
-                "suggest which free rooms, alone or together, fit the party, then ask which "
-                "rooms they would like"
+                "ask which room or rooms they would like (more than one if the party needs it)"
                 if check.adults
                 else "ask how many adults and children are coming and which rooms they would like"
             )
             lines.append(
                 "The guest has not chosen rooms yet. Do not give any price: prices are given "
-                "once they choose. Describe each free room briefly from the context chunks so "
-                f"they can choose, then {ask}."
+                "once they choose."
             )
+            lines.append(FREE_ROOMS_LIST.format(ask=ask))
     else:
         lines.append("Nothing is free for these dates.")
         if check.book_url and not discount:

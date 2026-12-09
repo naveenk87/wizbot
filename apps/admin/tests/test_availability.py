@@ -400,7 +400,11 @@ def test_chosen_rooms_get_the_split_and_the_total():
     block = av.availability_block(check)
     assert "Party: 5 adults and 1 child" in block
     assert "The guest chose: Room 1, Room 2. Quote exactly this split and total" in block
-    assert "- Room 1: 3 adults, 6,192 INR, book at https://book.example.test/room-1" in block
+    assert ("- Room 1: 3 adults, 6,192 INR (includes 1 extra bed at 500 INR per bed per "
+            "night), book at https://book.example.test/room-1") in block
+    room2 = next(line for line in block.splitlines() if line.startswith("- Room 2:"))
+    assert "extra bed" not in room2  # no extra bed, no note
+    assert "the extra bed costs the amount shown per night" in block
     assert "- Room 2: 2 adults, 5,720 INR" in block
     assert "Total: 11,912 INR" in block
     assert "Children are not in these prices" in block
@@ -440,7 +444,8 @@ def test_a_follow_up_party_size_keeps_the_dates_and_suggests_rooms():
     assert check is not None and check.status == "free" and check.choice is None
     assert "Our rooms: Room 1, Room 2, Full House" in llm.prompt
     block = av.availability_block(check)
-    assert "suggest which free rooms, alone or together, fit the party" in block
+    assert "ask which room or rooms they would like" in block
+    assert "Do not recommend, suggest or single out any room" in block
     assert "INR" not in block
 
 
@@ -522,7 +527,9 @@ def test_the_block_lists_free_rooms_without_prices():
     assert "subject to confirmation on booking" in block
     assert "Party: 2 adults" in block
     assert "- Room 2 (up to 3 adults, with an extra bed for adults over 2)" in block
-    assert "Do not give any price" in block and "Describe each free room" in block
+    assert "Do not give any price" in block and "List every free room above" in block
+    assert "what all the rooms have in common" in block
+    assert "different floors" not in block
     assert "INR" not in block and "book.example.test" not in block
     assert "Not available: Room 1, Full House" in block
     assert "Calendar checked 2 minutes ago." in block
@@ -927,3 +934,27 @@ def test_a_later_question_after_a_discount_still_uses_the_relevance_cutoff(app_d
     answer = ans.answer_question(db, business_id, "Is there parking?", retriever=pipeline,
                                  llm=llm, history=history)
     assert answer.status == "nothing_relevant" and llm.calls == []
+
+
+# ----- WIZ-60: list every free room, flag different floors -----
+
+
+def test_several_chosen_rooms_get_the_different_floors_note():
+    block = av.availability_block(_quoted())
+    assert "on different floors, tell the guest so" in block
+    one = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2,
+                        chosen=["Room 1"])
+    assert "different floors" not in av.availability_block(one)
+
+
+def test_listing_free_rooms_fetches_a_chunk_per_room(app_db):
+    _, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    answer = ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline,
+                                 llm=FakeLLM(reply="Rooms."), availability=check, top_k=3)
+    assert answer.top_k == len(check.free) + 2
+    chosen = ans.answer_question(db, business_id, "Room 1 and 2", retriever=pipeline,
+                                 llm=FakeLLM(reply="ok"), availability=_quoted(), top_k=3)
+    assert chosen.top_k == 3
+    assert chosen.retrieval_query == "Room 1 and 2 Room 1 Room 2"
