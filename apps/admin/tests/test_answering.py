@@ -492,3 +492,38 @@ class TestLog:
         assert ans.rate_question(db, "other-business", row.id, "down") is None
         with pytest.raises(ValueError):
             ans.rate_question(db, business, row.id, "meh")
+
+
+class TestDiscount:
+    """WIZ-56 (Naveen): a discount ask gets "lowest price, we'll check with the team"."""
+
+    @pytest.mark.parametrize(
+        "text",
+        ["Can you give a discount?", "any discounts for 3 nights", "Is that your best price?",
+         "can you make it cheaper", "Please reduce the price", "what is your final rate",
+         "Any special offers?", "can we negotiate"],
+    )
+    def test_discount_asks_are_spotted(self, text):
+        assert ans.asks_for_discount(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["What is the price for Room 1?", "What do you offer for breakfast?", "Is wifi free?",
+         "What time is check-in?"],
+    )
+    def test_other_questions_are_not(self, text):
+        assert not ans.asks_for_discount(text)
+
+    def test_the_rule_is_in_the_prompt(self):
+        system = " ".join(ans.load_prompt()["system"].split())
+        assert "this is the lowest price we can offer" in system
+        assert "check with the team and come back" in system
+
+    def test_a_discount_ask_reaches_the_model_with_no_knowledge(self, app_db, pipeline):
+        _, business, db = app_db
+        llm = FakeLLM("I don't know. This is the lowest price we can offer, but I will check "
+                      "with the team and come back to you.")
+        answer = ask(db, business, pipeline, question="Can you give a discount?", llm=llm)
+        assert len(llm.calls) == 1
+        assert answer.status == "answered"
+        assert answer.text.startswith("This is the lowest price we can offer")

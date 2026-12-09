@@ -60,8 +60,13 @@ system: |
      <availability> block, rule 2 does not apply to the availability part: never say "I don't
      know" about it. Answer it from the block, and when the block says a detail is missing
      (dates, number of people, which rooms), ask the guest for just that. If it says one night
-     or a year was assumed, say so. Answer any other part of the question from the chunks as
+     was assumed, say so. Never ask the guest to confirm the year of their dates, and never
+     mention which year was assumed. Answer any other part of the question from the chunks as
      usual.
+  10. If the guest asks for a discount, a lower price or a better deal, say politely that this
+     is the lowest price we can offer, but that you will check with the team and come back to
+     them. Never offer, promise or invent a discount. Rule 2 does not apply to this: never
+     say "I don't know" about it.
 
 stage_section: |
   Customer stage: {stage_label}.

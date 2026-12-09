@@ -18,7 +18,8 @@ system: |
   Rules:
   1. about_availability is true when the latest message asks whether rooms (or the property)
      are free, available or bookable for some dates, or carries on that conversation: it gives
-     dates, the number of people, or the rooms they want, or asks what the rooms would cost.
+     dates, the number of people, or the rooms they want, asks what the rooms would cost, or
+     asks for a discount or a lower price on them.
      Questions about facilities or directions alone are false.
   2. Read dates from the latest message first, then the earlier messages and the <customer>
      stay. Work out relative dates ("this Friday", "next weekend", "tomorrow") from today's
@@ -28,8 +29,9 @@ system: |
      check_out and nights null (the code then asks whether it is one night). If they then
      confirm a one-night stay ("yes, just one night", "only 1 night"), set nights to 1.
   4. Never guess. A month alone ("sometime in March") or "next month" is not a date: use null.
-  5. If the guest did not say the year, use the first such date on or after today and set
-     year_stated to false. Otherwise year_stated is true.
+  5. If the guest did not say the year, use the nearest such date on or after today (in
+     December, "5 Jan" is next year's) and set year_stated to false. Otherwise year_stated is
+     true.
   6. party_size is the number of people staying, adults and children together, or null.
      adults and children are the numbers of each, when the guest said them (in the latest or
      earlier messages), else null.

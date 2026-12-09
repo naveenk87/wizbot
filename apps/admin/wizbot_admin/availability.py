@@ -291,12 +291,21 @@ def _whole(value: Any, low: int, high: int) -> int | None:
     return number if low <= number <= high and number == value else None
 
 
+def _next_year(day: date) -> date:
+    """The same day a year later (29 February becomes 28 February)."""
+    try:
+        return day.replace(year=day.year + 1)
+    except ValueError:
+        return day.replace(year=day.year + 1, day=28)
+
+
 def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> StayRequest:
     """The model's JSON as a checked StayRequest.
 
     Check-out comes from check_out, else check_in + nights, else (WIZ-51: one date, as in
-    "availability on 15th Dec") check_in + 1 night, flagged one_night_assumed. Dates are dropped (so the guest is
-    asked) when check-in is in the past or more than HORIZON_DAYS ahead, check-out isn't after
+    "availability on 15th Dec") check_in + 1 night, flagged one_night_assumed. With no year
+    given (year_stated false), a past date moves on a year (WIZ-56: the nearest upcoming
+    one, never asked about). Dates are dropped (so the guest is asked) when check-in is in the past or more than HORIZON_DAYS ahead, check-out isn't after
     check-in, or the stay is longer than `max_nights`.
     """
     about = bool(data.get("about_availability"))
@@ -316,6 +325,9 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
     elif check_in and not check_out:
         check_out, one_night = check_in + timedelta(days=1), True
     year_assumed = not bool(data.get("year_stated", True))
+    if year_assumed and check_in and check_out and check_in < today:
+        # WIZ-56 (Naveen): no year given means the nearest upcoming one, never a past date.
+        check_in, check_out = _next_year(check_in), _next_year(check_out)
     base = StayRequest(
         about, party_size=party, adults=adults, children=children, rooms=rooms[:10]
     )
@@ -882,11 +894,6 @@ def availability_block(check: Availability | None) -> str:
         lines.append(
             "The guest gave one date, so one night was assumed: say these results are for one "
             "night and offer to check a longer stay."
-        )
-    if check.year_assumed:
-        lines.append(
-            f"The guest did not say the year; {check.check_in.year} was assumed. Say which "
-            "year you mean."
         )
     if party:
         lines.append(f"Party: {party}")

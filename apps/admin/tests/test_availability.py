@@ -458,6 +458,31 @@ def test_the_retrieval_query_names_the_free_rooms(app_db):
     assert answer.retrieval_query == "Room 1"
 
 
+def test_a_past_date_with_no_year_moves_to_next_year():
+    # WIZ-56: "5 Jan" asked on 9 Dec is next January, even if the model said this one.
+    stay = av.resolve_stay(
+        {"about_availability": True, "check_in": "2026-01-05", "check_out": "2026-01-07",
+         "year_stated": False},
+        TODAY,
+    )
+    assert (stay.check_in, stay.check_out, stay.year_assumed) == (
+        date(2027, 1, 5), date(2027, 1, 7), True)
+    stated = av.resolve_stay(
+        {"about_availability": True, "check_in": "2026-01-05", "check_out": "2026-01-07",
+         "year_stated": True},
+        TODAY,
+    )
+    assert stated.check_in is None and stated.detail == "check-in in the past"
+    assert av._next_year(date(2028, 2, 29)) == date(2029, 2, 28)
+
+
+def test_the_prompts_never_ask_about_the_year():
+    answer = ans.load_prompt()["system"]
+    assert "a year was assumed" not in answer
+    assert "Never ask the guest to confirm the year" in answer
+    assert "nearest such date on or after today" in av.load_prompt()["system"]
+
+
 def test_money():
     assert av.money(5192) == "5,192 INR"
     assert av.money(15928.5) == "15,928.50 INR"
@@ -493,7 +518,7 @@ def test_the_block_lists_free_rooms_without_prices():
     block = av.availability_block(check)
     assert block.startswith("<availability>") and block.endswith("</availability>")
     assert "check-in Sat 12 Dec 2026, check-out Mon 14 Dec 2026 (2 nights)" in block
-    assert "2026 was assumed" in block
+    assert "assumed" not in block and "year" not in block  # WIZ-56: never ask about the year
     assert "subject to confirmation on booking" in block
     assert "Party: 2 adults" in block
     assert "- Room 2 (up to 3 adults, with an extra bed for adults over 2)" in block
