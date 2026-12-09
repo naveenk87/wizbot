@@ -216,11 +216,19 @@ class LangChainChatModel:
             return
         try:
             gave_up = any(c.gave_up for c in call.captures)
-            call.finish("late" if gave_up else ("error" if error else "ok"))
-            if error is not None:
-                call.error = str(error)
             if message is not None:
                 _read_reply(call, message)
+            if gave_up:
+                status = "late"
+            elif error is not None:
+                status = "error"
+            elif call_log.is_length_stop(call.stop_reason):
+                status = "max_tokens"
+            else:
+                status = "ok"
+            call.finish(status)
+            if error is not None:
+                call.error = str(error)
             self.recorder.record(call)
         except Exception as exc:  # noqa: BLE001 - the log must never break a reply
             log.warning("llm call log: could not record a call (%s)", type(exc).__name__)

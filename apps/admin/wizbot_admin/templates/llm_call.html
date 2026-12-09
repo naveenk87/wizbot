@@ -52,6 +52,10 @@
   {% endif %}
 
   <h2>Response</h2>
+  {% if call.status == "max_tokens" %}
+  {% set limit = (call.request_params or {}).get("max_tokens") or (call.request_params or {}).get("num_predict") %}
+  <p class="alert alert-warn">The model stopped because it reached its output token limit{% if limit %} ({{ "{:,}".format(limit) if limit is number else limit }} tokens){% endif %}, so this reply is cut off. Raise <code>max_tokens</code> for the <span class="mono">{{ call.model_task or "model" }}</span> task, or ask for a shorter answer in the prompt.</p>
+  {% endif %}
   {% if call.response_text is not none %}
   <pre class="prompt-text response-text">{{ call.response_text }}</pre>
   {% elif call.status == "timeout" %}

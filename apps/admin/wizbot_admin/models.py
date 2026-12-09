@@ -223,7 +223,7 @@ class LLMCall(Base):
     cache_read_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cache_write_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     estimated_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
-    status: Mapped[str] = mapped_column(String(16), index=True)  # ok | error | timeout | late
+    status: Mapped[str] = mapped_column(String(16), index=True)  # ok | max_tokens | error | timeout | late
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     conversation_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     contact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

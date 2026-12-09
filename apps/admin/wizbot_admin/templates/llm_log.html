@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_llm_macros.html" import when, status_chip, duration, tokens, cost, source_label, local_time_script %}
+{% from "_llm_macros.html" import when, status_chip, status_label, duration, tokens, cost, source_label, local_time_script %}
 {% block title %}LLM calls · WizBot admin{% endblock %}
 {% block main_class %}page page-wide{% endblock %}
 {% block content %}
@@ -40,7 +40,7 @@
     <label>Status
       <select name="status">
         <option value="">Any</option>
-        {% for s in statuses %}<option value="{{ s }}" {{ 'selected' if filters.status == s }}>{{ s }}</option>{% endfor %}
+        {% for s in statuses %}<option value="{{ s }}" {{ 'selected' if filters.status == s }}>{{ status_label(s) }}</option>{% endfor %}
       </select>
     </label>
     {% if operator %}
@@ -73,6 +73,7 @@
     <div><dt>Latency p50 / p95</dt><dd>{{ duration(t.p50_ms) }} / {{ duration(t.p95_ms) }}</dd></div>
     <div><dt>Errors</dt><dd class="{{ 'bad' if t.errors }}">{{ t.errors }}</dd></div>
     <div><dt>Timeouts</dt><dd class="{{ 'bad' if t.timeouts }}">{{ t.timeouts }}</dd></div>
+    <div><dt>Hit max tokens</dt><dd class="{{ 'warn' if t.max_tokens }}">{{ t.max_tokens }}</dd></div>
   </dl>
 
   {% if not result["items"] %}

@@ -57,7 +57,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("wizbot_admin.llm_log")
 
-STATUSES = ("ok", "error", "timeout", "late")
+STATUSES = ("ok", "max_tokens", "error", "timeout", "late")
 TASKS = ("answer", "chat_reply", "summarise")
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
@@ -475,6 +475,7 @@ class LLMCallReader:
                     func.sum(c.estimated_cost_usd),
                     func.sum(case((c.status == "error", 1), else_=0)),
                     func.sum(case((c.status.in_(("timeout", "late")), 1), else_=0)),
+                    func.sum(case((c.status == "max_tokens", 1), else_=0)),
                 ).where(*where)
             ).one()
             durations = sorted(
@@ -516,6 +517,7 @@ class LLMCallReader:
                 "estimated_cost_usd": round(float(totals_row[3] or 0), 6),
                 "errors": int(totals_row[4] or 0),
                 "timeouts": int(totals_row[5] or 0),
+                "max_tokens": int(totals_row[6] or 0),
                 "p50_ms": _percentile(durations, 0.5),
                 "p95_ms": _percentile(durations, 0.95),
             },

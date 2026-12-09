@@ -4,8 +4,12 @@
 {%- if value -%}<time class="local-time" datetime="{{ value }}">{{ value[:10] }} {{ value[11:19] }} UTC</time>{%- else -%}<span class="muted">–</span>{%- endif -%}
 {%- endmacro %}
 
+{% macro status_label(value) -%}
+{{ {"max_tokens": "max tokens"}.get(value, value) }}
+{%- endmacro %}
+
 {% macro status_chip(value) -%}
-<span class="chip chip-llm-{{ value }}">{{ value }}</span>
+<span class="chip chip-llm-{{ value | replace('_', '-') }}"{% if value == "max_tokens" %} title="The reply stopped at the max_tokens limit and is cut off"{% endif %}>{{ status_label(value) }}</span>
 {%- endmacro %}
 
 {% macro duration(ms) -%}
