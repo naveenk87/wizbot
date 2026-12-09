@@ -300,3 +300,11 @@ def test_rate_limiter_window_expires():
 
 def test_health_is_public(client):
     assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_dashboard_has_no_connect_whatsapp_option(client, signup):
+    """WIZ-57: the "Connect WhatsApp" placeholder is gone from the dashboard."""
+    signup()
+    html = client.get("/").text
+    assert '<a class="todo-title" href="/chats">Chats</a>' in html
+    assert "Connect WhatsApp" not in html
