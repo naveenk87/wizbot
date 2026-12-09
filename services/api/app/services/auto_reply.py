@@ -7,7 +7,9 @@ Purpose:
     LOCKED (so two API tasks never answer the same message), and for each one:
 
     1. Skips it, recording why, when auto-replies are off for the business (or globally),
-       paused for the conversation, the message has no text (image, audio, ...), it is older
+       paused for the conversation, the message has no text (image, audio, ...; WIZ-59: except
+       a likely deposit screenshot after a discount offer, which gets
+       AUTO_REPLY_DEPOSIT_ACK_TEXT without an admin call, see _expects_deposit), it is older
        than AUTO_REPLY_MAX_AGE_SECONDS, a newer text message in the same chat has a job (that
        job answers the whole burst), or the chat had AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR
        replies in the last hour.
@@ -58,6 +60,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -99,7 +102,23 @@ MAX_BURST_MESSAGES = 10
 MAX_QUESTION_CHARS = 4000
 # Answer statuses whose reply_text is sent (greeted: the welcome line alone, WIZ-42), and those
 # that send the fallback straight away; anything else is retried first.
-REPLY_STATUSES = ("answered", "greeted")
+REPLY_STATUSES = ("answered", "greeted", "deposit_ack")
+# WIZ-59 (Naveen): after a discount offer the guest pays a deposit by transfer and sends a
+# screenshot. An image or document then gets AUTO_REPLY_DEPOSIT_ACK_TEXT (no admin call), once
+# per discount ask, when the chat had a customer discount ask in the last DEPOSIT_WINDOW that
+# we answered before the screenshot. The pattern matches the admin's
+# wizbot_admin.answering.asks_for_discount (WIZ-56): keep the two in step.
+DEPOSIT_ACK_STATUS = "deposit_ack"
+DEPOSIT_PROOF_TYPES = (StoredMessageType.IMAGE, StoredMessageType.DOCUMENT)
+DEPOSIT_WINDOW = timedelta(days=7)
+_DISCOUNT = re.compile(
+    r"\b(?:discount\w*|cheaper|concessions?|negotiat\w*|bargain\w*|"
+    r"(?:any|special|best)\s+(?:offers?|deals?)|"
+    r"(?:best|better|final|last|lowest|lower|reduced?|less|lesser)\s+(?:the\s+)?"
+    r"(?:price|rate|tariff)s?|"
+    r"(?:reduce|lower|bring\s+down)\s+(?:the\s+|your\s+)?(?:price|rate|tariff|cost)s?)\b",
+    re.I,
+)
 # availability_unconfirmed (WIZ-47): the guest asked about dates while the MeruSync data was
 # missing or stale, so the fallback ("we'll get back to you shortly") goes out.
 FALLBACK_STATUSES = ("no_answer", "nothing_relevant", "availability_unconfirmed")
@@ -123,6 +142,9 @@ class AutoReplyConfig:
         "Thanks for your message. I'll check with the team and get back to you shortly."
     )
     fallback_cooldown_minutes: int = 60
+    deposit_ack_text: str = (
+        "Thank you for sending the transfer. The team will block the room and confirm shortly."
+    )
     poll_interval_seconds: float = 1.0
     lease_seconds: int = 120
     retry_backoff_seconds: float = RETRY_BACKOFF_SECONDS
@@ -142,6 +164,7 @@ class AutoReplyConfig:
             max_per_conversation_per_hour=settings.auto_reply_max_per_conversation_per_hour,
             fallback_text=settings.auto_reply_fallback_text,
             fallback_cooldown_minutes=settings.auto_reply_fallback_cooldown_minutes,
+            deposit_ack_text=settings.auto_reply_deposit_ack_text,
             poll_interval_seconds=settings.auto_reply_poll_interval_seconds,
             lease_seconds=settings.auto_reply_lease_seconds,
             stages_enabled=settings.customer_stages_enabled,
@@ -283,6 +306,8 @@ class _Work:
     message_id: uuid.UUID
     burst: list[Message]
     body: dict[str, Any]
+    # WIZ-59: a deposit screenshot gets this fixed answer instead of an admin call.
+    fixed_answer: AdminAnswer | None = None
 
 
 class ReplyWorker:
@@ -369,12 +394,13 @@ class ReplyWorker:
             "burst_size": len(work.burst),
             "attempt": attempts,
         }
-        answer: AdminAnswer | None = None
+        answer: AdminAnswer | None = work.fixed_answer
         error = ""
-        try:
-            answer = await self.admin.reply(work.body)
-        except AdminUnavailable as exc:
-            error = f"admin: {exc}"
+        if answer is None:
+            try:
+                answer = await self.admin.reply(work.body)
+            except AdminUnavailable as exc:
+                error = f"admin: {exc}"
         status = answer.status if answer else "unavailable"
         logger.info(
             "auto-reply answer received",
@@ -430,6 +456,20 @@ class ReplyWorker:
             if reason is not None:
                 await self._finish(session, job, ReplyJobStatus.SKIPPED, skip_reason=reason)
                 return None
+            if not is_answerable(message):  # passed the filters: a deposit screenshot (WIZ-59)
+                return _Work(
+                    job_id=job.id,
+                    attempts=attempts,
+                    business_id=job.business_id,
+                    conversation_id=job.conversation_id,
+                    contact_id=job.contact_id,
+                    message_id=job.message_id,
+                    burst=[message],
+                    body={},
+                    fixed_answer=AdminAnswer(
+                        status=DEPOSIT_ACK_STATUS, reply_text=self.config.deposit_ack_text
+                    ),
+                )
             burst = await self._burst(session, job, message, now)
             body = await self._body(session, job, burst)
             return _Work(
@@ -476,7 +516,9 @@ class ReplyWorker:
         reason = await self._switch_reason(session, job)
         if reason is not None:
             return reason
-        if not is_answerable(message):
+        if not is_answerable(message) and not await self._expects_deposit(
+            session, job, message, now
+        ):
             return SkipReason.UNSUPPORTED_TYPE
         if (now - utc(message.sent_at)).total_seconds() > self.config.max_age_seconds:
             return SkipReason.STALE
@@ -493,6 +535,54 @@ class ReplyWorker:
         if (sent_last_hour or 0) >= self.config.max_per_conversation_per_hour:
             return SkipReason.RATE_LIMITED
         return None
+
+    async def _expects_deposit(
+        self, session: AsyncSession, job: ReplyJob, message: Message, now: datetime
+    ) -> bool:
+        """WIZ-59: whether this image or document is likely the deposit screenshot: the
+        customer asked for a discount in the last DEPOSIT_WINDOW, we replied after that ask
+        and before this message, and no deposit acknowledgement went out since the ask."""
+        if message.type not in DEPOSIT_PROOF_TYPES:
+            return False
+        texts = (
+            await session.execute(
+                select(Message.text_body, Message.sent_at)
+                .where(
+                    Message.business_id == job.business_id,
+                    Message.conversation_id == job.conversation_id,
+                    Message.direction == MessageDirection.INBOUND,
+                    Message.type.in_(ANSWERABLE_TYPES),
+                    Message.sent_at >= now - DEPOSIT_WINDOW,
+                    Message.sent_at <= message.sent_at,
+                )
+                .order_by(Message.sent_at.desc())
+                .limit(50)
+            )
+        ).all()
+        asked_at = next((at for text, at in texts if _DISCOUNT.search(text or "")), None)
+        if asked_at is None:
+            return False
+        replied = await session.scalar(
+            select(func.count(Message.id)).where(
+                Message.business_id == job.business_id,
+                Message.conversation_id == job.conversation_id,
+                Message.direction == MessageDirection.OUTBOUND,
+                Message.sent_at > asked_at,
+                Message.sent_at <= message.sent_at,
+            )
+        )
+        if not replied:
+            return False
+        acked = await session.scalar(
+            select(func.count(ReplyJob.id)).where(
+                ReplyJob.business_id == job.business_id,
+                ReplyJob.conversation_id == job.conversation_id,
+                ReplyJob.answer_status == DEPOSIT_ACK_STATUS,
+                ReplyJob.outbound_message_id.is_not(None),
+                ReplyJob.finished_at >= asked_at,
+            )
+        )
+        return not acked
 
     async def _has_newer_text_job(
         self, session: AsyncSession, job: ReplyJob, message: Message
@@ -739,7 +829,8 @@ class ReplyWorker:
             await self._finish(
                 session, job, final, error=job.error if final == ReplyJobStatus.FAILED else None
             )
-        await self._refresh_summary(work)
+        if work.fixed_answer is None:
+            await self._refresh_summary(work)
 
     async def _fallback_cooling_down(self, session: AsyncSession, job: ReplyJob) -> bool:
         """Whether the chat got the fallback within AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES."""

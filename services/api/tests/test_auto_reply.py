@@ -33,6 +33,7 @@ from app.models import (
     CustomerSummary,
     Message,
     MessageDirection,
+    MessageStatus,
     ReplyJob,
     ReplyJobStatus,
     ReplyKind,
@@ -345,6 +346,77 @@ async def test_an_image_after_a_question_does_not_swallow_it(sessionmaker):
         (ReplyJobStatus.SKIPPED, SkipReason.UNSUPPORTED_TYPE),
     ]
     assert admin.bodies[0]["question"] == "Parking?"
+
+
+# ----- WIZ-59: deposit screenshot after a discount offer -----
+
+IMAGE = StoredMessageType.IMAGE
+OUT = MessageDirection.OUTBOUND
+
+
+async def test_a_screenshot_after_a_discount_offer_gets_the_fixed_reply(sessionmaker):
+    await chat(
+        sessionmaker,
+        [
+            Msg(0, "Can you give a discount?"),
+            Msg(1, "11,700 INR total", direction=OUT),
+            Msg(2, None, type=IMAGE),
+        ],
+    )
+    worker, admin, sender, _ = worker_for(sessionmaker)
+
+    await worker.run_once()
+
+    _, image_job = await jobs(sessionmaker)
+    assert (image_job.status, image_job.answer_status) == (ReplyJobStatus.SENT, "deposit_ack")
+    assert image_job.reply_kind == ReplyKind.ANSWER
+    assert sender.sent[-1].text == CONFIG.deposit_ack_text
+    assert len(admin.bodies) == 1  # only the text message went to the admin
+    assert len(admin.refreshes) == 1  # no summary refresh for the fixed reply
+
+
+async def test_a_second_screenshot_is_not_acknowledged_again(sessionmaker):
+    conversation, _, _ = await chat(
+        sessionmaker,
+        [Msg(0, "Any discount?"), Msg(1, "11,700 INR", direction=OUT), Msg(2, None, type=IMAGE)],
+    )
+    worker, _, sender, clock = worker_for(sessionmaker)
+    await worker.run_once()
+    async with sessionmaker() as session:
+        row = Message(
+            business_id="shop",
+            conversation_id=conversation.id,
+            direction=MessageDirection.INBOUND,
+            wa_message_id="wamid.img2",
+            type=IMAGE,
+            raw_payload={},
+            sent_at=clock() + timedelta(minutes=1),
+            status=MessageStatus.RECEIVED,
+        )
+        session.add(row)
+        await session.flush()
+        await add_job(session, row, conversation.contact_id, row.sent_at + timedelta(seconds=5))
+        await session.commit()
+    clock.now += timedelta(minutes=2)
+    sent_before = len(sender.sent)
+
+    await worker.run_once()
+
+    latest = (await jobs(sessionmaker))[-1]
+    assert (latest.status, latest.skip_reason) == (
+        ReplyJobStatus.SKIPPED,
+        SkipReason.UNSUPPORTED_TYPE,
+    )
+    assert len(sender.sent) == sent_before
+
+
+async def test_an_image_right_after_the_ask_is_not_a_deposit(sessionmaker):
+    await chat(sessionmaker, [Msg(0, "Any discount?"), Msg(1, None, type=IMAGE)])
+    worker, _, sender, _ = worker_for(sessionmaker)
+    await worker.run_once()
+    _, image_job = await jobs(sessionmaker)
+    assert image_job.skip_reason == SkipReason.UNSUPPORTED_TYPE
+    assert all(r.text != CONFIG.deposit_ack_text for r in sender.sent)
 
 
 # ----- Context -----
