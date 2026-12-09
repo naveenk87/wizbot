@@ -856,8 +856,9 @@ def test_a_first_discount_ask_offers_the_discounted_total_only():
 
 def test_a_further_discount_ask_checks_with_the_team():
     block = av.availability_block(_quoted(), discount="again")
-    assert "11,700" not in block
+    assert "Do not lower the price again" in block
     assert "check with the team and come back" in block
+    assert "The lowest we can offer is" not in block  # no new offer
 
 
 def test_no_discount_line_without_an_ask_or_a_quote():
@@ -870,6 +871,8 @@ def test_discount_round_counts_earlier_asks():
     history = [ChatTurn("customer", "Room 1 and 2 please"),
                ChatTurn("business", "Room 1: 6,192 INR, Room 2: 5,720 INR")]
     assert ans.discount_round("Is wifi free?", history) == ""
+    assert ans.discount_round("ok book it", [*history, ChatTurn("customer", "discount?")]) == (
+        "given")
     assert ans.discount_round("Any discount?", history) == "first"
     again = [*history, ChatTurn("customer", "Can you give a discount?"),
              ChatTurn("business", "The lowest we can offer is 11,700 INR in total.")]
@@ -884,3 +887,43 @@ def test_a_discount_ask_sends_the_offer_to_the_model(app_db):
                                  retriever=pipeline, llm=llm, availability=_quoted())
     assert answer.status == "answered"
     assert "The lowest we can offer is 11,700 INR in total" in llm.prompt
+
+
+# ----- WIZ-59: discounted rate by deposit, no Book Now link -----
+
+
+def test_deposit_is_20_percent_rounded_up_to_500():
+    assert av.deposit_for(11700) == 2500  # 2,340 -> 2,500
+    assert av.deposit_for(5000) == 1000  # exactly 1,000 stays
+    assert av.deposit_for(5100) == 1500  # 1,020 -> 1,500
+    assert av.deposit_for(1000) == 500
+
+
+@pytest.mark.parametrize("discount", ["first", "again", "given"])
+def test_after_a_discount_there_is_no_book_now_link_and_a_deposit(discount):
+    block = av.availability_block(_quoted(), discount=discount)
+    assert "book.example.test" not in block and ", book at" not in block
+    assert "never give any booking link" in block
+    assert "transfers a deposit of 2,500 INR and sends us a screenshot" in block
+    assert "only if the context chunks state them" in block
+
+
+def test_a_later_reply_keeps_the_discounted_total():
+    block = av.availability_block(_quoted(), discount="given")
+    assert "We already offered the guest a discounted total of 11,700 INR" in block
+    assert "The lowest we can offer is" not in block
+
+
+def test_without_a_discount_the_link_stays():
+    block = av.availability_block(_quoted())
+    assert "book at https://book.example.test/room-1" in block and "deposit" not in block
+
+
+def test_a_later_question_after_a_discount_still_uses_the_relevance_cutoff(app_db):
+    _, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    llm = FakeLLM()
+    history = [ChatTurn("customer", "Any discount?"), ChatTurn("business", "11,700 INR.")]
+    answer = ans.answer_question(db, business_id, "Is there parking?", retriever=pipeline,
+                                 llm=llm, history=history)
+    assert answer.status == "nothing_relevant" and llm.calls == []

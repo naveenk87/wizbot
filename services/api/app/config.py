@@ -150,6 +150,10 @@ class Settings(BaseSettings):
         "Thanks for your message. I'll check with the team and get back to you shortly."
     )
     auto_reply_fallback_cooldown_minutes: int = 60
+    # WIZ-59: the reply to a transfer screenshot sent after a discount offer.
+    auto_reply_deposit_ack_text: str = (
+        "Thank you for sending the transfer. The team will block the room and confirm shortly."
+    )
     auto_reply_poll_interval_seconds: float = 1.0
     # A running job whose worker went away is retried after this long.
     auto_reply_lease_seconds: int = 120

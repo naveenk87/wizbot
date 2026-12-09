@@ -419,8 +419,9 @@ def build_messages(
     no stage gives the system message exactly as before; no summary gives the human message
     exactly as before. A `greeting` adds the opening note after the stage section. An
     `availability` check (WIZ-47) adds the <availability> block after the <customer> block;
-    with none the human message is exactly as before. `discount` (WIZ-58: "first" or "again",
-    see discount_round) adds the discount note to that block when a price was quoted."""
+    with none the human message is exactly as before. `discount` (WIZ-58/59: "first", "again" or
+    "given", see discount_round) adds the discount and deposit notes to that block and drops
+    the Book Now links when a price was quoted."""
     prompt = load_prompt()
     block = customer_block(
         CustomerSummary.coerce(customer), customer_tokens, tokenizer or ApproxTokenizer()
@@ -548,13 +549,16 @@ def asks_for_discount(question: str) -> bool:
 def discount_round(question: str, history: Sequence[Any] | None = ()) -> str:
     """WIZ-58 (Naveen): "" when the message doesn't ask for a discount, "first" for the first
     ask (the block offers the total less 200, rounded down to 100), "again" when an earlier
-    customer turn in the history already asked (no lower price: we'll check with the team)."""
-    if not asks_for_discount(question):
-        return ""
-    earlier = [
-        t for t in history or () if getattr(t, "role", "") == "customer"
+    customer turn in the history already asked (no lower price: we'll check with the team).
+    WIZ-59: "given" when this message doesn't ask but an earlier one did, so later replies
+    keep the discounted total and the deposit and never show the Book Now link."""
+    earlier = any(
+        getattr(t, "role", "") == "customer"
         and asks_for_discount(str(getattr(t, "text", "") or ""))
-    ]
+        for t in history or ()
+    )
+    if not asks_for_discount(question):
+        return "given" if earlier else ""
     return "again" if earlier else "first"
 
 
@@ -674,9 +678,10 @@ def answer_question(
     #    availability block to answer from, or the guest asks for a discount).
     relevant = [r for r in results if r.get("score") is not None and r["score"] >= min_score]
     discount = discount_round(question, history)
-    if discount:
+    asked = discount in ("first", "again")
+    if asked:
         log.info("answer for business %s: discount asked (%s)", business_id, discount)
-    if not relevant and availability is None and not discount:
+    if not relevant and availability is None and not asked:
         scores = [r["score"] for r in results if r.get("score") is not None]
         return done(status="nothing_relevant", best_score=max(scores) if scores else None)
 
@@ -715,7 +720,7 @@ def answer_question(
 
     # 6. The result: status, text and which sources were cited.
     text = _THINK.sub("", reply or "").strip()
-    if availability is not None or discount:
+    if availability is not None or asked:
         # WIZ-51: an availability reply never opens with "I don't know"; what follows it (the
         # free rooms, or a question for the missing details) is the answer. WIZ-56: nor does
         # a discount reply.
