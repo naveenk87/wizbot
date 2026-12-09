@@ -427,7 +427,7 @@ def build_messages(
         f'<chunk n="{s.number}" source="{_label(s)}">\n{_clean(s.text.strip())}\n</chunk>'
         for s in sources
     )
-    if not sources:  # only with an availability block: nothing in the knowledge matched
+    if not sources:  # availability block or discount ask: nothing in the knowledge matched
         context = "(none)"
     available = availability_block(availability)
     user = (
@@ -524,6 +524,23 @@ def _pack(results: list[dict], top_k: int, budget: int, tokenizer: Tokenizer) ->
 
 
 _LEADING_NO_ANSWER = re.compile(r"^\s*i\s+(?:don'?t|do\s+not)\s+know[.!,:;]*\s*", re.I)
+
+
+# WIZ-56 (Naveen): a guest asking for a discount gets "this is the lowest price we can offer,
+# but we'll check with the team" (answer_prompt.yaml rule 10), even when nothing in the
+# knowledge matches, so these skip the relevance cutoff and never open with "I don't know".
+_DISCOUNT = re.compile(
+    r"\b(?:discount\w*|cheaper|concessions?|negotiat\w*|bargain\w*|"
+    r"(?:any|special|best)\s+(?:offers?|deals?)|"
+    r"(?:best|better|final|last|lowest|lower|reduced?|less|lesser)\s+(?:the\s+)?(?:price|rate|tariff)s?|"
+    r"(?:reduce|lower|bring\s+down)\s+(?:the\s+|your\s+)?(?:price|rate|tariff|cost)s?)\b",
+    re.I,
+)
+
+
+def asks_for_discount(question: str) -> bool:
+    """Whether the guest is asking for a discount or a lower price (WIZ-56)."""
+    return bool(_DISCOUNT.search(question or ""))
 
 
 def _strip_no_answer(text: str) -> str:
@@ -639,9 +656,12 @@ def answer_question(
         return done(status="unavailable", detail=f"search: {exc}")
 
     # 2. Relevance cutoff: with nothing left, don't call the model (unless there is an
-    #    availability block to answer from).
+    #    availability block to answer from, or the guest asks for a discount).
     relevant = [r for r in results if r.get("score") is not None and r["score"] >= min_score]
-    if not relevant and availability is None:
+    discount = asks_for_discount(question)
+    if discount:
+        log.info("answer for business %s: discount asked", business_id)
+    if not relevant and availability is None and not discount:
         scores = [r["score"] for r in results if r.get("score") is not None]
         return done(status="nothing_relevant", best_score=max(scores) if scores else None)
 
@@ -679,9 +699,10 @@ def answer_question(
 
     # 6. The result: status, text and which sources were cited.
     text = _THINK.sub("", reply or "").strip()
-    if availability is not None:
+    if availability is not None or discount:
         # WIZ-51: an availability reply never opens with "I don't know"; what follows it (the
-        # free rooms, or a question for the missing details) is the answer.
+        # free rooms, or a question for the missing details) is the answer. WIZ-56: nor does
+        # a discount reply.
         rest = _strip_no_answer(text)
         if rest and rest != text.replace("’", "'").strip():
             text = rest

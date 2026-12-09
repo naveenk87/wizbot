@@ -392,17 +392,17 @@ def test_chosen_rooms_get_the_split_and_the_total():
     choice = check.choice
     assert choice.status == "quoted"
     assert [(r.name, r.adults, r.total) for r in choice.rooms] == [
-        ("Room 1", 3, 2596 * 2 + 500 * 2),
-        ("Room 2", 2, 2860 * 2),
+        ("Room 1", 3, 6100),  # 2596 * 2 + 500 * 2 = 6,192, rounded down (WIZ-56)
+        ("Room 2", 2, 5700),  # 2860 * 2 = 5,720
     ]
-    assert choice.total == 6192 + 5720
-    assert check.to_json()["choice"]["total"] == 11912
+    assert choice.total == 6100 + 5700  # the sum of the rounded prices, so the split adds up
+    assert check.to_json()["choice"]["total"] == 11800
     block = av.availability_block(check)
     assert "Party: 5 adults and 1 child" in block
     assert "The guest chose: Room 1, Room 2. Quote exactly this split and total" in block
-    assert "- Room 1: 3 adults, 6,192 INR, book at https://book.example.test/room-1" in block
-    assert "- Room 2: 2 adults, 5,720 INR" in block
-    assert "Total: 11,912 INR" in block
+    assert "- Room 1: 3 adults, 6,100 INR, book at https://book.example.test/room-1" in block
+    assert "- Room 2: 2 adults, 5,700 INR" in block
+    assert "Total: 11,800 INR" in block
     assert "Children are not in these prices" in block
 
 
@@ -458,6 +458,43 @@ def test_the_retrieval_query_names_the_free_rooms(app_db):
     assert answer.retrieval_query == "Room 1"
 
 
+def test_prices_round_down_to_the_nearest_100():
+    assert av.round_down(5192) == 5100
+    assert av.round_down(5100) == 5100
+    assert av.round_down(5199.99) == 5100
+    assert av.round_down(99) == 99  # under one step: left as it is
+
+
+def test_free_unit_prices_for_the_team_stay_exact():
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), party_size=2)
+    assert {u.name: u.total for u in check.free}["Room 2"] == 2860 * 2
+
+
+def test_a_past_date_with_no_year_moves_to_next_year():
+    # WIZ-56: "5 Jan" asked on 9 Dec is next January, even if the model said this one.
+    stay = av.resolve_stay(
+        {"about_availability": True, "check_in": "2026-01-05", "check_out": "2026-01-07",
+         "year_stated": False},
+        TODAY,
+    )
+    assert (stay.check_in, stay.check_out, stay.year_assumed) == (
+        date(2027, 1, 5), date(2027, 1, 7), True)
+    stated = av.resolve_stay(
+        {"about_availability": True, "check_in": "2026-01-05", "check_out": "2026-01-07",
+         "year_stated": True},
+        TODAY,
+    )
+    assert stated.check_in is None and stated.detail == "check-in in the past"
+    assert av._next_year(date(2028, 2, 29)) == date(2029, 2, 28)
+
+
+def test_the_prompts_never_ask_about_the_year():
+    answer = ans.load_prompt()["system"]
+    assert "a year was assumed" not in answer
+    assert "Never ask the guest to confirm the year" in answer
+    assert "nearest such date on or after today" in av.load_prompt()["system"]
+
+
 def test_money():
     assert av.money(5192) == "5,192 INR"
     assert av.money(15928.5) == "15,928.50 INR"
@@ -493,7 +530,7 @@ def test_the_block_lists_free_rooms_without_prices():
     block = av.availability_block(check)
     assert block.startswith("<availability>") and block.endswith("</availability>")
     assert "check-in Sat 12 Dec 2026, check-out Mon 14 Dec 2026 (2 nights)" in block
-    assert "2026 was assumed" in block
+    assert "assumed" not in block and "year" not in block  # WIZ-56: never ask about the year
     assert "subject to confirmation on booking" in block
     assert "Party: 2 adults" in block
     assert "- Room 2 (up to 3 adults, with an extra bed for adults over 2)" in block
