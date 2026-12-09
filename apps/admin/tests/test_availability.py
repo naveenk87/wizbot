@@ -392,17 +392,17 @@ def test_chosen_rooms_get_the_split_and_the_total():
     choice = check.choice
     assert choice.status == "quoted"
     assert [(r.name, r.adults, r.total) for r in choice.rooms] == [
-        ("Room 1", 3, 6100),  # 2596 * 2 + 500 * 2 = 6,192, rounded down (WIZ-56)
-        ("Room 2", 2, 5700),  # 2860 * 2 = 5,720
+        ("Room 1", 3, 2596 * 2 + 500 * 2),
+        ("Room 2", 2, 2860 * 2),
     ]
-    assert choice.total == 6100 + 5700  # the sum of the rounded prices, so the split adds up
-    assert check.to_json()["choice"]["total"] == 11800
+    assert choice.total == 6192 + 5720
+    assert check.to_json()["choice"]["total"] == 11912
     block = av.availability_block(check)
     assert "Party: 5 adults and 1 child" in block
     assert "The guest chose: Room 1, Room 2. Quote exactly this split and total" in block
-    assert "- Room 1: 3 adults, 6,100 INR, book at https://book.example.test/room-1" in block
-    assert "- Room 2: 2 adults, 5,700 INR" in block
-    assert "Total: 11,800 INR" in block
+    assert "- Room 1: 3 adults, 6,192 INR, book at https://book.example.test/room-1" in block
+    assert "- Room 2: 2 adults, 5,720 INR" in block
+    assert "Total: 11,912 INR" in block
     assert "Children are not in these prices" in block
 
 
@@ -456,18 +456,6 @@ def test_the_retrieval_query_names_the_free_rooms(app_db):
     answer = ans.answer_question(db, business_id, "Room 1", retriever=pipeline,
                                  llm=FakeLLM(reply="Room 1 is 5,192 INR."), availability=chosen)
     assert answer.retrieval_query == "Room 1"
-
-
-def test_prices_round_down_to_the_nearest_100():
-    assert av.round_down(5192) == 5100
-    assert av.round_down(5100) == 5100
-    assert av.round_down(5199.99) == 5100
-    assert av.round_down(99) == 99  # under one step: left as it is
-
-
-def test_free_unit_prices_for_the_team_stay_exact():
-    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), party_size=2)
-    assert {u.name: u.total for u in check.free}["Room 2"] == 2860 * 2
 
 
 def test_a_past_date_with_no_year_moves_to_next_year():

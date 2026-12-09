@@ -36,9 +36,7 @@ Purpose:
        split_adults() puts the adults in them (included places first, then extra beds up to
        max_adults). The Choice is quoted (each room's adults and total, and the sum), or says
        what is missing: the number of adults, rooms that aren't free, too many adults for
-       the rooms, or a night with no rate. WIZ-56 (Naveen): each chosen room's total is
-       rounded down to the nearest 100 (round_down), and the Choice total is the sum of the
-       rounded room totals so the split adds up. FreeUnit totals (admin pages) stay exact.
+       the rooms, or a night with no rate.
     4. Block: availability_block() renders the <availability> block for the answer prompt:
        the dates, the party, the free units with their sizes, the taken ones, and how old the
        data is; or a note to ask for the dates. WIZ-53 (Naveen): no prices until the guest
@@ -519,16 +517,6 @@ def quote(
     return total, False
 
 
-PRICE_STEP = 100  # WIZ-56 (Naveen): quoted prices are rounded down to the nearest 100
-
-
-def round_down(amount: float, step: int = PRICE_STEP) -> float:
-    """`amount` rounded down to a whole `step`: 5,192 -> 5,100. Amounts under one step stay."""
-    if amount < step:
-        return amount
-    return float(int(amount // step) * step)
-
-
 def money(amount: float, currency: str = "INR") -> str:
     """An amount for people: "5,192 INR", "5,192.50 INR"."""
     text = f"{amount:,.0f}" if float(amount).is_integer() else f"{amount:,.2f}"
@@ -750,7 +738,7 @@ def _choose(
             ChosenRoom(
                 name,
                 count,
-                None if price_from or total is None else round_down(total),
+                None if price_from else total,
                 unit.get("book_url") or book_url,
             )
         )
