@@ -332,7 +332,7 @@ def anthropic_chat_model(
     *,
     api_key: str,
     timeout: float = 20.0,
-    max_tokens: int = 1024,
+    max_tokens: int = 2048,
     max_retries: int = 1,
     transport: Any = None,
     **options: Any,

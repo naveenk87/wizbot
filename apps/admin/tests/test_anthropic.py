@@ -65,6 +65,23 @@ class TestRegistry:
             "MODEL_LLM_ANSWER",
         )
 
+    def test_chat_reply_defaults_to_low_effort(self):
+        registry = load_registry(claude_settings(("MODEL_LLM_CHAT_REPLY", CLAUDE)))
+        assert registry.spec("llm", "chat_reply").options["effort"] == "low"
+        assert "effort" not in registry.spec("llm", "answer").options
+
+    def test_chat_reply_effort_can_be_overridden(self):
+        value = '{"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "high"}'
+        spec = load_registry(claude_settings(("MODEL_LLM_CHAT_REPLY", value))).spec(
+            "llm", "chat_reply"
+        )
+        assert spec.options["effort"] == "high"
+
+    def test_chat_reply_sends_low_effort(self, fake):
+        registry = answer_registry(fake, ("MODEL_LLM_CHAT_REPLY", CLAUDE))
+        registry.llm("chat_reply").invoke("hi")
+        assert fake.requests[0]["output_config"] == {"effort": "low"}
+
     def test_switching_from_ollama_drops_temperature(self):
         # The shipped answer task is ollama with temperature 0.1; Claude 400s on temperature.
         spec = load_registry(claude_settings()).spec("llm", "answer")
@@ -120,6 +137,36 @@ class TestRegistry:
         assert settings.anthropic_api_key == TEST_KEY
         assert settings.anthropic_timeout_seconds == 12.0
 
+    def test_max_tokens_and_effort_from_env(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "4096")
+        monkeypatch.setenv("ANTHROPIC_CHAT_REPLY_EFFORT", " Medium ")
+        settings = Settings.from_env()
+        assert (settings.anthropic_max_tokens, settings.anthropic_chat_reply_effort) == (
+            4096,
+            "medium",
+        )
+
+    def test_max_tokens_and_effort_defaults(self, monkeypatch):
+        monkeypatch.delenv("ANTHROPIC_MAX_TOKENS", raising=False)
+        monkeypatch.delenv("ANTHROPIC_CHAT_REPLY_EFFORT", raising=False)
+        settings = Settings.from_env()
+        assert (settings.anthropic_max_tokens, settings.anthropic_chat_reply_effort) == (
+            2048,
+            "low",
+        )
+
+    def test_bad_chat_reply_effort_stops_start_up(self):
+        with pytest.raises(ModelConfigError, match="ANTHROPIC_CHAT_REPLY_EFFORT must be one of"):
+            load_registry(claude_settings(anthropic_chat_reply_effort="extreme"))
+
+    def test_non_positive_max_tokens_stops_start_up(self):
+        with pytest.raises(ModelConfigError, match="ANTHROPIC_MAX_TOKENS must be positive"):
+            load_registry(claude_settings(anthropic_max_tokens=0))
+
+    def test_empty_chat_reply_effort_uses_model_default(self):
+        settings = claude_settings(("MODEL_LLM_CHAT_REPLY", CLAUDE), anthropic_chat_reply_effort="")
+        assert "effort" not in load_registry(settings).spec("llm", "chat_reply").options
+
     def test_timeout_defaults_below_the_answer_timeout(self):
         settings = Settings()
         assert settings.anthropic_timeout_seconds == 20.0
@@ -141,7 +188,7 @@ class TestRequest:
         )
         body = fake.requests[0]
         assert body["model"] == "claude-haiku-5-5"
-        assert body["max_tokens"] == 1024
+        assert body["max_tokens"] == 2048
         assert body["system"] == "Answer briefly."
         assert [m["role"] for m in body["messages"]] == ["user"]
         for name in ("temperature", "top_p", "top_k", "stream"):
@@ -150,6 +197,10 @@ class TestRequest:
     def test_key_is_sent_as_header(self, fake):
         answer_registry(fake).llm("answer").invoke("hi")
         assert TEST_KEY in sent_key(fake)
+
+    def test_max_tokens_from_settings(self, fake):
+        answer_registry(fake, anthropic_max_tokens=3000).llm("answer").invoke("hi")
+        assert fake.requests[0]["max_tokens"] == 3000
 
     def test_options_reach_the_request(self, fake):
         value = (

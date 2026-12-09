@@ -35,6 +35,9 @@ locals {
     MODEL_LLM_EXTRACT = var.extract_model
     # Claude's per-request timeout (WIZ-35), below the admin's 30s ANSWER_TIMEOUT_SECONDS.
     ANTHROPIC_TIMEOUT_SECONDS = tostring(var.anthropic_timeout_seconds)
+    # Reply cap (thinking included) and WhatsApp reply effort.
+    ANTHROPIC_MAX_TOKENS        = tostring(var.anthropic_max_tokens)
+    ANTHROPIC_CHAT_REPLY_EFFORT = var.anthropic_chat_reply_effort
   }
 }
 

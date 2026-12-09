@@ -8,8 +8,9 @@
 #   MODEL_LLM_ANSWER=anthropic:claude-haiku-5-5   (Claude, WIZ-35: needs ANTHROPIC_API_KEY)
 # Every LLM task here stays on local Ollama so development needs no key. Claude is switched on
 # per task with MODEL_LLM_<TASK> (Terraform does this for answer and chat_reply on AWS).
-# An anthropic entry takes model, max_tokens (1024), timeout (ANTHROPIC_TIMEOUT_SECONDS),
-# max_retries (1), effort (low..max), api_key_env and base_url; never temperature/top_p/top_k.
+# An anthropic entry takes model, max_tokens (ANTHROPIC_MAX_TOKENS), timeout
+# (ANTHROPIC_TIMEOUT_SECONDS), max_retries (1), effort (low..max; chat_reply defaults to
+# ANTHROPIC_CHAT_REPLY_EFFORT), api_key_env and base_url; never temperature/top_p/top_k.
 # See apps/admin/README.md ("Models") for every option and which setting wins.
 
 embedding:

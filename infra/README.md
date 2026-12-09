@@ -62,6 +62,7 @@ Rough cost at the defaults: about $90 to $110 a month, plus about $170 for Ollam
 | `knowledge_embedding_model` | `ollama:nomic-embed-text:latest` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE` |
 | `answer_model`, `chat_reply_model` | `anthropic:claude-haiku-5-5` | Passed to the admin as `MODEL_LLM_ANSWER` and `MODEL_LLM_CHAT_REPLY` (WIZ-35). Set them to `ollama:qwen3:4b-instruct` to keep answers on our own servers |
 | `anthropic_timeout_seconds` | `20` | `ANTHROPIC_TIMEOUT_SECONDS`, below the admin's 30 second answer timeout |
+| `anthropic_max_tokens`, `anthropic_chat_reply_effort` | `2048`, `low` | `ANTHROPIC_MAX_TOKENS` (Claude's reply cap, thinking included) and `ANTHROPIC_CHAT_REPLY_EFFORT` (thinking effort for WhatsApp replies; empty uses the model's default) |
 | `ollama_keep_alive`, `ollama_timeout_seconds` | `24h`, `120` | How long a model stays loaded; the admin's request timeout |
 | `chat_history_messages`, `chat_history_tokens`, `chat_history_max_age_hours`, `chat_history_retrieval_turns` | `10`, `1000`, `24`, `1` | Chat history in WhatsApp answers (WIZ-36), passed to the admin and API as `CHAT_HISTORY_*`. `chat_history_messages = 0` turns it off |
 | `customer_stages_enabled`, `customer_stage_auto_advance`, `customer_stage_timezone`, `customer_stage_check_interval_seconds` | `true`, `true`, `Europe/London`, `3600` | Customer stages (WIZ-39): the admin gets `CUSTOMER_STAGES_ENABLED`; the API gets all four `CUSTOMER_STAGE*` settings for the job that moves booked guests on by their dates |

@@ -149,6 +149,10 @@ class Settings:
     # own timeout fires first.
     anthropic_api_key: str = field(default="", repr=False)
     anthropic_timeout_seconds: float = 20.0
+    # Reply cap for every anthropic task (thinking counts against it), and chat_reply's effort
+    # ("" uses the model's default). A task's own max_tokens/effort option wins over these.
+    anthropic_max_tokens: int = 2048
+    anthropic_chat_reply_effort: str = "low"
     # When the knowledge embedding model changes dimensions, drop and rebuild the vector table
     # on start-up and re-embed everything. Defaults to on in development and test only;
     # elsewhere run `python -m wizbot_admin.reembed` (see README).
@@ -282,6 +286,12 @@ class Settings:
             anthropic_timeout_seconds=float(
                 os.environ.get("ANTHROPIC_TIMEOUT_SECONDS") or cls.anthropic_timeout_seconds
             ),
+            anthropic_max_tokens=_int("ANTHROPIC_MAX_TOKENS", cls.anthropic_max_tokens),
+            anthropic_chat_reply_effort=os.environ.get(
+                "ANTHROPIC_CHAT_REPLY_EFFORT", cls.anthropic_chat_reply_effort
+            )
+            .strip()
+            .lower(),
             knowledge_reembed_on_model_change=_bool(
                 os.environ.get("KNOWLEDGE_REEMBED_ON_MODEL_CHANGE"), app_env in DEV_ENVS
             ),

@@ -205,6 +205,11 @@ run "plan" {
   }
 
   assert {
+    condition     = local.admin_environment.ANTHROPIC_MAX_TOKENS == "2048" && local.admin_environment.ANTHROPIC_CHAT_REPLY_EFFORT == "low"
+    error_message = "The admin must get Claude's reply cap and the WhatsApp reply effort."
+  }
+
+  assert {
     condition     = local.admin_environment.CHAT_HISTORY_MESSAGES == "10" && local.admin_environment.CHAT_HISTORY_TOKENS == "1000" && local.admin_environment.CHAT_HISTORY_MAX_AGE_HOURS == "24" && local.admin_environment.CHAT_HISTORY_RETRIEVAL_TURNS == "1" && local.api_environment.CHAT_HISTORY_MESSAGES == "10" && local.api_environment.CHAT_HISTORY_MAX_AGE_HOURS == "24"
     error_message = "The admin and API must get the chat history settings with their defaults (WIZ-36)."
   }

@@ -120,8 +120,8 @@ _OPTIONS: dict[str, dict[str, dict[str, Any]]] = {
 _REQUIRES_MODEL = {("embedding", "ollama"), ("llm", "ollama"), ("llm", "anthropic")}
 ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
 ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# Defaults for anthropic tasks: short replies, and a retry budget that fits ANSWER_TIMEOUT_SECONDS.
-ANTHROPIC_DEFAULT_MAX_TOKENS = 1024
+# A retry budget for anthropic tasks that fits ANSWER_TIMEOUT_SECONDS. max_tokens comes from
+# ANTHROPIC_MAX_TOKENS and chat_reply's effort from ANTHROPIC_CHAT_REPLY_EFFORT (Settings).
 ANTHROPIC_DEFAULT_MAX_RETRIES = 1
 
 # Defaults filled in for well-known embedding models (by name before the ":tag").
@@ -265,7 +265,14 @@ def _check_type(where: str, name: str, value: Any, expected: Any) -> None:
         raise ModelConfigError(f"{where}: '{name}' must be {names}, got {value!r}")
 
 
-def _spec(kind: str, task: str, entry: dict, source: str) -> ModelSpec:
+def _spec(
+    kind: str,
+    task: str,
+    entry: dict,
+    source: str,
+    anthropic_defaults: Mapping[str, Any] | None = None,
+) -> ModelSpec:
+    """Check one task's entry. `anthropic_defaults` fill options an anthropic entry leaves out."""
     where = f"{kind}.{task} ({source})"
     entry = dict(entry)
     provider = str(entry.pop("provider", "") or "").strip().lower()
@@ -289,6 +296,8 @@ def _spec(kind: str, task: str, entry: dict, source: str) -> ModelSpec:
     if (kind, provider) in _REQUIRES_MODEL and not model:
         raise ModelConfigError(f"{where}: 'model' is required for provider {provider!r}")
     if provider == "anthropic":
+        for name, value in (anthropic_defaults or {}).items():
+            entry.setdefault(name, value)
         effort = entry.get("effort")
         if effort is not None and effort not in ANTHROPIC_EFFORTS:
             raise ModelConfigError(
@@ -319,6 +328,25 @@ def _anthropic_key(settings: Settings, key_env: str) -> str:
     if key_env == ANTHROPIC_KEY_ENV:
         return settings.anthropic_api_key
     return os.environ.get(key_env, "")
+
+
+def _anthropic_defaults(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Per-task options from the ANTHROPIC_* settings, checked (names the variable when wrong).
+
+    chat_reply thinks at ANTHROPIC_CHAT_REPLY_EFFORT (low): at the model's default (medium) it
+    could spend the whole max_tokens thinking and send no reply.
+    """
+    if settings.anthropic_max_tokens <= 0:
+        raise ModelConfigError(
+            f"ANTHROPIC_MAX_TOKENS must be positive, got {settings.anthropic_max_tokens}"
+        )
+    effort = settings.anthropic_chat_reply_effort
+    if effort and effort not in ANTHROPIC_EFFORTS:
+        raise ModelConfigError(
+            f"ANTHROPIC_CHAT_REPLY_EFFORT must be one of {', '.join(ANTHROPIC_EFFORTS)} or empty, "
+            f"got {effort!r}"
+        )
+    return {"chat_reply": {"effort": effort}} if effort else {}
 
 
 def _check_keys(specs: Mapping[tuple[str, str], ModelSpec], settings: Settings) -> None:
@@ -358,8 +386,9 @@ def load_registry(
         kind, task, override = _parse_override(key, value)
         current = entries.get((kind, task), (None, ""))[0]
         entries[(kind, task)] = (_merge_override(current, override), key)
+    defaults = _anthropic_defaults(settings)
     specs = {
-        (kind, task): _spec(kind, task, entry, source)
+        (kind, task): _spec(kind, task, entry, source, defaults.get(task, {}))
         for (kind, task), (entry, source) in entries.items()
     }
     for kind, tasks in REQUIRED_TASKS.items():
@@ -515,7 +544,7 @@ class ModelRegistry:
             spec.model or "",
             api_key=_anthropic_key(s, key_env),
             timeout=float(o.pop("timeout", None) or s.anthropic_timeout_seconds),
-            max_tokens=o.pop("max_tokens", ANTHROPIC_DEFAULT_MAX_TOKENS),
+            max_tokens=o.pop("max_tokens", None) or s.anthropic_max_tokens,
             max_retries=o.pop("max_retries", ANTHROPIC_DEFAULT_MAX_RETRIES),
             transport=self._anthropic_transport,
             **o,

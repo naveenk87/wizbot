@@ -199,7 +199,7 @@ class TestWrapper:
         assert (row.input_tokens, row.output_tokens) == (120, 12)
         assert row.stop_reason == "end_turn"
         assert row.estimated_cost_usd == pytest.approx((120 * 0.10 + 12 * 0.50) / 1e6)
-        assert row.request_params["max_tokens"] == 1024
+        assert row.request_params["max_tokens"] == 2048
         dumped = json.dumps(
             {"params": row.request_params, "messages": row.request_messages, "error": row.error}
         )

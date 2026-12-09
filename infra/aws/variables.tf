@@ -239,6 +239,28 @@ variable "anthropic_timeout_seconds" {
   default     = 20
 }
 
+variable "anthropic_max_tokens" {
+  description = "ANTHROPIC_MAX_TOKENS: most tokens a Claude reply may use, hidden thinking included."
+  type        = number
+  default     = 2048
+
+  validation {
+    condition     = var.anthropic_max_tokens > 0
+    error_message = "anthropic_max_tokens must be positive."
+  }
+}
+
+variable "anthropic_chat_reply_effort" {
+  description = "ANTHROPIC_CHAT_REPLY_EFFORT: how hard Claude thinks for WhatsApp replies (low, medium, high, xhigh, max; empty uses the model's default)."
+  type        = string
+  default     = "low"
+
+  validation {
+    condition     = contains(["", "low", "medium", "high", "xhigh", "max"], var.anthropic_chat_reply_effort)
+    error_message = "anthropic_chat_reply_effort must be low, medium, high, xhigh, max or empty."
+  }
+}
+
 variable "chat_history_messages" {
   description = "CHAT_HISTORY_MESSAGES (WIZ-36): earlier messages of the customer's conversation sent with each WhatsApp answer. 0 turns chat history off."
   type        = number

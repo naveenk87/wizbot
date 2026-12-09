@@ -273,7 +273,7 @@ Options per provider (anything else is refused, so typos are caught):
 | `embedding` / `hashing` | none | `dimensions` (384), prefixes |
 | `embedding` / `none` | none | none |
 | `llm` / `ollama` | `model` | `temperature`, `top_p`, `top_k`, `num_ctx`, `num_predict`, `seed`, `reasoning`, `keep_alive`, `base_url`, `timeout` |
-| `llm` / `anthropic` | `model`, and the API key in `ANTHROPIC_API_KEY` | `max_tokens` (1024), `timeout` (else `ANTHROPIC_TIMEOUT_SECONDS`, 20), `max_retries` (1), `effort` (`low`, `medium`, `high`, `xhigh`, `max`; unset uses the model's default), `api_key_env` (name of the variable holding the key; else `ANTHROPIC_API_KEY`), `base_url`. No `temperature`, `top_p` or `top_k`: current Claude models reject them |
+| `llm` / `anthropic` | `model`, and the API key in `ANTHROPIC_API_KEY` | `max_tokens` (else `ANTHROPIC_MAX_TOKENS`, 2048), `timeout` (else `ANTHROPIC_TIMEOUT_SECONDS`, 20), `max_retries` (1), `effort` (`low`, `medium`, `high`, `xhigh`, `max`; for `chat_reply` else `ANTHROPIC_CHAT_REPLY_EFFORT`, `low`; other tasks use the model's default), `api_key_env` (name of the variable holding the key; else `ANTHROPIC_API_KEY`), `base_url`. No `temperature`, `top_p` or `top_k`: current Claude models reject them |
 
 **Per-task environment overrides.** `MODEL_<KIND>_<TASK>` replaces one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:8b` or `MODEL_EMBEDDING_KNOWLEDGE=openai:text-embedding-3-small`. The value is `provider:model` (the model may contain `:`), a bare provider (`hashing`, `none`), or a JSON object with every option (`{"provider": "ollama", "model": "my-embed", "dimensions": 512}`). With `provider:model` and the same provider, the other options are kept, except `dimensions` and the prefixes when the model changes (they describe the old model; known models get theirs back). A new task name (e.g. `MODEL_LLM_TRANSLATE`) adds that task. Any other `MODEL_*` variable stops start-up.
 
@@ -298,7 +298,8 @@ For harder questions use a bigger model, e.g. `MODEL_LLM_ANSWER=anthropic:claude
 - Start-up stops with a `ModelConfigError` naming the variable when a task uses `anthropic` and its key is empty. The key is never logged or shown: `Settings` keeps it out of its repr and error messages name the model and status only.
 - Replies are whole (`invoke()`), never streamed, like every answer (WIZ-34).
 - Each request times out after `ANTHROPIC_TIMEOUT_SECONDS` (20) with one retry (`max_retries: 1`), so the SDK gives up before `ANSWER_TIMEOUT_SECONDS` (30) and a slow call still becomes the "took too long" status.
-- `max_tokens` caps a reply at 1,024 tokens by default (WhatsApp replies are short). Raise it per task if answers get cut off.
+- `max_tokens` caps a reply at `ANTHROPIC_MAX_TOKENS` (2,048) tokens. Claude's hidden thinking counts against it, so a reply that thinks too long comes back empty or cut off. Raise it (or a task's own `max_tokens`) if answers get cut off.
+- WhatsApp replies (`chat_reply`) think at `ANTHROPIC_CHAT_REPLY_EFFORT` (`low`), which keeps them quick and leaves room under `max_tokens` for the reply. Empty uses the model's default (`medium` on Haiku 5.5).
 - Timeouts, 401 (bad key), 403, 429 (rate limit), 5xx and connection errors become `LLMError`, which the Ask page shows as "aren't available" and logs.
 
 **Privacy.** With Claude on, each question (and later each WhatsApp customer message) is sent to Anthropic's API together with the knowledge base chunks retrieved for it. With the `summarise` task on Claude, the customer's messages and their previous summary are sent to Anthropic too, and with `answer`/`chat_reply` on Claude so is the customer summary block (WIZ-38). Keep a task on Ollama to keep that data on our own servers.
@@ -372,6 +373,8 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `OLLAMA_TIMEOUT_SECONDS` | No | `120` | Timeout for each Ollama request (a 4B model on CPU is slow) |
 | `ANTHROPIC_API_KEY` | When a task uses `anthropic` | empty | Claude API key (WIZ-35). Never logged |
 | `ANTHROPIC_TIMEOUT_SECONDS` | No | `20` | Timeout for each Claude request; keep it below `ANSWER_TIMEOUT_SECONDS` |
+| `ANTHROPIC_MAX_TOKENS` | No | `2048` | Most tokens a Claude reply may use, thinking included; a task's own `max_tokens` wins |
+| `ANTHROPIC_CHAT_REPLY_EFFORT` | No | `low` | Thinking effort for WhatsApp replies (`low`, `medium`, `high`, `xhigh`, `max`); empty uses the model's default; a `chat_reply` entry's own `effort` wins |
 | `ANSWER_TOP_K` | No | `5` | Most knowledge chunks sent to the model per answer (1 to 10) |
 | `ANSWER_MIN_SCORE` | No | `0.5` | Chunks scoring below this (cosine, 0 to 1) aren't used; with none left the model isn't called |
 | `ANSWER_CONTEXT_TOKENS` | No | `2500` | Token budget for the chunks in one prompt |
