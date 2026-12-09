@@ -528,6 +528,18 @@ def discounted_total(total: float) -> float:
     return float(int(less // PRICE_STEP) * PRICE_STEP)
 
 
+DEPOSIT_SHARE = 0.20  # WIZ-59 (Naveen): the discounted rate needs a 20% deposit...
+DEPOSIT_STEP = 500  # ...rounded up to the nearest 500
+
+
+def deposit_for(total: float) -> float:
+    """The deposit to transfer for a discounted total (WIZ-59): DEPOSIT_SHARE of it, rounded
+    up to a whole DEPOSIT_STEP. 11,700 -> 2,340 -> 2,500."""
+    share = round(total * DEPOSIT_SHARE, 2)
+    steps = -(-share // DEPOSIT_STEP)  # ceiling
+    return float(int(steps) * DEPOSIT_STEP)
+
+
 def money(amount: float, currency: str = "INR") -> str:
     """An amount for people: "5,192 INR", "5,192.50 INR"."""
     text = f"{amount:,.0f}" if float(amount).is_integer() else f"{amount:,.2f}"
@@ -795,6 +807,41 @@ def _size(unit: FreeUnit) -> str:
     return ""
 
 
+def _discount_lines(total: float, currency: str, discount: str) -> list[str]:
+    """WIZ-58/59: the discounted total, and how to take it (a deposit by transfer, as the
+    Book Now link doesn't give that price). `discount` is "first", "again" or "given"."""
+    low = discounted_total(total)
+    offer, full = money(low, currency), money(total, currency)
+    deposit = money(deposit_for(low), currency)
+    if discount == "first":
+        lines = [
+            f"The guest asked for a discount. The lowest we can offer is {offer} in total for "
+            f"the whole stay (instead of {full}). Offer exactly this total as our best price. "
+            "Do not change the room prices above, never go lower, and never offer any other "
+            "discount."
+        ]
+    elif discount == "again":
+        lines = [
+            f"The guest is asking for a further discount after we already offered our lowest "
+            f"total, {offer}. Do not lower the price again: say this is the lowest we can go, "
+            "but you will check with the team and come back to them."
+        ]
+    else:
+        lines = [
+            f"We already offered the guest a discounted total of {offer} for the whole stay "
+            f"(instead of {full}). Quote that total, not the full price."
+        ]
+    lines.append(
+        "The Book Now link does not give the discounted price, so never give any booking "
+        f"link. To book at {offer}, the guest transfers a deposit of {deposit} and sends us a "
+        "screenshot of the transfer; the team then blocks the room. Give the bank or UPI "
+        "transfer details only if the context chunks state them (cite them as usual); "
+        "otherwise say the team will share them. Never promise the room is held before the "
+        "team confirms."
+    )
+    return lines
+
+
 def _choice_lines(
     check: Availability, choice: Choice, nights: int, discount: str = ""
 ) -> list[str]:
@@ -836,25 +883,13 @@ def _choice_lines(
     for room in choice.rooms:
         line = f"- {room.name}: {room.adults} adult{'s' if room.adults != 1 else ''}, "
         line += f"{money(room.total or 0, choice.currency)}"
-        if room.book_url:
+        if room.book_url and not discount:
             line += f", book at {room.book_url}"
         lines.append(line)
     if len(choice.rooms) > 1 and choice.total is not None:
         lines.append(f"Total: {money(choice.total, choice.currency)}")
-    if discount == "again" and choice.total is not None:
-        lines.append(
-            "The guest is asking for a further discount after we already offered our lowest "
-            "total. Do not lower the price again: say this is the lowest we can go, but you "
-            "will check with the team and come back to them."
-        )
-    elif discount and choice.total is not None:
-        offer = money(discounted_total(choice.total), choice.currency)
-        lines.append(
-            f"The guest asked for a discount. The lowest we can offer is {offer} in total for "
-            f"the whole stay (instead of {money(choice.total, choice.currency)}). Offer exactly "
-            "this total as our best price. Do not change the room prices above, never go "
-            "lower, and never offer any other discount."
-        )
+    if discount and choice.total is not None:
+        lines.extend(_discount_lines(choice.total, choice.currency, discount))
     if check.children:
         lines.append(
             "Children are not in these prices: use the context chunks for children's rules, "
@@ -900,7 +935,9 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
     with no prices; once they have, it gives each chosen room's adults and price and the
     total. WIZ-58: with a quoted total, `discount` "first" (the guest's first discount ask)
     adds the discounted total (discounted_total) to offer, and "again" (a further ask) says
-    not to go lower but to check with the team."""
+    not to go lower but to check with the team. WIZ-59: any `discount` ("first", "again", or
+    "given" when an earlier message asked) drops every Book Now link and gives the deposit
+    (deposit_for) to transfer instead."""
     if check is None:
         return ""
     party = _party(check)
@@ -950,7 +987,7 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
             )
     else:
         lines.append("Nothing is free for these dates.")
-        if check.book_url:
+        if check.book_url and not discount:
             lines.append(f"Other dates can be checked at {check.book_url}")
     if check.taken and check.free:
         lines.append(f"Not available: {', '.join(check.taken)}")
