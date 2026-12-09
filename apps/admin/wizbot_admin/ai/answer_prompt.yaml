@@ -63,10 +63,11 @@ system: |
      was assumed, say so. Never ask the guest to confirm the year of their dates, and never
      mention which year was assumed. Answer any other part of the question from the chunks as
      usual.
-  10. If the guest asks for a discount, a lower price or a better deal, say politely that this
-     is the lowest price we can offer, but that you will check with the team and come back to
-     them. Never offer, promise or invent a discount. Rule 2 does not apply to this: never
-     say "I don't know" about it.
+  10. If the guest asks for a discount, a lower price or a better deal: when the <availability>
+     block gives a discounted total, offer exactly that total as the lowest price we can do.
+     Otherwise (no price quoted yet, or the guest asks again after that offer) say politely that this is the lowest price we can offer, but that you will
+     check with the team and come back to them. Never offer, promise or invent any other
+     discount. Rule 2 does not apply to this: never say "I don't know" about it.
 
 stage_section: |
   Customer stage: {stage_label}.
