@@ -2,8 +2,9 @@
 
 Purpose:
     Checks the WIZ-32 acceptance criteria without a real Ollama, using tests.fake_ollama on an
-    httpx.MockTransport under the real LangChain clients: the shipped config embeds knowledge
-    with nomic-embed-text:latest and answers with qwen3:4b-instruct; document and query texts
+    httpx.MockTransport under the real LangChain clients: the shipped config (WIZ-62) embeds
+    knowledge in process with fastembed and answers with Claude Haiku; tests of the ollama
+    providers load the WIZ-32 Ollama models from tests/ollama_models.yaml; document and query texts
     get the nomic prefixes; an item reaches ready and search finds it; MODELS_CONFIG and
     MODEL_<KIND>_<TASK> switch models per task, and two tasks can use different models; the
     older EMBEDDING_PROVIDER settings keep working, with the documented precedence; invalid
@@ -23,7 +24,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import make_settings
+from tests.conftest import OLLAMA_MODELS_CONFIG, make_settings
 from tests.fake_ollama import FakeOllama
 from tests.ingestion_helpers import inline_pipeline
 from tests.test_ingestion_pipeline import BREAD, TAX, search
@@ -34,6 +35,7 @@ from wizbot_admin.config import Settings
 from wizbot_admin.ingestion import build_pipeline
 from wizbot_admin.ingestion.embeddings import (
     EmbeddingError,
+    FastEmbedEmbedder,
     HashingEmbedder,
     OllamaEmbedder,
     OpenAIEmbedder,
@@ -67,29 +69,53 @@ def settings(**overrides):
     return make_settings(**overrides)
 
 
+def ollama_settings(**overrides):
+    """Test settings with the WIZ-32 Ollama models (tests/ollama_models.yaml) as MODELS_CONFIG."""
+    overrides.setdefault("models_config", OLLAMA_MODELS_CONFIG)
+    return settings(**overrides)
+
+
 class TestDefaults:
-    """The shipped config: Ollama, nomic-embed-text and qwen3:4b-instruct."""
+    """The shipped config (WIZ-62): fastembed nomic-embed-text-v1.5-Q and Claude Haiku 5.5."""
 
     def test_default_specs(self):
         registry = load_registry(settings())
         knowledge = registry.spec("embedding", "knowledge")
-        assert (knowledge.provider, knowledge.model) == ("ollama", "nomic-embed-text:latest")
+        assert (knowledge.provider, knowledge.model) == (
+            "fastembed",
+            "nomic-ai/nomic-embed-text-v1.5-Q",
+        )
         assert knowledge.options["dimensions"] == 768
         assert knowledge.options["document_prefix"] == "search_document: "
         assert knowledge.options["query_prefix"] == "search_query: "
-        reply = registry.spec("llm", "chat_reply")
-        assert (reply.provider, reply.model) == ("ollama", "qwen3:4b-instruct")
-        assert reply.options["temperature"] == 0.2
         assert registry.tasks("llm") == ["answer", "chat_reply", "extract", "summarise"]
+        for task in registry.tasks("llm"):
+            spec = registry.spec("llm", task)
+            assert (spec.provider, spec.model) == ("anthropic", "claude-haiku-5-5")
+        providers = {registry.spec(k, t).provider for k in ("embedding", "llm") for t in registry.tasks(k)}
+        assert "ollama" not in providers
 
-    def test_default_embedder_is_prefixed_ollama(self):
+    def test_default_embedder_is_prefixed_fastembed(self):
         embedder = load_registry(settings()).embedder("knowledge")
         assert isinstance(embedder, PrefixedEmbedder)
-        assert isinstance(embedder.inner, OllamaEmbedder)
-        assert (embedder.name, embedder.dimensions) == ("nomic-embed-text:latest", 768)
+        assert isinstance(embedder.inner, FastEmbedEmbedder)
+        assert (embedder.name, embedder.dimensions) == ("nomic-ai/nomic-embed-text-v1.5-Q", 768)
+
+    def test_default_llms_start_without_a_key_and_warn(self, caplog):
+        registry = load_registry(settings(anthropic_api_key=""))
+        assert registry.spec("llm", "summarise").provider == "anthropic"
+        assert "ANTHROPIC_API_KEY must be set" in caplog.text
+
+    def test_configured_anthropic_task_without_a_key_stops_start_up(self):
+        s = settings(
+            anthropic_api_key="",
+            model_overrides=(("MODEL_LLM_ANSWER", "anthropic:claude-sonnet-5-5"),),
+        )
+        with pytest.raises(ModelConfigError, match="ANTHROPIC_API_KEY must be set"):
+            load_registry(s)
 
     def test_models_are_built_once(self, fake):
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
         assert registry.embedder("knowledge") is registry.embedder("knowledge")
         assert registry.llm("chat_reply") is registry.llm("chat_reply")
         registry.close()
@@ -100,20 +126,20 @@ class TestDefaults:
             registry.llm("nope")
 
     def test_ollama_base_url_setting(self, fake):
-        registry = load_registry(settings(ollama_base_url="http://ollama:11434"))
+        registry = load_registry(ollama_settings(ollama_base_url="http://ollama:11434"))
         assert registry.embedder("knowledge").inner.langchain.base_url == "http://ollama:11434"
 
     def test_create_app_sets_the_default_registry(self, fake):
-        app = create_app(make_settings())
+        app = create_app(make_settings(anthropic_api_key="test-key"))
         assert ai.default_registry() is app.state.models
-        assert ai.get_llm("chat_reply").name == "qwen3:4b-instruct"
+        assert ai.get_llm("chat_reply").name == "claude-haiku-5-5"
 
 
 class TestOllamaEmbeddings:
     """The ollama embedding provider through LangChain."""
 
     def test_knowledge_item_reaches_ready_and_search_finds_it(self, fake):
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
         pipeline = inline_pipeline(registry.embedder("knowledge"))
         app = create_app(make_settings(), knowledge=pipeline)
         with TestClient(app) as client:
@@ -163,7 +189,95 @@ class TestOllamaEmbeddings:
 
     def test_unreachable_ollama_fails_the_item_with_the_usual_message(self, fake):
         fake.connect_error = True
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
+        app = create_app(make_settings(), knowledge=inline_pipeline(registry.embedder("knowledge")))
+        with TestClient(app) as client:
+            sign_up(client)
+            item = add_text(client, BREAD).json()
+        assert (item["status"], item["error"]) == ("failed", EMBEDDING_ERROR)
+
+
+class FakeTextEmbedding:
+    """Stands in for fastembed.TextEmbedding: records its arguments and texts, returns vectors."""
+
+    instances: list["FakeTextEmbedding"] = []
+
+    def __init__(self, model_name, cache_dir=None, threads=None, dimensions=768, fail=None):
+        self.model_name, self.cache_dir, self.threads = model_name, cache_dir, threads
+        self.dimensions, self.fail = dimensions, fail
+        self.texts: list[str] = []
+        FakeTextEmbedding.instances.append(self)
+
+    def embed(self, texts, batch_size=256):
+        if self.fail:
+            raise self.fail
+        for text in texts:
+            self.texts.append(text)
+            yield [float(len(text))] + [0.0] * (self.dimensions - 1)
+
+
+class TestFastEmbed:
+    """The fastembed provider (WIZ-62): the model runs in process, no model server."""
+
+    def test_default_registry_embeds_in_process_with_nomic_prefixes(self):
+        FakeTextEmbedding.instances = []
+        embedder = load_registry(settings(), fastembed_factory=FakeTextEmbedding).embedder(
+            "knowledge"
+        )
+        assert FakeTextEmbedding.instances == []  # the model loads on first use
+        vectors = embedder.embed_documents(["Sourdough", "Rye"])
+        query = embedder.embed_query("bread?")
+        (model,) = FakeTextEmbedding.instances
+        assert model.model_name == "nomic-ai/nomic-embed-text-v1.5-Q"
+        assert model.texts == [
+            "search_document: Sourdough",
+            "search_document: Rye",
+            "search_query: bread?",
+        ]
+        assert [len(v) for v in vectors] == [768, 768] and len(query) == 768
+        embedder.embed_query("again")
+        assert len(FakeTextEmbedding.instances) == 1  # loaded once
+
+    def test_cache_dir_comes_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv("FASTEMBED_CACHE_PATH", "/app/.fastembed")
+        FakeTextEmbedding.instances = []
+        FastEmbedEmbedder(factory=FakeTextEmbedding).embed_query("x")
+        assert FakeTextEmbedding.instances[0].cache_dir == "/app/.fastembed"
+
+    def test_options_from_config(self, write_config):
+        path = write_config(
+            "embedding:\n"
+            "  knowledge: {provider: fastembed, model: BAAI/bge-small-en-v1.5, threads: 2,"
+            " cache_dir: /models}\n"
+        )
+        FakeTextEmbedding.instances = []
+        registry = load_registry(settings(models_config=path), fastembed_factory=FakeTextEmbedding)
+        embedder = registry.embedder("knowledge")
+        assert embedder.dimensions == 384  # known model
+        assert not isinstance(embedder, PrefixedEmbedder)
+        with pytest.raises(EmbeddingError, match="expected 1 vectors of 384"):
+            embedder.embed_query("x")  # the fake returns 768
+        model = FakeTextEmbedding.instances[0]
+        assert (model.threads, model.cache_dir) == (2, "/models")
+
+    def test_load_and_embed_errors_become_embedding_error(self):
+        def missing(**kwargs):
+            raise ValueError("Could not load model from any source.")
+
+        with pytest.raises(EmbeddingError, match="couldn't load embedding model"):
+            FastEmbedEmbedder(factory=missing).embed_documents(["x"])
+
+        def broken(**kwargs):
+            return FakeTextEmbedding(**kwargs, fail=RuntimeError("onnx"))
+
+        with pytest.raises(EmbeddingError, match="failed: onnx"):
+            FastEmbedEmbedder(factory=broken).embed_query("x")
+
+    def test_failed_load_fails_the_item_with_the_usual_message(self):
+        def missing(**kwargs):
+            raise OSError("no network")
+
+        registry = load_registry(settings(), fastembed_factory=missing)
         app = create_app(make_settings(), knowledge=inline_pipeline(registry.embedder("knowledge")))
         with TestClient(app) as client:
             sign_up(client)
@@ -175,7 +289,7 @@ class TestLLM:
     """get_llm returns a LangChain-backed ChatModel."""
 
     def test_chat_reply_answers_with_qwen(self, fake):
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
         model = registry.llm("chat_reply")
         answer = model.invoke([("system", "Answer briefly."), ("human", "When do you open?")])
         assert answer == "We open at 7am."
@@ -185,7 +299,7 @@ class TestLLM:
         assert [m["role"] for m in body["messages"]] == ["system", "user"]
 
     def test_string_prompt_and_streaming(self, fake):
-        model = load_registry(settings(), transport=fake.transport).llm("summarise")
+        model = load_registry(ollama_settings(), transport=fake.transport).llm("summarise")
         assert "".join(model.stream("Summarise this")) == "We open at 7am."
         assert fake.chat_requests[0]["messages"] == [{"role": "user", "content": "Summarise this"}]
         assert model.invoke([{"role": "user", "content": "hi"}]) == "We open at 7am."
@@ -193,7 +307,7 @@ class TestLLM:
     def test_langchain_model_is_exposed(self, fake):
         from langchain_ollama import ChatOllama
 
-        model = load_registry(settings(), transport=fake.transport).llm("chat_reply")
+        model = load_registry(ollama_settings(), transport=fake.transport).llm("chat_reply")
         assert isinstance(model.langchain, ChatOllama)
 
     @pytest.mark.parametrize(
@@ -206,7 +320,7 @@ class TestLLM:
     )
     def test_errors_become_llm_error(self, fake, attr, value, message):
         setattr(fake, attr, value)
-        model = load_registry(settings(), transport=fake.transport).llm("chat_reply")
+        model = load_registry(ollama_settings(), transport=fake.transport).llm("chat_reply")
         with pytest.raises(LLMError, match=message):
             model.invoke("hi")
         with pytest.raises(LLMError):
@@ -227,11 +341,11 @@ class TestSwitching:
         registry.llm("summarise").invoke("b")
         assert [r["model"] for r in fake.chat_requests] == ["llama3.2:3b", "qwen3:4b-instruct"]
         # Tasks the file leaves out keep the shipped default.
-        assert registry.spec("embedding", "knowledge").model == "nomic-embed-text:latest"
+        assert registry.spec("embedding", "knowledge").model == "nomic-ai/nomic-embed-text-v1.5-Q"
 
     def test_env_override_changes_one_task(self, fake):
         registry = load_registry(
-            settings(model_overrides=(("MODEL_LLM_CHAT_REPLY", "ollama:qwen3:8b"),)),
+            ollama_settings(model_overrides=(("MODEL_LLM_CHAT_REPLY", "ollama:qwen3:8b"),)),
             transport=fake.transport,
         )
         reply = registry.spec("llm", "chat_reply")

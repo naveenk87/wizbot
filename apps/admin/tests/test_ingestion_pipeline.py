@@ -343,11 +343,11 @@ class TestBuild:
     def test_no_provider_outside_development_is_not_connected(self):
         assert isinstance(build_pipeline(make_settings()), kb.NotConnectedPipeline)
 
-    def test_default_registry_uses_ollama(self):
+    def test_default_registry_embeds_in_process(self):
         pipeline = build_pipeline(make_settings(app_env="development", model_overrides=()))
         assert isinstance(pipeline, IngestionPipeline)
-        # WIZ-32: the shipped registry embeds with Ollama (nomic prefixes wrap it).
-        assert pipeline.embedder.name == "nomic-embed-text:latest"
+        # WIZ-62: the shipped registry embeds with fastembed (nomic prefixes wrap it).
+        assert pipeline.embedder.name == "nomic-ai/nomic-embed-text-v1.5-Q"
         assert pipeline.embedder.dimensions == 768
 
     def test_settings_reach_the_chunker(self):

@@ -3,8 +3,8 @@
 Purpose:
     The unit tests in test_customer_summary.py use a fake model, so they check the code around
     the prompt, not the prompt's wording. These evals send the WIZ-44 cases to the configured
-    "summarise" model (get_llm("summarise"), the same registry settings as the app: Ollama by
-    default, or MODEL_LLM_SUMMARISE=anthropic:... with ANTHROPIC_API_KEY) and check the
+    "summarise" model (get_llm("summarise"), the same registry settings as the app: Claude Haiku
+    by default (WIZ-62), with ANTHROPIC_API_KEY) and check the
     result: greetings only and an answered parking question leave the summary blank, the
     anniversary message gives party, stay and other facts only, and recap items in a previous
     summary are removed. Use them after changing ai/customer_summary_prompt.yaml.

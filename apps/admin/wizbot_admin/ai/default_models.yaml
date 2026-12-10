@@ -3,11 +3,13 @@
 # Code asks for a model by task: get_embedder("knowledge"), get_llm("chat_reply"). To change a
 # model, point MODELS_CONFIG at your own copy of this file, or override one task with an
 # environment variable: MODEL_<KIND>_<TASK>=provider:model, for example
-#   MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct
+#   MODEL_LLM_ANSWER=anthropic:claude-sonnet-5-5
 #   MODEL_EMBEDDING_KNOWLEDGE=openai:text-embedding-3-small
-#   MODEL_LLM_ANSWER=anthropic:claude-haiku-5-5   (Claude, WIZ-35: needs ANTHROPIC_API_KEY)
-# Every LLM task here stays on local Ollama so development needs no key. Claude is switched on
-# per task with MODEL_LLM_<TASK> (Terraform does this for answer and chat_reply on AWS).
+#   MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct   (your own Ollama; set OLLAMA_BASE_URL)
+# WIZ-62: no Ollama service any more. Embeddings run inside the admin (fastembed, CPU, the model
+# is baked into the Docker image) and every LLM task uses Claude Haiku 5.5, which needs
+# ANTHROPIC_API_KEY. Without the key the app still starts (a warning is logged) and LLM calls
+# fail as "model unavailable"; a task set to anthropic by MODELS_CONFIG or MODEL_* stops start-up.
 # An anthropic entry takes model, max_tokens (ANTHROPIC_MAX_TOKENS), timeout
 # (ANTHROPIC_TIMEOUT_SECONDS), max_retries (1), effort (low..max; chat_reply defaults to
 # ANTHROPIC_CHAT_REPLY_EFFORT), api_key_env and base_url; never temperature/top_p/top_k.
@@ -15,33 +17,29 @@
 
 embedding:
   # Knowledge base chunks and the questions searched against them (WIZ-5). nomic-embed-text
-  # gives 768-dimension vectors and expects these task prefixes.
+  # v1.5 (int8 quantized, about 130 MB) gives 768-dimension vectors and expects these prefixes.
   knowledge:
-    provider: ollama
-    model: nomic-embed-text:latest
+    provider: fastembed
+    model: nomic-ai/nomic-embed-text-v1.5-Q
     dimensions: 768
     document_prefix: "search_document: "
     query_prefix: "search_query: "
 
 llm:
-  # Answers to WhatsApp customers (WIZ-12, WIZ-26 build on this).
+  # Answers to WhatsApp customers (WIZ-12, WIZ-40).
   chat_reply:
-    provider: ollama
-    model: qwen3:4b-instruct
-    temperature: 0.2
-  # Answers from the knowledge base: the Ask page now, WhatsApp replies later (WIZ-34).
-  # Low temperature keeps answers close to the context chunks.
+    provider: anthropic
+    model: claude-haiku-5-5
+  # Answers from the knowledge base: the Ask page and WhatsApp replies (WIZ-34).
   answer:
-    provider: ollama
-    model: qwen3:4b-instruct
-    temperature: 0.1
+    provider: anthropic
+    model: claude-haiku-5-5
   # Reading structured fields from a chat as JSON, e.g. the stay dates and party size for an
-  # availability check (WIZ-47). Temperature 0: the same message should give the same dates.
+  # availability check (WIZ-47).
   extract:
-    provider: ollama
-    model: qwen3:4b-instruct
-    temperature: 0
-  # Short summaries, e.g. of a conversation or a knowledge item.
+    provider: anthropic
+    model: claude-haiku-5-5
+  # Short summaries, e.g. the customer summary (WIZ-38).
   summarise:
-    provider: ollama
-    model: qwen3:4b-instruct
+    provider: anthropic
+    model: claude-haiku-5-5

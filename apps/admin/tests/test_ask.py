@@ -23,7 +23,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import make_settings
+from tests.conftest import OLLAMA_MODELS_CONFIG, make_settings
 from tests.fake_knowledge_pipeline import FakeKnowledgePipeline
 from tests.fake_ollama import FakeOllama
 from tests.test_answering import FakeLLM
@@ -51,7 +51,7 @@ def ollama():
 @pytest.fixture
 def ask_app(pipeline, ollama):
     """An app with the fake retriever and the real registry on the fake Ollama."""
-    settings = make_settings()
+    settings = make_settings(models_config=OLLAMA_MODELS_CONFIG)
     app = create_app(settings, knowledge=pipeline)
     app.state.models = load_registry(settings, transport=ollama.transport)
     return app

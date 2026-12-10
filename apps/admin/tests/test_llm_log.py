@@ -35,7 +35,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from tests.conftest import make_settings
+from tests.conftest import OLLAMA_MODELS_CONFIG, make_settings
 from tests.fake_anthropic import TEST_KEY, FakeAnthropic
 from tests.fake_conversations_api import FakeConversationsApi
 from tests.fake_knowledge_pipeline import FakeKnowledgePipeline
@@ -158,7 +158,9 @@ class TestWrapper:
     def test_ollama_invoke_writes_one_row(self):
         recorder, factory = recorder_for()
         fake = FakeOllama(reply="<think>hmm</think>We open at 7am.")
-        registry = load_registry(make_settings(), transport=fake.transport)
+        registry = load_registry(
+            make_settings(models_config=OLLAMA_MODELS_CONFIG), transport=fake.transport
+        )
         registry.use_call_log(recorder)
         llm = registry.llm("answer")
         assert llm.invoke([("system", "Be brief."), ("human", "When do you open?")]) == (
@@ -208,7 +210,9 @@ class TestWrapper:
     def test_stream_records_once_after_the_last_chunk(self):
         recorder, factory = recorder_for()
         fake = FakeOllama(reply="We open at seven.")
-        registry = load_registry(make_settings(), transport=fake.transport)
+        registry = load_registry(
+            make_settings(models_config=OLLAMA_MODELS_CONFIG), transport=fake.transport
+        )
         registry.use_call_log(recorder)
         pieces = registry.llm("chat_reply").stream("When?")
         first = next(pieces)
@@ -241,7 +245,9 @@ class TestWrapper:
         recorder, factory = recorder_for()
         fake = FakeOllama(reply="We open at seven and")
         fake.done_reason = "length"
-        registry = load_registry(make_settings(), transport=fake.transport)
+        registry = load_registry(
+            make_settings(models_config=OLLAMA_MODELS_CONFIG), transport=fake.transport
+        )
         registry.use_call_log(recorder)
         registry.llm("answer").invoke("When?")
         "".join(registry.llm("chat_reply").stream("When?"))

@@ -20,7 +20,7 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
         ┌──────┴─────────────────────────────────────┴──┐
         │ RDS Postgres 16 (private, encrypted, backups) │
         └───────────────────────────────────────────────┘
-   Ollama (ECS Fargate, private DNS, models on EFS) serves the admin's models (WIZ-32).
+   Knowledge embeddings run inside the admin task; LLM tasks call Claude (WIZ-62).
    Outbound to Meta's Graph API through one NAT gateway.
    Secrets in Secrets Manager. Logs and alarms in CloudWatch.
 ```
@@ -34,7 +34,6 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
 | `aws/secrets.tf` | `DATABASE_URL`, the admin `SESSION_SECRET`, and the WhatsApp credentials |
 | `aws/alb.tf` | Load balancer, ACM certificate, DNS records |
 | `aws/ecs.tf` | Cluster, task definitions and the two services |
-| `aws/ollama.tf` | Ollama (WIZ-32): an ECS service on private DNS `ollama.<name>.internal:11434`, reachable only from the app tasks, with models on EFS |
 | `aws/iam.tf`, `aws/github_oidc.tf` | Task roles, and the role GitHub Actions assumes through OIDC |
 | `aws/media.tf` | Private S3 bucket for inbound WhatsApp media (WIZ-10) |
 | `aws/monitoring.tf` | SNS topic and alarms for 5xx errors, unhealthy targets, latency, tasks and the database |
@@ -48,27 +47,24 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
 - **One NAT gateway.** This saves about $35 a month over one per zone. If that zone goes down, outbound calls to Meta stop until it recovers.
 - **Keep the admin app at one task** until its login rate limiter moves out of memory.
 
-Rough cost at the defaults: about $90 to $110 a month, plus about $170 for Ollama (one 4 vCPU, 8 GB Fargate task and a few GB of EFS). The NAT gateway, load balancer and RDS `db.t4g.micro` make up most of the rest.
+Rough cost at the defaults: about $100 to $120 a month, plus Claude usage. WIZ-62 removed the Ollama service (about $170 a month); the admin task grew to 0.5 vCPU and 2 GB for the in-process embedding model. The NAT gateway, load balancer and RDS `db.t4g.micro` make up most of the rest.
 
-### Models on Ollama (WIZ-32)
+### Models (WIZ-32, WIZ-62)
 
-`ollama.tf` runs Ollama for the admin's knowledge embeddings (`nomic-embed-text:latest`) and the LLM (`qwen3:4b-instruct`). Fargate has no GPUs, so they run on CPU: embedding is fast enough, but a chat reply from a 4B model takes several seconds. Variables:
+There is no model server. The admin embeds knowledge in its own process with fastembed (`nomic-ai/nomic-embed-text-v1.5-Q`, 768 dimensions, ONNX on CPU), and the model is baked into the admin image at build time, so tasks need no download at start. Every LLM task uses Claude Haiku 5.5. Variables:
 
 | Variable | Default | What it does |
 |---|---|---|
-| `ollama_image` | `ollama/ollama:latest` | Image from Docker Hub; pin a version for repeatable deploys |
-| `ollama_cpu`, `ollama_memory` | `4096`, `8192` | Task size; raise the memory for bigger models |
-| `ollama_models` | `["nomic-embed-text:latest", "qwen3:4b-instruct"]` | Pulled on every start (a no-op once on EFS); the health check waits for all of them |
-| `knowledge_embedding_model` | `ollama:nomic-embed-text:latest` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE` |
-| `answer_model`, `chat_reply_model` | `anthropic:claude-haiku-5-5` | Passed to the admin as `MODEL_LLM_ANSWER` and `MODEL_LLM_CHAT_REPLY` (WIZ-35). Set them to `ollama:qwen3:4b-instruct` to keep answers on our own servers |
+| `knowledge_embedding_model` | `fastembed:nomic-ai/nomic-embed-text-v1.5-Q` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE`. Another fastembed model also needs the admin image's `EMBEDDING_MODEL` build arg, or it downloads on first use |
+| `answer_model`, `chat_reply_model`, `extract_model`, `summarise_model` | `anthropic:claude-haiku-5-5` | Passed to the admin as `MODEL_LLM_ANSWER`, `MODEL_LLM_CHAT_REPLY`, `MODEL_LLM_EXTRACT` and `MODEL_LLM_SUMMARISE` |
+| `admin_cpu`, `admin_memory` | `512`, `2048` | Admin task size, with room for the embedding model |
 | `anthropic_timeout_seconds` | `20` | `ANTHROPIC_TIMEOUT_SECONDS`, below the admin's 30 second answer timeout |
 | `anthropic_max_tokens`, `anthropic_chat_reply_effort` | `2048`, `low` | `ANTHROPIC_MAX_TOKENS` (Claude's reply cap, thinking included) and `ANTHROPIC_CHAT_REPLY_EFFORT` (thinking effort for WhatsApp replies; empty uses the model's default) |
-| `ollama_keep_alive`, `ollama_timeout_seconds` | `24h`, `120` | How long a model stays loaded; the admin's request timeout |
 | `chat_history_messages`, `chat_history_tokens`, `chat_history_max_age_hours`, `chat_history_retrieval_turns` | `10`, `1000`, `24`, `1` | Chat history in WhatsApp answers (WIZ-36), passed to the admin and API as `CHAT_HISTORY_*`. `chat_history_messages = 0` turns it off |
 | `customer_stages_enabled`, `customer_stage_auto_advance`, `customer_stage_timezone`, `customer_stage_check_interval_seconds` | `true`, `true`, `Europe/London`, `3600` | Customer stages (WIZ-39): the admin gets `CUSTOMER_STAGES_ENABLED`; the API gets all four `CUSTOMER_STAGE*` settings for the job that moves booked guests on by their dates |
 | `customer_summary_enabled`, `customer_summary_min_interval_seconds`, `customer_summary_tokens`, `customer_summary_timeout_seconds`, `customer_summary_retention_days`, `chat_history_messages_with_summary` | `true`, `120`, `300`, `30`, `90`, `4` | Customer summaries (WIZ-38): both tasks get all six; the API deletes summaries after the retention |
 
-**Claude (WIZ-35).** The Ask page and WhatsApp replies use Claude Haiku 5.5 by default, because the 4B model on Fargate CPU is too slow for the 30 second answer limit; embeddings stay on Ollama. Terraform creates the `anthropic_secret_name` secret with a `CHANGE_ME` placeholder and passes it to the admin and API tasks as `ANTHROPIC_API_KEY`. Until the real key is set, Claude answers 401 and the Ask page says the model is unavailable. Set it, then run the Deploy workflow:
+**Claude (WIZ-35).** Every LLM task (Ask page, WhatsApp replies, date extraction and customer summaries) uses Claude Haiku 5.5; embeddings stay inside the admin task. Terraform creates the `anthropic_secret_name` secret with a `CHANGE_ME` placeholder and passes it to the admin and API tasks as `ANTHROPIC_API_KEY`. Until the real key is set, Claude answers 401: the Ask page says the model is unavailable and summaries are not refreshed. Set it, then run the Deploy workflow:
 
 ```bash
 aws secretsmanager put-secret-value --region eu-west-2 \
@@ -76,9 +72,9 @@ aws secretsmanager put-secret-value --region eu-west-2 \
   --secret-string 'sk-ant-...'
 ```
 
-With Claude on, customer questions and the knowledge chunks retrieved for them are sent to Anthropic's API. Set `answer_model` and `chat_reply_model` to `ollama:qwen3:4b-instruct` to keep everything on our own servers.
+Customer questions, the knowledge chunks retrieved for them, and the messages summarised for a customer are sent to Anthropic's API. Knowledge text is embedded on our own servers.
 
-The admin and API tasks get `OLLAMA_BASE_URL=http://ollama.<name>.internal:11434`. The first start downloads about 3 GB, so knowledge items added in the first few minutes may fail with "Couldn't reach the embedding service"; add them again. Changing `knowledge_embedding_model` to a model with other dimensions needs the re-embed step in `apps/admin/README.md` ("Switching the embedding model"). The admin service ignores task definition changes made by Terraform, so after `terraform apply` run the deploy workflow to roll the new environment out to the admin.
+**Upgrading from Ollama (WIZ-62).** `terraform apply` destroys the Ollama ECS service, its EFS model store, security groups and the `<name>.internal` Cloud Map namespace, and resizes the admin task; then run the Deploy workflow. On its first start the new admin re-embeds every knowledge item with the new model (same 768 dimensions, so no table rebuild); search finds an item again once it is re-embedded. Changing `knowledge_embedding_model` to a model with other dimensions needs the re-embed step in `apps/admin/README.md` ("Switching the embedding model"). The admin service ignores task definition changes made by Terraform, so after `terraform apply` run the deploy workflow to roll the new environment out to the admin.
 
 ## First-time setup
 

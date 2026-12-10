@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from tests.conftest import make_settings
+from tests.conftest import OLLAMA_MODELS_CONFIG, make_settings
 from tests.fake_anthropic import TEST_KEY, FakeAnthropic
 from tests.test_answering import add_item, app_db, chunk, pipeline  # noqa: F401 - fixtures
 from wizbot_admin import answering as ans
@@ -83,13 +83,16 @@ class TestRegistry:
         assert fake.requests[0]["output_config"] == {"effort": "low"}
 
     def test_switching_from_ollama_drops_temperature(self):
-        # The shipped answer task is ollama with temperature 0.1; Claude 400s on temperature.
-        spec = load_registry(claude_settings()).spec("llm", "answer")
+        # An ollama answer task with temperature 0.1 (tests/ollama_models.yaml); Claude 400s on
+        # temperature.
+        spec = load_registry(claude_settings(models_config=OLLAMA_MODELS_CONFIG)).spec(
+            "llm", "answer"
+        )
         assert "temperature" not in spec.options and dict(spec.options) == {}
 
-    def test_other_tasks_stay_on_ollama(self):
+    def test_other_tasks_keep_their_defaults(self):
         registry = load_registry(claude_settings())
-        assert registry.spec("llm", "chat_reply").provider == "ollama"
+        assert registry.spec("llm", "chat_reply").source == "default_models.yaml"
         assert registry.spec("embedding", "knowledge").provider == "none"
 
     def test_model_is_required(self):
