@@ -1,9 +1,11 @@
-# Local development stack: the messaging API, the admin back office, Postgres and Ollama.
+# Local development stack: the messaging API, the admin back office and Postgres.
 #   cp .env.example .env   # optional: compose reads it for the API's settings
 #   docker compose up --build
 # The API applies Alembic migrations on start and serves http://localhost:8000 (docs at /docs).
 # The admin serves http://localhost:3000; Chats are at /chats and the Webhook log at /webhook-log after you sign up.
-# The first start pulls the Ollama models (about 3 GB) before the admin starts (WIZ-32).
+# Ollama is not part of this stack (WIZ-62): knowledge embeddings go to the Ollama at
+# OLLAMA_BASE_URL (set it in .env; default: one running on this machine), and the LLM tasks use
+# Claude, so set ANTHROPIC_API_KEY in .env for answers, replies and summaries.
 name: wizbot
 
 services:
@@ -90,19 +92,21 @@ services:
       API_SERVICE_KEY: ${API_SERVICE_KEY:-dev-admin-service-key}
       # Auto-replies (WIZ-40): keys the API may use for POST /internal/replies.
       ADMIN_INTERNAL_KEYS: ${ADMIN_INTERNAL_KEY:-dev-admin-internal-key}
-      # Models (WIZ-32): knowledge embeddings and the LLM run in the ollama service, unless
-      # OLLAMA_BASE_URL in .env points elsewhere (e.g. http://host.docker.internal:11434).
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
-      # Claude (WIZ-35): empty unless set in .env or the shell; only used by tasks switched to
-      # anthropic with MODEL_LLM_<TASK>=anthropic:claude-haiku-5-5.
+      # Knowledge embeddings (WIZ-62): an external Ollama with nomic-embed-text:latest pulled.
+      # The default reaches an Ollama on the host machine; set OLLAMA_BASE_URL in .env for a
+      # remote one (e.g. https://ollama.example.com).
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      # Claude (WIZ-35) runs every LLM task by default (WIZ-62). Empty unless set in .env or the
+      # shell: the admin still starts, and answers, replies and summaries fail as unavailable.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    # host.docker.internal also resolves on Linux (Docker Desktop provides it on macOS/Windows).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${ADMIN_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy
-      ollama-pull:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
       interval: 5s
@@ -110,34 +114,5 @@ services:
       retries: 20
       start_period: 5s
 
-  # Ollama serves the embedding model and the LLM (WIZ-32). Models live in the ollama-models
-  # volume, so they are downloaded once. Port 11434 is published for `ollama` CLI use on the host.
-  ollama:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
-    ports:
-      - "${OLLAMA_PORT:-11434}:11434"
-    volumes:
-      - ollama-models:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-      start_period: 5s
-
-  # One-shot: pulls the models the default config uses (a no-op once they're in the volume),
-  # then exits. The admin waits for it.
-  ollama-pull:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      OLLAMA_PULL_MODELS: ${OLLAMA_PULL_MODELS:-nomic-embed-text:latest qwen3:4b-instruct}
-    entrypoint: ["/bin/sh", "-c", "for m in $$OLLAMA_PULL_MODELS; do echo \"pulling $$m\"; ollama pull \"$$m\" || exit 1; done"]
-    depends_on:
-      ollama:
-        condition: service_healthy
-    restart: "no"
-
 volumes:
   postgres-data:
-  ollama-models:

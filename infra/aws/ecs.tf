@@ -114,8 +114,6 @@ locals {
     MEDIA_STORAGE_BACKEND = "s3"
     MEDIA_S3_BUCKET       = aws_s3_bucket.media.bucket
     MEDIA_S3_REGION       = var.region
-    # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
-    OLLAMA_BASE_URL = local.ollama_url
   }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment, local.availability_environment, { AVAILABILITY_PROPERTIES = var.availability_properties }, { LLM_CALL_LOG_RETENTION_DAYS = local.llm_call_log_environment.LLM_CALL_LOG_RETENTION_DAYS })
 
   api_secrets = merge(
@@ -131,7 +129,25 @@ locals {
     { for key, env in local.whatsapp_secret_keys : env => "${aws_secretsmanager_secret.whatsapp.arn}:${key}::" },
   )
 
-  # Models (WIZ-32): Ollama's URL and the model per task, see ollama.tf.
+  # The model registry config the admin gets (MODEL_<KIND>_<TASK>, see apps/admin/README.md).
+  # WIZ-62: no Ollama service. Embeddings use an external Ollama (URL in the ollama_url secret),
+  # LLM tasks use Claude.
+  model_environment = {
+    OLLAMA_TIMEOUT_SECONDS    = tostring(var.ollama_timeout_seconds)
+    MODEL_EMBEDDING_KNOWLEDGE = var.knowledge_embedding_model
+    MODEL_LLM_CHAT_REPLY      = var.chat_reply_model
+    MODEL_LLM_ANSWER          = var.answer_model
+    # Reading stay dates for availability checks (WIZ-47).
+    MODEL_LLM_EXTRACT = var.extract_model
+    # The customer summary (WIZ-38).
+    MODEL_LLM_SUMMARISE = var.summarise_model
+    # Claude's per-request timeout (WIZ-35), below the admin's 30s ANSWER_TIMEOUT_SECONDS.
+    ANTHROPIC_TIMEOUT_SECONDS = tostring(var.anthropic_timeout_seconds)
+    # Reply cap (thinking included) and WhatsApp reply effort.
+    ANTHROPIC_MAX_TOKENS        = tostring(var.anthropic_max_tokens)
+    ANTHROPIC_CHAT_REPLY_EFFORT = var.anthropic_chat_reply_effort
+  }
+
   admin_environment = merge(
     {
       APP_ENV               = var.environment
@@ -157,6 +173,8 @@ locals {
     ADMIN_INTERNAL_KEYS = aws_secretsmanager_secret.admin_internal_key.arn
     # Claude (WIZ-35) for the anthropic model tasks.
     ANTHROPIC_API_KEY = aws_secretsmanager_secret.anthropic_api_key.arn
+    # The external Ollama for knowledge embeddings (WIZ-62).
+    OLLAMA_BASE_URL = aws_secretsmanager_secret.ollama_url.arn
   }
 }
 

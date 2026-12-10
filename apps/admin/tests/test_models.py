@@ -2,8 +2,10 @@
 
 Purpose:
     Checks the WIZ-32 acceptance criteria without a real Ollama, using tests.fake_ollama on an
-    httpx.MockTransport under the real LangChain clients: the shipped config embeds knowledge
-    with nomic-embed-text:latest and answers with qwen3:4b-instruct; document and query texts
+    httpx.MockTransport under the real LangChain clients: the shipped config (WIZ-62) embeds
+    knowledge with Ollama nomic-embed-text:latest at OLLAMA_BASE_URL and answers with Claude
+    Haiku; tests of the ollama LLMs load the WIZ-32 Ollama models from tests/ollama_models.yaml;
+    document and query texts
     get the nomic prefixes; an item reaches ready and search finds it; MODELS_CONFIG and
     MODEL_<KIND>_<TASK> switch models per task, and two tasks can use different models; the
     older EMBEDDING_PROVIDER settings keep working, with the documented precedence; invalid
@@ -23,7 +25,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import make_settings
+from tests.conftest import OLLAMA_MODELS_CONFIG, make_settings
 from tests.fake_ollama import FakeOllama
 from tests.ingestion_helpers import inline_pipeline
 from tests.test_ingestion_pipeline import BREAD, TAX, search
@@ -67,8 +69,14 @@ def settings(**overrides):
     return make_settings(**overrides)
 
 
+def ollama_settings(**overrides):
+    """Test settings with the WIZ-32 Ollama models (tests/ollama_models.yaml) as MODELS_CONFIG."""
+    overrides.setdefault("models_config", OLLAMA_MODELS_CONFIG)
+    return settings(**overrides)
+
+
 class TestDefaults:
-    """The shipped config: Ollama, nomic-embed-text and qwen3:4b-instruct."""
+    """The shipped config (WIZ-62): Ollama nomic-embed-text embeddings, Claude Haiku 5.5 LLMs."""
 
     def test_default_specs(self):
         registry = load_registry(settings())
@@ -77,10 +85,10 @@ class TestDefaults:
         assert knowledge.options["dimensions"] == 768
         assert knowledge.options["document_prefix"] == "search_document: "
         assert knowledge.options["query_prefix"] == "search_query: "
-        reply = registry.spec("llm", "chat_reply")
-        assert (reply.provider, reply.model) == ("ollama", "qwen3:4b-instruct")
-        assert reply.options["temperature"] == 0.2
         assert registry.tasks("llm") == ["answer", "chat_reply", "extract", "summarise"]
+        for task in registry.tasks("llm"):
+            spec = registry.spec("llm", task)
+            assert (spec.provider, spec.model) == ("anthropic", "claude-haiku-5-5")
 
     def test_default_embedder_is_prefixed_ollama(self):
         embedder = load_registry(settings()).embedder("knowledge")
@@ -88,8 +96,44 @@ class TestDefaults:
         assert isinstance(embedder.inner, OllamaEmbedder)
         assert (embedder.name, embedder.dimensions) == ("nomic-embed-text:latest", 768)
 
+    def test_external_ollama_url(self):
+        url = "https://ollama.example.com"
+        embedder = load_registry(settings(ollama_base_url=url)).embedder("knowledge")
+        assert embedder.inner.langchain.base_url == url
+
+    def test_external_ollama_url_with_credentials_sends_basic_auth(self):
+        import httpx
+
+        seen = {}
+
+        def handler(request):
+            seen["url"], seen["auth"] = str(request.url), request.headers.get("authorization")
+            return httpx.Response(200, json={"model": "m", "embeddings": [[0.5] * 768]})
+
+        embedder = OllamaEmbedder(
+            base_url="https://user:pw@ollama.example.com", transport=httpx.MockTransport(handler)
+        )
+        assert len(embedder.embed_query("x")) == 768
+        assert seen == {
+            "url": "https://ollama.example.com/api/embed",
+            "auth": "Basic dXNlcjpwdw==",  # user:pw
+        }
+
+    def test_default_llms_start_without_a_key_and_warn(self, caplog):
+        registry = load_registry(settings(anthropic_api_key=""))
+        assert registry.spec("llm", "summarise").provider == "anthropic"
+        assert "ANTHROPIC_API_KEY must be set" in caplog.text
+
+    def test_configured_anthropic_task_without_a_key_stops_start_up(self):
+        s = settings(
+            anthropic_api_key="",
+            model_overrides=(("MODEL_LLM_ANSWER", "anthropic:claude-sonnet-5-5"),),
+        )
+        with pytest.raises(ModelConfigError, match="ANTHROPIC_API_KEY must be set"):
+            load_registry(s)
+
     def test_models_are_built_once(self, fake):
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
         assert registry.embedder("knowledge") is registry.embedder("knowledge")
         assert registry.llm("chat_reply") is registry.llm("chat_reply")
         registry.close()
@@ -100,20 +144,20 @@ class TestDefaults:
             registry.llm("nope")
 
     def test_ollama_base_url_setting(self, fake):
-        registry = load_registry(settings(ollama_base_url="http://ollama:11434"))
+        registry = load_registry(ollama_settings(ollama_base_url="http://ollama:11434"))
         assert registry.embedder("knowledge").inner.langchain.base_url == "http://ollama:11434"
 
     def test_create_app_sets_the_default_registry(self, fake):
-        app = create_app(make_settings())
+        app = create_app(make_settings(anthropic_api_key="test-key"))
         assert ai.default_registry() is app.state.models
-        assert ai.get_llm("chat_reply").name == "qwen3:4b-instruct"
+        assert ai.get_llm("chat_reply").name == "claude-haiku-5-5"
 
 
 class TestOllamaEmbeddings:
     """The ollama embedding provider through LangChain."""
 
     def test_knowledge_item_reaches_ready_and_search_finds_it(self, fake):
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
         pipeline = inline_pipeline(registry.embedder("knowledge"))
         app = create_app(make_settings(), knowledge=pipeline)
         with TestClient(app) as client:
@@ -163,7 +207,7 @@ class TestOllamaEmbeddings:
 
     def test_unreachable_ollama_fails_the_item_with_the_usual_message(self, fake):
         fake.connect_error = True
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
         app = create_app(make_settings(), knowledge=inline_pipeline(registry.embedder("knowledge")))
         with TestClient(app) as client:
             sign_up(client)
@@ -175,7 +219,7 @@ class TestLLM:
     """get_llm returns a LangChain-backed ChatModel."""
 
     def test_chat_reply_answers_with_qwen(self, fake):
-        registry = load_registry(settings(), transport=fake.transport)
+        registry = load_registry(ollama_settings(), transport=fake.transport)
         model = registry.llm("chat_reply")
         answer = model.invoke([("system", "Answer briefly."), ("human", "When do you open?")])
         assert answer == "We open at 7am."
@@ -185,7 +229,7 @@ class TestLLM:
         assert [m["role"] for m in body["messages"]] == ["system", "user"]
 
     def test_string_prompt_and_streaming(self, fake):
-        model = load_registry(settings(), transport=fake.transport).llm("summarise")
+        model = load_registry(ollama_settings(), transport=fake.transport).llm("summarise")
         assert "".join(model.stream("Summarise this")) == "We open at 7am."
         assert fake.chat_requests[0]["messages"] == [{"role": "user", "content": "Summarise this"}]
         assert model.invoke([{"role": "user", "content": "hi"}]) == "We open at 7am."
@@ -193,7 +237,7 @@ class TestLLM:
     def test_langchain_model_is_exposed(self, fake):
         from langchain_ollama import ChatOllama
 
-        model = load_registry(settings(), transport=fake.transport).llm("chat_reply")
+        model = load_registry(ollama_settings(), transport=fake.transport).llm("chat_reply")
         assert isinstance(model.langchain, ChatOllama)
 
     @pytest.mark.parametrize(
@@ -206,7 +250,7 @@ class TestLLM:
     )
     def test_errors_become_llm_error(self, fake, attr, value, message):
         setattr(fake, attr, value)
-        model = load_registry(settings(), transport=fake.transport).llm("chat_reply")
+        model = load_registry(ollama_settings(), transport=fake.transport).llm("chat_reply")
         with pytest.raises(LLMError, match=message):
             model.invoke("hi")
         with pytest.raises(LLMError):
@@ -231,7 +275,7 @@ class TestSwitching:
 
     def test_env_override_changes_one_task(self, fake):
         registry = load_registry(
-            settings(model_overrides=(("MODEL_LLM_CHAT_REPLY", "ollama:qwen3:8b"),)),
+            ollama_settings(model_overrides=(("MODEL_LLM_CHAT_REPLY", "ollama:qwen3:8b"),)),
             transport=fake.transport,
         )
         reply = registry.spec("llm", "chat_reply")

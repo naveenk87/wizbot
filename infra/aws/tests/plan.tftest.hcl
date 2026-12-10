@@ -190,13 +190,13 @@ run "plan" {
   }
 
   assert {
-    condition     = local.admin_environment.OLLAMA_BASE_URL == "http://ollama.wizbot-production.internal:11434"
-    error_message = "The admin must reach Ollama at its private DNS name (WIZ-32)."
+    condition     = local.admin_secrets.OLLAMA_BASE_URL == aws_secretsmanager_secret.ollama_url.arn && !contains(keys(local.admin_environment), "OLLAMA_BASE_URL") && !contains(keys(local.api_environment), "OLLAMA_BASE_URL") && contains(data.aws_iam_policy_document.execution_secrets.statement[0].resources, aws_secretsmanager_secret.ollama_url.arn)
+    error_message = "The admin reads the external Ollama URL from Secrets Manager; there is no Ollama service (WIZ-62)."
   }
 
   assert {
-    condition     = local.admin_environment.MODEL_EMBEDDING_KNOWLEDGE == "ollama:nomic-embed-text:latest" && local.admin_environment.MODEL_LLM_CHAT_REPLY == "anthropic:claude-haiku-5-5"
-    error_message = "The admin must get the model per task (WIZ-32)."
+    condition     = local.admin_environment.MODEL_EMBEDDING_KNOWLEDGE == "ollama:nomic-embed-text:latest" && local.admin_environment.OLLAMA_TIMEOUT_SECONDS == "120" && local.admin_environment.MODEL_LLM_CHAT_REPLY == "anthropic:claude-haiku-5-5" && local.admin_environment.MODEL_LLM_SUMMARISE == "anthropic:claude-haiku-5-5"
+    error_message = "The admin must get the model per task: embeddings on the external Ollama, every LLM task on Claude (WIZ-32, WIZ-62)."
   }
 
   assert {
@@ -250,30 +250,19 @@ run "plan" {
   }
 
   assert {
-    condition     = aws_vpc_security_group_ingress_rule.ollama_from_tasks.referenced_security_group_id == aws_security_group.tasks.id && aws_ecs_service.ollama.network_configuration[0].assign_public_ip == false
-    error_message = "Ollama must be private and reachable only from the app tasks."
-  }
-
-  assert {
-    condition     = aws_ecs_task_definition.ollama.memory >= 8192 && aws_efs_file_system.ollama.encrypted
-    error_message = "Ollama needs at least 8 GB for a 4B model on CPU, and an encrypted model store."
-  }
-
-  assert {
     condition = alltrue([
       for interval in [
         aws_lb_target_group.api.health_check[0].interval,
         aws_lb_target_group.admin.health_check[0].interval,
         jsondecode(aws_ecs_task_definition.api.container_definitions)[0].healthCheck.interval,
         jsondecode(aws_ecs_task_definition.admin.container_definitions)[0].healthCheck.interval,
-        jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.interval,
       ] : interval == 60
     ])
     error_message = "The load balancer and container health checks run once a minute (WIZ-46)."
   }
 
   assert {
-    condition     = alltrue([for tg in [aws_lb_target_group.api, aws_lb_target_group.admin] : tg.health_check[0].timeout == 5 && tg.health_check[0].healthy_threshold == 2 && tg.health_check[0].unhealthy_threshold == 3]) && alltrue([for td in [aws_ecs_task_definition.api, aws_ecs_task_definition.admin] : jsondecode(td.container_definitions)[0].healthCheck.timeout == 5 && jsondecode(td.container_definitions)[0].healthCheck.retries == 3 && jsondecode(td.container_definitions)[0].healthCheck.startPeriod == 20]) && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.timeout == 10 && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.retries == 10 && jsondecode(aws_ecs_task_definition.ollama.container_definitions)[0].healthCheck.startPeriod == 300
+    condition     = alltrue([for tg in [aws_lb_target_group.api, aws_lb_target_group.admin] : tg.health_check[0].timeout == 5 && tg.health_check[0].healthy_threshold == 2 && tg.health_check[0].unhealthy_threshold == 3]) && alltrue([for td in [aws_ecs_task_definition.api, aws_ecs_task_definition.admin] : jsondecode(td.container_definitions)[0].healthCheck.timeout == 5 && jsondecode(td.container_definitions)[0].healthCheck.retries == 3 && jsondecode(td.container_definitions)[0].healthCheck.startPeriod == 20])
     error_message = "Only the health check intervals changed in WIZ-46: timeouts, thresholds, retries and start periods stay as they were."
   }
   assert {

@@ -64,7 +64,7 @@ resource "aws_cloudwatch_metric_alarm" "unhealthy_hosts" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "no_running_tasks" {
-  for_each            = { api = aws_ecs_service.api.name, admin = aws_ecs_service.admin.name, ollama = aws_ecs_service.ollama.name }
+  for_each            = { api = aws_ecs_service.api.name, admin = aws_ecs_service.admin.name }
   alarm_name          = "${local.name}-${each.key}-no-tasks"
   alarm_description   = "The ${each.key} service has no running tasks."
   namespace           = "ECS/ContainerInsights"

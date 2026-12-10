@@ -1,0 +1,27 @@
+# The WIZ-32 Ollama models, which were the shipped defaults until WIZ-62. Tests that exercise the
+# ollama providers through tests/fake_ollama.py point MODELS_CONFIG here
+# (tests.conftest.OLLAMA_MODELS_CONFIG).
+embedding:
+  knowledge:
+    provider: ollama
+    model: nomic-embed-text:latest
+    dimensions: 768
+    document_prefix: "search_document: "
+    query_prefix: "search_query: "
+
+llm:
+  chat_reply:
+    provider: ollama
+    model: qwen3:4b-instruct
+    temperature: 0.2
+  answer:
+    provider: ollama
+    model: qwen3:4b-instruct
+    temperature: 0.1
+  extract:
+    provider: ollama
+    model: qwen3:4b-instruct
+    temperature: 0
+  summarise:
+    provider: ollama
+    model: qwen3:4b-instruct

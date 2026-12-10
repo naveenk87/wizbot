@@ -25,7 +25,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import make_settings
+from tests.conftest import OLLAMA_MODELS_CONFIG, make_settings
 from tests.fake_knowledge_pipeline import FakeKnowledgePipeline
 from tests.fake_ollama import FakeOllama
 from tests.ingestion_helpers import inline_pipeline
@@ -360,9 +360,9 @@ class TestFailures:
 class TestModelTask:
     """The "answer" task in the model registry."""
 
-    def test_answer_task_defaults_to_qwen(self):
+    def test_answer_task_defaults_to_claude_haiku(self):
         spec = load_registry(make_settings()).spec("llm", "answer")
-        assert (spec.provider, spec.model) == ("ollama", "qwen3:4b-instruct")
+        assert (spec.provider, spec.model) == ("anthropic", "claude-haiku-5-5")
 
     def test_answer_task_can_be_overridden(self):
         settings = make_settings(
@@ -377,7 +377,9 @@ class TestModelTask:
         client, business, db = app_db
         pipeline.chunks = [chunk(add_item(client))]
         fake = FakeOllama(reply="We open at 9am [1].")
-        registry = load_registry(make_settings(), transport=fake.transport)
+        registry = load_registry(
+            make_settings(models_config=OLLAMA_MODELS_CONFIG), transport=fake.transport
+        )
         answer = ans.answer_question(db, business, "When?", retriever=pipeline, registry=registry)
         assert answer.status == "answered" and answer.text == "We open at 9am [1]."
         assert answer.model == "qwen3:4b-instruct"

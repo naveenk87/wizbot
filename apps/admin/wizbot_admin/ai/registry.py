@@ -14,12 +14,14 @@ Purpose:
     2. The file MODELS_CONFIG names (YAML), task by task.
     3. For embedding.knowledge only: the older EMBEDDING_PROVIDER and EMBEDDING_* settings, when
        EMBEDDING_PROVIDER is set (so deployments from before WIZ-32 keep their model).
-    4. default_models.yaml next to this module (Ollama: nomic-embed-text:latest, qwen3:4b-instruct).
+    4. default_models.yaml next to this module (WIZ-62: Ollama nomic-embed-text:latest at
+       OLLAMA_BASE_URL for embeddings, Claude Haiku 5.5 for every LLM task).
 
-    LLM providers: "ollama" (local, the shipped default) and "anthropic" (Claude through
-    langchain-anthropic, WIZ-35), e.g. MODEL_LLM_ANSWER=anthropic:claude-haiku-5-5. An anthropic
-    task needs its API key (ANTHROPIC_API_KEY, or the variable its api_key_env names) at
-    start-up, and takes no temperature, top_p or top_k (Claude rejects them).
+    LLM providers: "anthropic" (Claude through langchain-anthropic, WIZ-35, the shipped default)
+    and "ollama". An anthropic task set by MODELS_CONFIG or MODEL_* needs its API key
+    (ANTHROPIC_API_KEY, or the variable its api_key_env names) at start-up; the shipped defaults
+    only log a warning without it, so the app starts for local work and its LLM calls fail as
+    unavailable. Anthropic takes no temperature, top_p or top_k (Claude rejects them).
 
 How it is used:
     main.create_app calls load_registry(settings), keeps it on app.state.models and makes it
@@ -350,16 +352,24 @@ def _anthropic_defaults(settings: Settings) -> dict[str, dict[str, Any]]:
 
 
 def _check_keys(specs: Mapping[tuple[str, str], ModelSpec], settings: Settings) -> None:
-    """Stop start-up when an anthropic task has no API key (names the variable, not the key)."""
+    """Stop start-up when an anthropic task has no API key (names the variable, not the key).
+
+    Tasks left on the shipped defaults only log a warning (WIZ-62): the app starts without a
+    key for local work, and their calls fail as "model unavailable".
+    """
     for spec in specs.values():
         if spec.provider != "anthropic":
             continue
         key_env = spec.options.get("api_key_env") or ANTHROPIC_KEY_ENV
         if not _anthropic_key(settings, key_env).strip():
-            raise ModelConfigError(
+            message = (
                 f"{spec.kind}.{spec.task} ({spec.source}): {key_env} must be set to use "
                 f"provider 'anthropic' ({spec.model})"
             )
+            if spec.source == DEFAULT_CONFIG.name:
+                log.warning("%s; its model calls will fail until it is set", message)
+                continue
+            raise ModelConfigError(message)
 
 
 def load_registry(
