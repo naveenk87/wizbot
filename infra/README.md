@@ -20,7 +20,7 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
         ┌──────┴─────────────────────────────────────┴──┐
         │ RDS Postgres 16 (private, encrypted, backups) │
         └───────────────────────────────────────────────┘
-   Knowledge embeddings run inside the admin task; LLM tasks call Claude (WIZ-62).
+   Knowledge embeddings go to an external Ollama (URL in a secret); LLM tasks call Claude (WIZ-62).
    Outbound to Meta's Graph API through one NAT gateway.
    Secrets in Secrets Manager. Logs and alarms in CloudWatch.
 ```
@@ -47,24 +47,24 @@ Nothing here is applied automatically: you run `terraform apply` yourself, and t
 - **One NAT gateway.** This saves about $35 a month over one per zone. If that zone goes down, outbound calls to Meta stop until it recovers.
 - **Keep the admin app at one task** until its login rate limiter moves out of memory.
 
-Rough cost at the defaults: about $100 to $120 a month, plus Claude usage. WIZ-62 removed the Ollama service (about $170 a month); the admin task grew to 0.5 vCPU and 2 GB for the in-process embedding model. The NAT gateway, load balancer and RDS `db.t4g.micro` make up most of the rest.
+Rough cost at the defaults: about $90 to $110 a month, plus Claude usage and whatever hosts the external Ollama. WIZ-62 removed the Ollama ECS service (about $170 a month). The NAT gateway, load balancer and RDS `db.t4g.micro` make up most of the rest.
 
 ### Models (WIZ-32, WIZ-62)
 
-There is no model server. The admin embeds knowledge in its own process with fastembed (`nomic-ai/nomic-embed-text-v1.5-Q`, 768 dimensions, ONNX on CPU), and the model is baked into the admin image at build time, so tasks need no download at start. Every LLM task uses Claude Haiku 5.5. Variables:
+AWS runs no model server. Knowledge embeddings (`nomic-embed-text:latest`, 768 dimensions) go to an external Ollama that you run elsewhere; the admin reads its URL from the `ollama_url_secret_name` secret as `OLLAMA_BASE_URL` and reaches it through the NAT gateway. Every LLM task uses Claude Haiku 5.5. Variables:
 
 | Variable | Default | What it does |
 |---|---|---|
-| `knowledge_embedding_model` | `fastembed:nomic-ai/nomic-embed-text-v1.5-Q` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE`. Another fastembed model also needs the admin image's `EMBEDDING_MODEL` build arg, or it downloads on first use |
+| `knowledge_embedding_model` | `ollama:nomic-embed-text:latest` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE`; the external Ollama must have it pulled |
+| `ollama_timeout_seconds` | `120` | `OLLAMA_TIMEOUT_SECONDS`, the admin's timeout for each embedding request |
 | `answer_model`, `chat_reply_model`, `extract_model`, `summarise_model` | `anthropic:claude-haiku-5-5` | Passed to the admin as `MODEL_LLM_ANSWER`, `MODEL_LLM_CHAT_REPLY`, `MODEL_LLM_EXTRACT` and `MODEL_LLM_SUMMARISE` |
-| `admin_cpu`, `admin_memory` | `512`, `2048` | Admin task size, with room for the embedding model |
 | `anthropic_timeout_seconds` | `20` | `ANTHROPIC_TIMEOUT_SECONDS`, below the admin's 30 second answer timeout |
 | `anthropic_max_tokens`, `anthropic_chat_reply_effort` | `2048`, `low` | `ANTHROPIC_MAX_TOKENS` (Claude's reply cap, thinking included) and `ANTHROPIC_CHAT_REPLY_EFFORT` (thinking effort for WhatsApp replies; empty uses the model's default) |
 | `chat_history_messages`, `chat_history_tokens`, `chat_history_max_age_hours`, `chat_history_retrieval_turns` | `10`, `1000`, `24`, `1` | Chat history in WhatsApp answers (WIZ-36), passed to the admin and API as `CHAT_HISTORY_*`. `chat_history_messages = 0` turns it off |
 | `customer_stages_enabled`, `customer_stage_auto_advance`, `customer_stage_timezone`, `customer_stage_check_interval_seconds` | `true`, `true`, `Europe/London`, `3600` | Customer stages (WIZ-39): the admin gets `CUSTOMER_STAGES_ENABLED`; the API gets all four `CUSTOMER_STAGE*` settings for the job that moves booked guests on by their dates |
 | `customer_summary_enabled`, `customer_summary_min_interval_seconds`, `customer_summary_tokens`, `customer_summary_timeout_seconds`, `customer_summary_retention_days`, `chat_history_messages_with_summary` | `true`, `120`, `300`, `30`, `90`, `4` | Customer summaries (WIZ-38): both tasks get all six; the API deletes summaries after the retention |
 
-**Claude (WIZ-35).** Every LLM task (Ask page, WhatsApp replies, date extraction and customer summaries) uses Claude Haiku 5.5; embeddings stay inside the admin task. Terraform creates the `anthropic_secret_name` secret with a `CHANGE_ME` placeholder and passes it to the admin and API tasks as `ANTHROPIC_API_KEY`. Until the real key is set, Claude answers 401: the Ask page says the model is unavailable and summaries are not refreshed. Set it, then run the Deploy workflow:
+**Claude (WIZ-35).** Every LLM task (Ask page, WhatsApp replies, date extraction and customer summaries) uses Claude Haiku 5.5; embeddings go to the external Ollama. Terraform creates the `anthropic_secret_name` secret with a `CHANGE_ME` placeholder and passes it to the admin and API tasks as `ANTHROPIC_API_KEY`. Until the real key is set, Claude answers 401: the Ask page says the model is unavailable and summaries are not refreshed. Set it, then run the Deploy workflow:
 
 ```bash
 aws secretsmanager put-secret-value --region eu-west-2 \
@@ -72,9 +72,19 @@ aws secretsmanager put-secret-value --region eu-west-2 \
   --secret-string 'sk-ant-...'
 ```
 
-Customer questions, the knowledge chunks retrieved for them, and the messages summarised for a customer are sent to Anthropic's API. Knowledge text is embedded on our own servers.
+Customer questions, the knowledge chunks retrieved for them, and the messages summarised for a customer are sent to Anthropic's API. Knowledge text and questions are embedded on the external Ollama.
 
-**Upgrading from Ollama (WIZ-62).** `terraform apply` destroys the Ollama ECS service, its EFS model store, security groups and the `<name>.internal` Cloud Map namespace, and resizes the admin task; then run the Deploy workflow. On its first start the new admin re-embeds every knowledge item with the new model (same 768 dimensions, so no table rebuild); search finds an item again once it is re-embedded. Changing `knowledge_embedding_model` to a model with other dimensions needs the re-embed step in `apps/admin/README.md` ("Switching the embedding model"). The admin service ignores task definition changes made by Terraform, so after `terraform apply` run the deploy workflow to roll the new environment out to the admin.
+**External Ollama (WIZ-62).** Terraform creates the `ollama_url_secret_name` secret with a placeholder (`http://ollama.invalid:11434`) that fails every embedding with "Couldn't reach the embedding service". Set the real URL, then run the Deploy workflow:
+
+```bash
+aws secretsmanager put-secret-value --region eu-west-2 \
+  --secret-id "$(terraform output -raw ollama_url_secret_name)" \
+  --secret-string 'https://ollama.example.com'
+```
+
+Ollama has no authentication of its own, so put it behind HTTPS and a proxy that checks credentials, and include them in the URL (`https://user:password@ollama.example.com`); keep it off the open internet otherwise. The server needs `ollama pull nomic-embed-text:latest`.
+
+**Upgrading (WIZ-62).** `terraform apply` destroys the Ollama ECS service, its EFS model store, security groups and the `<name>.internal` Cloud Map namespace, and creates the URL secret. Existing knowledge vectors stay valid: the model is the same, so nothing is re-embedded. Changing `knowledge_embedding_model` to a model with other dimensions needs the re-embed step in `apps/admin/README.md` ("Switching the embedding model"). The admin service ignores task definition changes made by Terraform, so after `terraform apply` run the deploy workflow to roll the new environment out to the admin.
 
 ## First-time setup
 

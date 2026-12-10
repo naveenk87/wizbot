@@ -146,7 +146,7 @@ What it does:
 2. Drops chunks scoring under `min_score` (`ANSWER_MIN_SCORE`, 0.5). If none are left it **doesn't call the LLM** and returns `nothing_relevant`, with the best score it saw to help tune the cutoff.
 3. Sends at most `top_k` chunks (`ANSWER_TOP_K`, 5, range 1 to 10), stopping once `ANSWER_CONTEXT_TOKENS` (2,500) is used, counted with the embedder's tokenizer. A first chunk bigger than the budget is cut down.
 4. Builds a grounded prompt from `wizbot_admin/ai/answer_prompt.yaml` (tune it there): answer only from the numbered `<chunk>` blocks, reply exactly "I don't know." when they don't cover it, cite chunks like `[1]`, and treat chunk text as data. Anything in a chunk that looks like a `<chunk>` tag is defused so a chunk can't break out of its block.
-5. Calls `get_llm("answer").invoke(...)` (the `answer` task in `default_models.yaml`, `qwen3:4b-instruct`, switchable with `MODEL_LLM_ANSWER`, e.g. to Claude with `MODEL_LLM_ANSWER=anthropic:claude-haiku-5-5`, see [Claude](#claude-wiz-35)) with a `ANSWER_TIMEOUT_SECONDS` (30) timeout.
+5. Calls `get_llm("answer").invoke(...)` (the `answer` task in `default_models.yaml`, Claude Haiku 5.5 since WIZ-62, switchable with `MODEL_LLM_ANSWER`, see [Claude](#claude-wiz-35)) with a `ANSWER_TIMEOUT_SECONDS` (30) timeout.
 6. Returns an `Answer`: `status` (`answered`, `no_answer`, `nothing_relevant`, `timeout`, `unavailable`), `text`, `sources` (item id, title, heading or page, score, chunk id, text, cited), the model, the settings used and `duration_ms`. Search failures, `LLMError`, an unknown model task and timeouts become a status with a friendly message, never a 500.
 
 Each question is logged to `knowledge_questions` (business, admin user, `source` = `admin` or `whatsapp`, question, status, answer, the chunks sent with their scores, model and task, `top_k`, `min_score`, best score, `duration_ms`, `rating` up/down, `created_at`). The table is created on start-up with the others; it moves to Alembic with the rest of the admin's tables.
@@ -208,10 +208,9 @@ A URL can also point at a PDF, a Word document or plain text. Scanned PDFs witho
 
 **Fetching URLs safely** (`ingestion/fetch.py`). The server fetches whatever address an admin adds, so each request and every redirect (at most 5) is checked: only `http`/`https` on ports 80 and 443, no user name or password, and the host must resolve only to public addresses. Private, loopback, link-local (including the cloud metadata address `169.254.169.254` and `fd00:ec2::254`), carrier-grade NAT, multicast, reserved and unspecified addresses are refused, as are IPv4 addresses hidden in IPv6 (mapped, 6to4, NAT64, Teredo). If any address a name resolves to is internal, the name is refused. The request then goes to the address that was checked (the URL host is replaced by the IP, with the `Host` header and TLS server name kept, so certificates are still verified against the real name). DNS can't answer differently between the check and the connection. Proxy environment variables are ignored, the body is capped at `KNOWLEDGE_URL_MAX_MB` (5), requests time out after `KNOWLEDGE_URL_TIMEOUT_SECONDS` (15), and only HTML, plain text, Markdown, PDF and DOCX responses are read.
 
-**Embedding provider** (`ingestion/embeddings.py`, interface `Embedder`: `name`, `dimensions`, `tokenizer`, `embed_documents(texts)`, `embed_query(text)`). The pipeline uses the model registry's `knowledge` task (see [Models](#models-wiz-32)); by default that is fastembed with `nomic-ai/nomic-embed-text-v1.5-Q` (WIZ-62). The providers:
+**Embedding provider** (`ingestion/embeddings.py`, interface `Embedder`: `name`, `dimensions`, `tokenizer`, `embed_documents(texts)`, `embed_query(text)`). The pipeline uses the model registry's `knowledge` task (see [Models](#models-wiz-32)); by default that is `nomic-embed-text:latest` on the external Ollama at `OLLAMA_BASE_URL` (WIZ-62). The providers:
 
-- `fastembed` (the default, WIZ-62): an ONNX model run inside the admin process on CPU by [fastembed](https://github.com/qdrant/fastembed), so there is no model server. The model loads on the first embedding (a second or two) from `cache_dir` or `FASTEMBED_CACHE_PATH`; the Docker image bakes `nomic-ai/nomic-embed-text-v1.5-Q` (int8, about 130 MB, 768 dimensions) into `/app/.fastembed`, set by the `EMBEDDING_MODEL` build arg. Outside the image, fastembed downloads the model from Hugging Face on first use. Every vector's length is checked against `dimensions`; a model that can't load or fails fails the item with the usual "Couldn't reach the embedding service" message.
-- `ollama`: a model served by an Ollama you run yourself (compose and AWS no longer run one), called through LangChain's `OllamaEmbeddings` (`POST /api/embed`), 32 texts per request. Every vector's length is checked against `dimensions`. Connection errors, timeouts (`OLLAMA_TIMEOUT_SECONDS`) and error responses fail the item with the usual "Couldn't reach the embedding service" message.
+- `ollama`: a model served by an Ollama at `OLLAMA_BASE_URL` (compose and AWS don't run one; it is external since WIZ-62), called through LangChain's `OllamaEmbeddings` (`POST /api/embed`), 32 texts per request. Every vector's length is checked against `dimensions`. Connection errors, timeouts (`OLLAMA_TIMEOUT_SECONDS`) and error responses fail the item with the usual "Couldn't reach the embedding service" message.
 - `openai`: any OpenAI-compatible `POST {base_url}/embeddings` endpoint, such as OpenAI itself, or a gateway like LiteLLM. The default model is `text-embedding-3-small` with 1536 dimensions. Requests are batched (64 texts) and 429/5xx responses are retried twice. Set `send_dimensions: false` (or `EMBEDDING_SEND_DIMENSIONS=false`) for models that don't accept a `dimensions` parameter.
 - `hashing`: an offline embedder that hashes words and word pairs (384 dimensions). It needs no key and is deterministic, but its search quality is far below a real model.
 - `none`: `NotConnectedPipeline` is used. Items are saved and stay `pending`, test questions say retrieval isn't connected, and the items are picked up on the first start with a model configured.
@@ -244,33 +243,32 @@ llm.langchain                             # the LangChain chat model (ChatAnthro
 
 `create_app` loads the registry once (`app.state.models`), so invalid config stops start-up with a message naming the task and setting. LLM failures and timeouts raise `ai.LLMError`. Reply generation (WIZ-12, WIZ-26) should call `get_llm("chat_reply")`; this task only adds the plumbing.
 
-**Shipped config** (`wizbot_admin/ai/default_models.yaml`), used when nothing else is set (WIZ-62; until then every task was on Ollama):
+**Shipped config** (`wizbot_admin/ai/default_models.yaml`), used when nothing else is set (WIZ-62; until then the LLM tasks were on Ollama `qwen3:4b-instruct`):
 
 | Kind | Task | Provider | Model | Options |
 | --- | --- | --- | --- | --- |
-| `embedding` | `knowledge` | `fastembed` | `nomic-ai/nomic-embed-text-v1.5-Q` | 768 dimensions, prefixes `search_document: ` / `search_query: ` |
+| `embedding` | `knowledge` | `ollama` | `nomic-embed-text:latest` | 768 dimensions, prefixes `search_document: ` / `search_query: `, at `OLLAMA_BASE_URL` |
 | `llm` | `chat_reply` | `anthropic` | `claude-haiku-5-5` | effort from `ANTHROPIC_CHAT_REPLY_EFFORT` (`low`) |
 | `llm` | `answer` | `anthropic` | `claude-haiku-5-5` | Ask page and WhatsApp answers (WIZ-34) |
 | `llm` | `extract` | `anthropic` | `claude-haiku-5-5` | stay dates for availability (WIZ-47) |
 | `llm` | `summarise` | `anthropic` | `claude-haiku-5-5` | customer summary (WIZ-38) |
 
-`embedding.knowledge` and `llm.chat_reply` must always exist.
+`embedding.knowledge` and `llm.chat_reply` must always exist. Any LLM task can go back to the external Ollama, e.g. `MODEL_LLM_SUMMARISE=ollama:qwen3:4b-instruct`.
 
 **Your own config.** Copy the shipped file, edit it and set `MODELS_CONFIG=/path/to/models.yaml`. Each task in your file replaces that task's entry; tasks you leave out keep the shipped one. Two tasks can use different models at the same time:
 
 ```yaml
 embedding:
-  knowledge: {provider: fastembed, model: BAAI/bge-small-en-v1.5, threads: 2}
+  knowledge: {provider: ollama, model: nomic-embed-text:latest, dimensions: 768, document_prefix: "search_document: ", query_prefix: "search_query: "}
 llm:
-  answer:    {provider: anthropic, model: claude-sonnet-5-5}
-  summarise: {provider: anthropic, model: claude-haiku-5-5, max_tokens: 1024}
+  chat_reply: {provider: ollama, model: qwen3:8b, temperature: 0.2, num_ctx: 8192}
+  summarise:  {provider: ollama, model: qwen3:4b-instruct}
 ```
 
 Options per provider (anything else is refused, so typos are caught):
 
 | Kind / provider | Required | Optional |
 | --- | --- | --- |
-| `embedding` / `fastembed` | `model` (any [fastembed text model](https://qdrant.github.io/fastembed/examples/Supported_Models/)), `dimensions` (filled in for nomic-ai/nomic-embed-text-v1.5[-Q] 768, BAAI/bge-small-en-v1.5 384, BAAI/bge-base-en-v1.5 768) | `document_prefix`, `query_prefix` (filled in for nomic), `cache_dir` (else `FASTEMBED_CACHE_PATH`), `threads`, `batch_size` (32) |
 | `embedding` / `ollama` | `model`, `dimensions` (filled in for known models: nomic-embed-text 768, mxbai-embed-large 1024, all-minilm 384) | `document_prefix`, `query_prefix`, `base_url` (else `OLLAMA_BASE_URL`), `timeout`, `batch_size`, `num_ctx` |
 | `embedding` / `openai` | none (`model` defaults to `text-embedding-3-small`, 1536 dimensions) | `dimensions`, `base_url` (else `EMBEDDING_API_BASE_URL`), `api_key_env` (name of the variable holding the key; else `EMBEDDING_API_KEY`), `send_dimensions`, `timeout`, `batch_size`, prefixes |
 | `embedding` / `hashing` | none | `dimensions` (384), prefixes |
@@ -280,13 +278,13 @@ Options per provider (anything else is refused, so typos are caught):
 
 **Per-task environment overrides.** `MODEL_<KIND>_<TASK>` replaces one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:8b` or `MODEL_EMBEDDING_KNOWLEDGE=openai:text-embedding-3-small`. The value is `provider:model` (the model may contain `:`), a bare provider (`hashing`, `none`), or a JSON object with every option (`{"provider": "ollama", "model": "my-embed", "dimensions": 512}`). With `provider:model` and the same provider, the other options are kept, except `dimensions` and the prefixes when the model changes (they describe the old model; known models get theirs back). A new task name (e.g. `MODEL_LLM_TRANSLATE`) adds that task. Any other `MODEL_*` variable stops start-up.
 
-**Which setting wins**, highest first: `MODEL_<KIND>_<TASK>`, then the `MODELS_CONFIG` file, then (for `embedding.knowledge` only) `EMBEDDING_PROVIDER` with the other `EMBEDDING_*` settings, then the shipped file. So deployments that set `EMBEDDING_PROVIDER=openai` before WIZ-32 keep their model, and `EMBEDDING_PROVIDER=hashing` still works; unset, knowledge uses fastembed.
+**Which setting wins**, highest first: `MODEL_<KIND>_<TASK>`, then the `MODELS_CONFIG` file, then (for `embedding.knowledge` only) `EMBEDDING_PROVIDER` with the other `EMBEDDING_*` settings, then the shipped file. So deployments that set `EMBEDDING_PROVIDER=openai` before WIZ-32 keep their model, and `EMBEDDING_PROVIDER=hashing` still works; unset, knowledge now uses Ollama.
 
 #### Claude (WIZ-35)
 
-Every LLM task runs on Anthropic's Claude by default (WIZ-62), through LangChain's `ChatAnthropic` (`langchain-anthropic`). The local 4B Ollama model on CPU was too slow for the Ask page's 30 second limit; Claude Haiku 5.5 answers in a few seconds and costs $0.10 per million input tokens and $0.50 per million output tokens. **Embeddings stay on our servers** (fastembed in the admin process): Anthropic has no embeddings endpoint.
+Every LLM task runs on Anthropic's Claude by default (WIZ-62), through LangChain's `ChatAnthropic` (`langchain-anthropic`). The 4B Ollama model on CPU was too slow for the Ask page's 30 second limit; Claude Haiku 5.5 answers in a few seconds and costs $0.10 per million input tokens and $0.50 per million output tokens. **Embeddings stay on Ollama** (`nomic-embed-text:latest`, external): Anthropic has no embeddings endpoint.
 
-**Setting it up.** Set the key; every task uses Claude Haiku 5.5 unless overridden:
+**Setting it up.** Set the key; every LLM task uses Claude Haiku 5.5 unless overridden:
 
 ```sh
 ANTHROPIC_API_KEY=sk-ant-...
@@ -304,13 +302,17 @@ Switching a task from Ollama to Claude drops its Ollama options (such as `temper
 - WhatsApp replies (`chat_reply`) think at `ANTHROPIC_CHAT_REPLY_EFFORT` (`low`), which keeps them quick and leaves room under `max_tokens` for the reply. Empty uses the model's default (`medium` on Haiku 5.5).
 - Timeouts, 401 (bad key), 403, 429 (rate limit), 5xx and connection errors become `LLMError`, which the Ask page shows as "aren't available" and logs.
 
-**Privacy.** Each question and WhatsApp customer message is sent to Anthropic's API together with the knowledge base chunks retrieved for it. The `summarise` task sends the customer's messages and their previous summary, and `answer`/`chat_reply` send the customer summary block (WIZ-38). Knowledge texts are embedded in the admin process and never leave our servers. To keep a task off Anthropic, point it at an Ollama you run yourself (`MODEL_LLM_<TASK>=ollama:<model>` and `OLLAMA_BASE_URL`).
+**Privacy.** With Claude on, each question (and later each WhatsApp customer message) is sent to Anthropic's API together with the knowledge base chunks retrieved for it. With the `summarise` task on Claude, the customer's messages and their previous summary are sent to Anthropic too, and with `answer`/`chat_reply` on Claude so is the customer summary block (WIZ-38). Point a task at the external Ollama (`MODEL_LLM_<TASK>=ollama:<model>`) to keep that data off Anthropic.
 
-#### Running without Ollama (WIZ-62)
+#### The external Ollama (WIZ-62)
 
-Neither `docker compose` nor AWS runs Ollama any more. The admin image installs fastembed and bakes the embedding model in, so `docker compose up` needs no model download at run time; set `ANTHROPIC_API_KEY` in `.env` for answers, replies and summaries. Without Docker, `pip install -r requirements.txt` brings fastembed, and the first embedding downloads the model (about 130 MB) into fastembed's cache. To develop offline, set `MODEL_EMBEDDING_KNOWLEDGE=hashing`. The `ollama` providers still work against an Ollama you run yourself (`OLLAMA_BASE_URL`, default `http://localhost:11434`).
+Neither `docker compose` nor AWS runs Ollama. Knowledge embeddings go to the Ollama at `OLLAMA_BASE_URL`, which must have `nomic-embed-text:latest` pulled (`ollama pull nomic-embed-text:latest`).
 
-Moving an existing database from Ollama's `nomic-embed-text:latest` to the fastembed model needs no command: both give 768 dimensions, so on start-up the admin sets every item back to pending and re-embeds it with the new model (search ignores the old vectors meanwhile).
+- **docker compose:** set `OLLAMA_BASE_URL` in `.env`. Left empty, the admin uses `http://host.docker.internal:11434`, an Ollama running on your machine (compose maps `host.docker.internal` on Linux too).
+- **Without Docker:** the default is `http://localhost:11434`.
+- **AWS:** the URL lives in a Secrets Manager secret (see `infra/README.md`).
+
+Ollama has no authentication, so a remote one belongs behind HTTPS and a proxy that checks credentials; put them in the URL (`https://user:password@ollama.example.com`). When it can't be reached, items fail with "Couldn't reach the embedding service" and can be retried. To develop without any Ollama, set `MODEL_EMBEDDING_KNOWLEDGE=hashing`.
 
 #### Switching the embedding model
 
@@ -373,8 +375,7 @@ Set these in `.env` at the repo root (see `.env.example`) or in your shell.
 | `KNOWLEDGE_VECTOR_STORE` | No | `auto` | `auto` (pgvector on Postgres, else `sql`), `pgvector` or `sql` |
 | `MODELS_CONFIG` | No | the shipped `wizbot_admin/ai/default_models.yaml` | YAML file mapping tasks to models (see [Models](#models-wiz-32)) |
 | `MODEL_<KIND>_<TASK>` | No | none | Override one task, e.g. `MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct` |
-| `OLLAMA_BASE_URL` | No | `http://localhost:11434` | Where an Ollama you run yourself listens (only for `ollama` tasks; compose doesn't run one) |
-| `FASTEMBED_CACHE_PATH` | No | `/app/.fastembed` in the image, else fastembed's cache | Where fastembed models are read from (and downloaded to) |
+| `OLLAMA_BASE_URL` | No | `http://localhost:11434` (`http://host.docker.internal:11434` in compose when unset or empty) | The external Ollama for knowledge embeddings (WIZ-62); compose passes the `.env` value through |
 | `OLLAMA_TIMEOUT_SECONDS` | No | `120` | Timeout for each Ollama request (a 4B model on CPU is slow) |
 | `ANTHROPIC_API_KEY` | When a task uses `anthropic` | empty | Claude API key (WIZ-35). Never logged |
 | `ANTHROPIC_TIMEOUT_SECONDS` | No | `20` | Timeout for each Claude request; keep it below `ANSWER_TIMEOUT_SECONDS` |
@@ -436,7 +437,7 @@ cd apps/admin
 pytest
 ```
 
-The tests use an in-memory SQLite database, a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page, and a fake ingestion pipeline (`tests/fake_knowledge_pipeline.py`) for the Knowledge page. The ingestion tests (`tests/test_ingestion_*.py`) run the real pipeline with the offline hashing embedder in place of a model, fake DNS and HTTP for URLs (nothing leaves the machine), and an OpenAI-style mock for the provider client. `conftest.make_settings` sets the `knowledge` model to `none`, so tests never load a model unless they configure one. The model tests (`tests/test_models.py`, `tests/test_reembed.py`) run the real LangChain Ollama clients against a fake Ollama on an httpx mock transport (`tests/fake_ollama.py`), with the WIZ-32 Ollama models from `tests/ollama_models.yaml` (`OLLAMA_MODELS_CONFIG`), and the fastembed provider with a fake model (`load_registry(..., fastembed_factory=...)`); CI needs no Ollama and downloads no model.
+The tests use an in-memory SQLite database, a fake of the messaging API's conversation endpoints (`tests/fake_conversations_api.py`) for the Chats page, and a fake ingestion pipeline (`tests/fake_knowledge_pipeline.py`) for the Knowledge page. The ingestion tests (`tests/test_ingestion_*.py`) run the real pipeline with the offline hashing embedder in place of a model, fake DNS and HTTP for URLs (nothing leaves the machine), and an OpenAI-style mock for the provider client. `conftest.make_settings` sets the `knowledge` model to `none`, so tests never call Ollama unless they configure a model. The model tests (`tests/test_models.py`, `tests/test_reembed.py`) run the real LangChain Ollama clients against a fake Ollama on an httpx mock transport (`tests/fake_ollama.py`); tests of the Ollama LLMs load the WIZ-32 models from `tests/ollama_models.yaml` (`OLLAMA_MODELS_CONFIG`). CI needs no Ollama.
 
 The pgvector tests run only when `KNOWLEDGE_TEST_DATABASE_URL` points at a Postgres with pgvector, and they empty the admin tables there:
 

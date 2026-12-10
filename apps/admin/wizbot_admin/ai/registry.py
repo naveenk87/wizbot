@@ -14,16 +14,14 @@ Purpose:
     2. The file MODELS_CONFIG names (YAML), task by task.
     3. For embedding.knowledge only: the older EMBEDDING_PROVIDER and EMBEDDING_* settings, when
        EMBEDDING_PROVIDER is set (so deployments from before WIZ-32 keep their model).
-    4. default_models.yaml next to this module (WIZ-62: fastembed nomic-embed-text-v1.5-Q in
-       process for embeddings, Claude Haiku 5.5 for every LLM task).
+    4. default_models.yaml next to this module (WIZ-62: Ollama nomic-embed-text:latest at
+       OLLAMA_BASE_URL for embeddings, Claude Haiku 5.5 for every LLM task).
 
-    Embedding providers: "fastembed" (in process, the shipped default), "ollama" (an Ollama you
-    run yourself), "openai", "hashing" and "none". LLM providers: "anthropic" (Claude through
-    langchain-anthropic, WIZ-35, the shipped default) and "ollama". An anthropic task set by
-    MODELS_CONFIG or MODEL_* needs its API key (ANTHROPIC_API_KEY, or the variable its
-    api_key_env names) at start-up; the shipped defaults only log a warning without it, so the
-    app starts for local work and its LLM calls fail as unavailable. Anthropic takes no
-    temperature, top_p or top_k (Claude rejects them).
+    LLM providers: "anthropic" (Claude through langchain-anthropic, WIZ-35, the shipped default)
+    and "ollama". An anthropic task set by MODELS_CONFIG or MODEL_* needs its API key
+    (ANTHROPIC_API_KEY, or the variable its api_key_env names) at start-up; the shipped defaults
+    only log a warning without it, so the app starts for local work and its LLM calls fail as
+    unavailable. Anthropic takes no temperature, top_p or top_k (Claude rejects them).
 
 How it is used:
     main.create_app calls load_registry(settings), keeps it on app.state.models and makes it
@@ -92,16 +90,6 @@ _OPTIONS: dict[str, dict[str, dict[str, Any]]] = {
             "timeout": _NUM,
             "batch_size": int,
         },
-        # In process, ONNX on CPU (WIZ-62). cache_dir defaults to FASTEMBED_CACHE_PATH.
-        "fastembed": {
-            "model": str,
-            "dimensions": int,
-            "document_prefix": str,
-            "query_prefix": str,
-            "cache_dir": str,
-            "threads": int,
-            "batch_size": int,
-        },
         "hashing": {"dimensions": int, "document_prefix": str, "query_prefix": str},
         "none": {},
     },
@@ -131,12 +119,7 @@ _OPTIONS: dict[str, dict[str, dict[str, Any]]] = {
         },
     },
 }
-_REQUIRES_MODEL = {
-    ("embedding", "ollama"),
-    ("embedding", "fastembed"),
-    ("llm", "ollama"),
-    ("llm", "anthropic"),
-}
+_REQUIRES_MODEL = {("embedding", "ollama"), ("llm", "ollama"), ("llm", "anthropic")}
 ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
 ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # A retry budget for anthropic tasks that fits ANSWER_TIMEOUT_SECONDS. max_tokens comes from
@@ -150,17 +133,6 @@ KNOWN_EMBEDDING_MODELS: dict[str, dict[str, Any]] = {
         "document_prefix": "search_document: ",
         "query_prefix": "search_query: ",
     },
-    # fastembed names (WIZ-62): the same model family, so the same prefixes.
-    **{
-        name: {
-            "dimensions": 768,
-            "document_prefix": "search_document: ",
-            "query_prefix": "search_query: ",
-        }
-        for name in ("nomic-ai/nomic-embed-text-v1.5", "nomic-ai/nomic-embed-text-v1.5-Q")
-    },
-    "BAAI/bge-small-en-v1.5": {"dimensions": 384},
-    "BAAI/bge-base-en-v1.5": {"dimensions": 768},
     "mxbai-embed-large": {
         "dimensions": 1024,
         "query_prefix": "Represent this sentence for searching relevant passages: ",
@@ -401,17 +373,12 @@ def _check_keys(specs: Mapping[tuple[str, str], ModelSpec], settings: Settings) 
 
 
 def load_registry(
-    settings: Settings,
-    *,
-    transport: Any = None,
-    anthropic_transport: Any = None,
-    fastembed_factory: Any = None,
+    settings: Settings, *, transport: Any = None, anthropic_transport: Any = None
 ) -> ModelRegistry:
     """Read the default config, EMBEDDING_*, MODELS_CONFIG and MODEL_* overrides; check them.
 
-    `transport` (an httpx transport) is used for every Ollama request, `anthropic_transport`
-    (an httpx2 transport) for every Anthropic request, and `fastembed_factory` replaces
-    fastembed's TextEmbedding; tests pass fakes.
+    `transport` (an httpx transport) is used for every Ollama request, and `anthropic_transport`
+    (an httpx2 transport) for every Anthropic request; tests pass mocks.
     """
     entries = _read_yaml(DEFAULT_CONFIG)
     legacy = _legacy_knowledge(settings)
@@ -440,11 +407,7 @@ def load_registry(
                 raise ModelConfigError(f"no model configured for required task {kind}.{task}")
     _check_keys(specs, settings)
     registry = ModelRegistry(
-        specs,
-        settings,
-        transport=transport,
-        anthropic_transport=anthropic_transport,
-        fastembed_factory=fastembed_factory,
+        specs, settings, transport=transport, anthropic_transport=anthropic_transport
     )
     for spec in specs.values():
         log.info("model %s", spec.describe())
@@ -461,14 +424,12 @@ class ModelRegistry:
         *,
         transport: Any = None,
         anthropic_transport: Any = None,
-        fastembed_factory: Any = None,
     ):
         """`specs` maps (kind, task) to its ModelSpec; use load_registry() to build one."""
         self._specs = dict(specs)
         self._settings = settings
         self._transport = transport
         self._anthropic_transport = anthropic_transport
-        self._fastembed_factory = fastembed_factory
         self._built: dict[tuple[str, str], Any] = {}
         self._lock = threading.Lock()
         self.recorder: Any = None  # the LLM call log (WIZ-41); set with use_call_log()
@@ -538,15 +499,6 @@ class ModelRegistry:
             return None
         if spec.provider == "hashing":
             embedder = emb.HashingEmbedder(o["dimensions"])
-        elif spec.provider == "fastembed":
-            embedder = emb.FastEmbedEmbedder(
-                spec.model or "",
-                o["dimensions"],
-                cache_dir=o.get("cache_dir"),
-                threads=o.get("threads"),
-                batch_size=o.get("batch_size", 32),
-                factory=self._fastembed_factory,
-            )
         elif spec.provider == "ollama":
             embedder = emb.OllamaEmbedder(
                 spec.model or "",

@@ -5,7 +5,7 @@ Purpose:
     rate limits, who may read the webhook call log, how to reach the messaging API for the
     Chats page (WIZ-27), the Knowledge page's text and file limits (WIZ-6), and knowledge
     ingestion: chunk sizes, URL fetching, embedding provider and vector store (WIZ-5), the model
-    registry (WIZ-32; Ollama only if you run one), answers from the knowledge (WIZ-34), chat
+    registry (WIZ-32; Ollama is external since WIZ-62), answers from the knowledge (WIZ-34), chat
     history (WIZ-36), customer stages (WIZ-39), customer summaries (WIZ-38) and the internal
     keys services/api
     uses to ask for auto-replies (WIZ-40), the default welcome line for first replies (WIZ-42),

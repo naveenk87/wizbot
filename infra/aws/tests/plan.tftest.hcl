@@ -190,18 +190,13 @@ run "plan" {
   }
 
   assert {
-    condition     = !contains(keys(local.admin_environment), "OLLAMA_BASE_URL") && !contains(keys(local.api_environment), "OLLAMA_BASE_URL")
-    error_message = "Nothing points at an Ollama service any more (WIZ-62)."
+    condition     = local.admin_secrets.OLLAMA_BASE_URL == aws_secretsmanager_secret.ollama_url.arn && !contains(keys(local.admin_environment), "OLLAMA_BASE_URL") && !contains(keys(local.api_environment), "OLLAMA_BASE_URL") && contains(data.aws_iam_policy_document.execution_secrets.statement[0].resources, aws_secretsmanager_secret.ollama_url.arn)
+    error_message = "The admin reads the external Ollama URL from Secrets Manager; there is no Ollama service (WIZ-62)."
   }
 
   assert {
-    condition     = local.admin_environment.MODEL_EMBEDDING_KNOWLEDGE == "fastembed:nomic-ai/nomic-embed-text-v1.5-Q" && local.admin_environment.MODEL_LLM_CHAT_REPLY == "anthropic:claude-haiku-5-5" && local.admin_environment.MODEL_LLM_SUMMARISE == "anthropic:claude-haiku-5-5"
-    error_message = "The admin must get the model per task: embeddings in process, every LLM task on Claude (WIZ-32, WIZ-62)."
-  }
-
-  assert {
-    condition     = aws_ecs_task_definition.admin.cpu == "512" && aws_ecs_task_definition.admin.memory == "2048"
-    error_message = "The admin task needs room for the in-process embedding model (WIZ-62)."
+    condition     = local.admin_environment.MODEL_EMBEDDING_KNOWLEDGE == "ollama:nomic-embed-text:latest" && local.admin_environment.OLLAMA_TIMEOUT_SECONDS == "120" && local.admin_environment.MODEL_LLM_CHAT_REPLY == "anthropic:claude-haiku-5-5" && local.admin_environment.MODEL_LLM_SUMMARISE == "anthropic:claude-haiku-5-5"
+    error_message = "The admin must get the model per task: embeddings on the external Ollama, every LLM task on Claude (WIZ-32, WIZ-62)."
   }
 
   assert {

@@ -3,8 +3,9 @@
 #   docker compose up --build
 # The API applies Alembic migrations on start and serves http://localhost:8000 (docs at /docs).
 # The admin serves http://localhost:3000; Chats are at /chats and the Webhook log at /webhook-log after you sign up.
-# Knowledge embeddings run inside the admin container (model baked into its image) and the LLM
-# tasks use Claude, so set ANTHROPIC_API_KEY in .env for answers and replies (WIZ-62).
+# Ollama is not part of this stack (WIZ-62): knowledge embeddings go to the Ollama at
+# OLLAMA_BASE_URL (set it in .env; default: one running on this machine), and the LLM tasks use
+# Claude, so set ANTHROPIC_API_KEY in .env for answers, replies and summaries.
 name: wizbot
 
 services:
@@ -91,9 +92,16 @@ services:
       API_SERVICE_KEY: ${API_SERVICE_KEY:-dev-admin-service-key}
       # Auto-replies (WIZ-40): keys the API may use for POST /internal/replies.
       ADMIN_INTERNAL_KEYS: ${ADMIN_INTERNAL_KEY:-dev-admin-internal-key}
+      # Knowledge embeddings (WIZ-62): an external Ollama with nomic-embed-text:latest pulled.
+      # The default reaches an Ollama on the host machine; set OLLAMA_BASE_URL in .env for a
+      # remote one (e.g. https://ollama.example.com).
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       # Claude (WIZ-35) runs every LLM task by default (WIZ-62). Empty unless set in .env or the
       # shell: the admin still starts, and answers, replies and summaries fail as unavailable.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    # host.docker.internal also resolves on Linux (Docker Desktop provides it on macOS/Windows).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${ADMIN_PORT:-3000}:3000"
     depends_on:

@@ -20,6 +20,11 @@ output "anthropic_secret_name" {
   value       = aws_secretsmanager_secret.anthropic_api_key.name
 }
 
+output "ollama_url_secret_name" {
+  description = "Secrets Manager secret to fill with the external Ollama URL for knowledge embeddings (WIZ-62)."
+  value       = aws_secretsmanager_secret.ollama_url.name
+}
+
 output "whatsapp_secret_name" {
   description = "Secrets Manager secret to fill with the WhatsApp credentials."
   value       = aws_secretsmanager_secret.whatsapp.name

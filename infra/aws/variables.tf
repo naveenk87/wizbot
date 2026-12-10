@@ -130,15 +130,15 @@ variable "api_desired_count" {
 }
 
 variable "admin_cpu" {
-  description = "Fargate CPU units for the admin task. The knowledge embedding model runs in it (WIZ-62)."
+  description = "Fargate CPU units for the admin task."
   type        = number
-  default     = 512
+  default     = 256
 }
 
 variable "admin_memory" {
-  description = "Fargate memory (MiB) for the admin task. Room for the in-process embedding model (WIZ-62)."
+  description = "Fargate memory (MiB) for the admin task."
   type        = number
-  default     = 2048
+  default     = 512
 }
 
 variable "admin_desired_count" {
@@ -174,13 +174,19 @@ variable "whatsapp_business_id" {
 # --- Models (WIZ-32) ---
 
 variable "knowledge_embedding_model" {
-  description = "MODEL_EMBEDDING_KNOWLEDGE for the admin (provider:model). Runs inside the admin task (fastembed, CPU, WIZ-62); the model is baked into the admin image (its EMBEDDING_MODEL build arg). Changing its dimensions needs the re-embed step in apps/admin/README.md."
+  description = "MODEL_EMBEDDING_KNOWLEDGE for the admin (provider:model). An ollama model runs on the external Ollama whose URL is in the ollama_url secret (WIZ-62). Changing its dimensions needs the re-embed step in apps/admin/README.md."
   type        = string
-  default     = "fastembed:nomic-ai/nomic-embed-text-v1.5-Q"
+  default     = "ollama:nomic-embed-text:latest"
+}
+
+variable "ollama_timeout_seconds" {
+  description = "OLLAMA_TIMEOUT_SECONDS for the admin's requests to the external Ollama."
+  type        = number
+  default     = 120
 }
 
 variable "summarise_model" {
-  description = "MODEL_LLM_SUMMARISE for the admin (provider:model): the customer summary (WIZ-38). Claude by default since Ollama was removed (WIZ-62)."
+  description = "MODEL_LLM_SUMMARISE for the admin (provider:model): the customer summary (WIZ-38). Claude by default (WIZ-62); ollama:<model> would use the external Ollama."
   type        = string
   default     = "anthropic:claude-haiku-5-5"
 }
@@ -406,7 +412,7 @@ variable "llm_log_all_businesses_emails" {
 }
 
 variable "llm_prices" {
-  description = "LLM_PRICES (WIZ-41): provider:model=input/output USD per million tokens, comma separated, for the cost estimate. Haiku 5.5 is $0.10/$0.50 for prompts up to 100K tokens (platform.claude.com pricing, checked 2026-12-04)."
+  description = "LLM_PRICES (WIZ-41): provider:model=input/output USD per million tokens, comma separated, for the cost estimate. Haiku 5.5 is $0.10/$0.50 for prompts up to 100K tokens (platform.claude.com pricing, checked 2026-12-04). Ollama is always 0."
   type        = string
   default     = "anthropic:claude-haiku-5-5=0.10/0.50"
 }

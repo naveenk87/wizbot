@@ -5,22 +5,24 @@
 # environment variable: MODEL_<KIND>_<TASK>=provider:model, for example
 #   MODEL_LLM_ANSWER=anthropic:claude-sonnet-5-5
 #   MODEL_EMBEDDING_KNOWLEDGE=openai:text-embedding-3-small
-#   MODEL_LLM_CHAT_REPLY=ollama:qwen3:4b-instruct   (your own Ollama; set OLLAMA_BASE_URL)
-# WIZ-62: no Ollama service any more. Embeddings run inside the admin (fastembed, CPU, the model
-# is baked into the Docker image) and every LLM task uses Claude Haiku 5.5, which needs
-# ANTHROPIC_API_KEY. Without the key the app still starts (a warning is logged) and LLM calls
-# fail as "model unavailable"; a task set to anthropic by MODELS_CONFIG or MODEL_* stops start-up.
+#   MODEL_LLM_SUMMARISE=ollama:qwen3:4b-instruct   (on the Ollama at OLLAMA_BASE_URL)
+# WIZ-62: compose and AWS no longer run Ollama. Embeddings use an external Ollama at
+# OLLAMA_BASE_URL (it must have nomic-embed-text:latest pulled), and every LLM task uses Claude
+# Haiku 5.5, which needs ANTHROPIC_API_KEY. Without the key the app still starts (a warning is
+# logged) and LLM calls fail as "model unavailable"; a task set to anthropic by MODELS_CONFIG or
+# MODEL_* stops start-up.
 # An anthropic entry takes model, max_tokens (ANTHROPIC_MAX_TOKENS), timeout
 # (ANTHROPIC_TIMEOUT_SECONDS), max_retries (1), effort (low..max; chat_reply defaults to
 # ANTHROPIC_CHAT_REPLY_EFFORT), api_key_env and base_url; never temperature/top_p/top_k.
 # See apps/admin/README.md ("Models") for every option and which setting wins.
 
 embedding:
-  # Knowledge base chunks and the questions searched against them (WIZ-5). nomic-embed-text
-  # v1.5 (int8 quantized, about 130 MB) gives 768-dimension vectors and expects these prefixes.
+  # Knowledge base chunks and the questions searched against them (WIZ-5), on the external
+  # Ollama at OLLAMA_BASE_URL. nomic-embed-text gives 768-dimension vectors and expects these
+  # task prefixes.
   knowledge:
-    provider: fastembed
-    model: nomic-ai/nomic-embed-text-v1.5-Q
+    provider: ollama
+    model: nomic-embed-text:latest
     dimensions: 768
     document_prefix: "search_document: "
     query_prefix: "search_query: "

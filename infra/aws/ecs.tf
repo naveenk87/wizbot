@@ -130,8 +130,10 @@ locals {
   )
 
   # The model registry config the admin gets (MODEL_<KIND>_<TASK>, see apps/admin/README.md).
-  # WIZ-62: no Ollama service. Embeddings run inside the admin task, LLM tasks use Claude.
+  # WIZ-62: no Ollama service. Embeddings use an external Ollama (URL in the ollama_url secret),
+  # LLM tasks use Claude.
   model_environment = {
+    OLLAMA_TIMEOUT_SECONDS    = tostring(var.ollama_timeout_seconds)
     MODEL_EMBEDDING_KNOWLEDGE = var.knowledge_embedding_model
     MODEL_LLM_CHAT_REPLY      = var.chat_reply_model
     MODEL_LLM_ANSWER          = var.answer_model
@@ -171,6 +173,8 @@ locals {
     ADMIN_INTERNAL_KEYS = aws_secretsmanager_secret.admin_internal_key.arn
     # Claude (WIZ-35) for the anthropic model tasks.
     ANTHROPIC_API_KEY = aws_secretsmanager_secret.anthropic_api_key.arn
+    # The external Ollama for knowledge embeddings (WIZ-62).
+    OLLAMA_BASE_URL = aws_secretsmanager_secret.ollama_url.arn
   }
 }
 

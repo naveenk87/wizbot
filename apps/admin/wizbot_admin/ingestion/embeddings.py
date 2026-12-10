@@ -3,12 +3,9 @@
 Purpose:
     Keeps the embedding model behind a small interface so it can be swapped. An Embedder turns
     chunk texts and questions into vectors and brings the tokenizer that chunk sizes are
-    measured with. Four providers are built in:
-    - "fastembed" (WIZ-62, the default): an ONNX model run inside this process by fastembed,
-      on CPU, with no model server. The default registry uses nomic-ai/nomic-embed-text-v1.5-Q
-      (768 dimensions); the Docker image bakes the model in, so it needs no download at run time.
-    - "ollama" (WIZ-32): a model served by an Ollama you run yourself, called through
-      LangChain's OllamaEmbeddings. Neither compose nor AWS runs Ollama any more (WIZ-62).
+    measured with. Three providers are built in:
+    - "ollama" (WIZ-32): a model served by Ollama, called through LangChain's OllamaEmbeddings.
+      The default registry uses nomic-embed-text:latest (768 dimensions).
     - "openai": any OpenAI-compatible POST {base}/embeddings endpoint (OpenAI, Azure OpenAI
       behind a gateway, LiteLLM). Default model text-embedding-3-small, 1536 dimensions, tokens
       counted with tiktoken.
@@ -22,8 +19,8 @@ How it is used:
     The model registry (wizbot_admin.ai) builds the embedder for a task from its config;
     ingestion.build_pipeline asks it for get_embedder("knowledge"). The pipeline calls
     embed_documents() for chunks, embed_query() for questions, and passes .tokenizer to the
-    Chunker. Tests use HashingEmbedder, OpenAIEmbedder and OllamaEmbedder on an
-    httpx.MockTransport, or FastEmbedEmbedder with a fake model factory.
+    Chunker. Tests use HashingEmbedder, or OpenAIEmbedder and OllamaEmbedder on an
+    httpx.MockTransport.
 
 Contents:
     EmbeddingError: the provider failed or returned something unusable.
@@ -31,7 +28,7 @@ Contents:
     ApproxTokenizer: a regex tokenizer (about one token per short word piece or punctuation).
     TiktokenTokenizer: the OpenAI tokenizer; make_tokenizer() falls back to ApproxTokenizer.
     Embedder: the interface (name, dimensions, tokenizer, embed_documents, embed_query).
-    HashingEmbedder, OpenAIEmbedder, OllamaEmbedder, FastEmbedEmbedder: the built-in providers.
+    HashingEmbedder, OpenAIEmbedder, OllamaEmbedder: the built-in providers.
     PrefixedEmbedder: wraps an embedder to prefix document and query texts.
 """
 
@@ -40,12 +37,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
-import os
 import re
-import threading
 import time
-from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Protocol
 
 import httpx
 
@@ -320,83 +314,6 @@ class OllamaEmbedder:
         close = getattr(client, "close", None)
         if callable(close):
             close()
-
-
-class FastEmbedEmbedder:
-    """An ONNX embedding model run in this process by fastembed (WIZ-62): no model server.
-
-    The model loads on first use, from `cache_dir` (else FASTEMBED_CACHE_PATH, which the Docker
-    image sets to the folder it baked the model into). fastembed downloads a missing model from
-    Hugging Face, so outside the image the first call needs network access.
-    """
-
-    def __init__(
-        self,
-        model: str = "nomic-ai/nomic-embed-text-v1.5-Q",
-        dimensions: int = 768,
-        *,
-        cache_dir: str | None = None,
-        threads: int | None = None,
-        batch_size: int = 32,
-        tokenizer: Tokenizer | None = None,
-        factory: Callable[..., Any] | None = None,
-    ):
-        """`dimensions` is checked against every vector. `factory` replaces fastembed's
-        TextEmbedding(model_name=, cache_dir=, threads=) in tests."""
-        self.name = model
-        self.dimensions = dimensions
-        self.tokenizer = tokenizer or ApproxTokenizer()
-        self._cache_dir = cache_dir or os.environ.get("FASTEMBED_CACHE_PATH") or None
-        self._threads = threads
-        self._batch_size = batch_size
-        self._factory = factory
-        self._model: Any = None
-        self._lock = threading.Lock()
-
-    def _load(self) -> Any:
-        with self._lock:
-            if self._model is None:
-                factory = self._factory
-                if factory is None:
-                    from fastembed import TextEmbedding
-
-                    factory = TextEmbedding
-                started = time.monotonic()
-                try:
-                    self._model = factory(
-                        model_name=self.name, cache_dir=self._cache_dir, threads=self._threads
-                    )
-                except Exception as exc:  # fastembed raises ValueError, OSError, ONNX errors
-                    raise EmbeddingError(
-                        f"couldn't load embedding model {self.name}: {exc}"
-                    ) from exc
-                log.info(
-                    "embedding model loaded",
-                    extra={"model": self.name, "seconds": round(time.monotonic() - started, 2)},
-                )
-            return self._model
-
-    def _embed(self, texts: list[str]) -> list[list[float]]:
-        model = self._load()
-        try:
-            vectors = [
-                [float(x) for x in v] for v in model.embed(texts, batch_size=self._batch_size)
-            ]
-        except Exception as exc:
-            raise EmbeddingError(f"embedding model {self.name} failed: {exc}") from exc
-        if len(vectors) != len(texts) or any(len(v) != self.dimensions for v in vectors):
-            raise EmbeddingError(
-                f"expected {len(texts)} vectors of {self.dimensions} dimensions from {self.name}"
-            )
-        return vectors
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        """Vectors for `texts`."""
-        return self._embed(texts) if texts else []
-
-    def embed_query(self, text: str) -> list[float]:
-        """The vector for one question."""
-        return self._embed([text])[0]
 
 
 class PrefixedEmbedder:

@@ -115,6 +115,26 @@ resource "aws_secretsmanager_secret_version" "anthropic_api_key" {
   }
 }
 
+# The external Ollama that serves knowledge embeddings (WIZ-62: no Ollama service in AWS any more).
+# A secret, because the URL may carry credentials (https://user:password@host for a proxy with
+# basic auth). Created with a placeholder that fails every embedding and then left alone: set the
+# real URL with `aws secretsmanager put-secret-value` (see infra/README.md) and run the Deploy
+# workflow. The admin reaches it through the NAT gateway.
+resource "aws_secretsmanager_secret" "ollama_url" {
+  name                    = "${local.name}/ollama-url"
+  description             = "OLLAMA_BASE_URL for the WizBot admin: the external Ollama for knowledge embeddings"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "ollama_url" {
+  secret_id     = aws_secretsmanager_secret.ollama_url.id
+  secret_string = "http://ollama.invalid:11434"
+
+  lifecycle {
+    ignore_changes = [secret_string, version_stages]
+  }
+}
+
 resource "aws_secretsmanager_secret" "whatsapp" {
   name                    = "${local.name}/whatsapp"
   description             = "WhatsApp Cloud API credentials (JSON: ${join(", ", keys(local.whatsapp_secret_keys))})"
