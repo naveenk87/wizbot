@@ -10,22 +10,23 @@ Purpose:
 
 How it is used:
     routers/knowledge.py calls the validate_* functions, create_item, list_items, get_item,
-    delete_item and search. main.create_app puts a KnowledgePipeline on app.state.knowledge:
-    ingestion.IngestionPipeline when an embedding provider is configured, otherwise
-    NotConnectedPipeline. Tests pass their own fake or an inline IngestionPipeline.
+    update_item (WIZ-61), delete_item and search. main.create_app puts a KnowledgePipeline on
+    app.state.knowledge: ingestion.IngestionPipeline when an embedding provider is configured,
+    otherwise NotConnectedPipeline. Tests pass their own fake or an inline IngestionPipeline.
 
 Contents:
     KINDS, STATUSES, FILE_TYPES: the item types, statuses and accepted file types.
     KnowledgeError: a submission that breaks a rule (message is shown to the admin).
     PipelineUnavailable: the pipeline can't be reached (retrieval, removal).
     RetrievedChunk: one chunk a test question matched.
-    KnowledgePipeline: the interface ingestion implements (submit, remove, search; optional
-    attach, start, close hooks that create_app calls when present).
+    KnowledgePipeline: the interface ingestion implements (submit, reingest, remove, search;
+    optional attach, start, close hooks that create_app calls when present).
     call_hook(pipeline, name, *args): run an optional hook.
     NotConnectedPipeline: used when no embedding provider is set: items stay pending, search is
     unavailable.
     normalise_text, count_chars, validate_title, validate_text, validate_url, validate_file.
-    create_item, list_items, get_item, delete_item, record_result, search, item_json.
+    create_item, list_items, get_item, update_item, delete_item, record_result, search,
+    item_json.
 """
 
 from __future__ import annotations
@@ -92,6 +93,9 @@ class KnowledgePipeline(Protocol):
     submit(item): queue a new item for extraction, chunking and embedding. Return quickly;
         report progress later with record_result(db, item.id, status=..., chunk_count=...).
         The item's content is on the row: `text`, `file_data` (+ filename, content_type) or `url`.
+    reingest(item_id): queue an edited item (WIZ-61) to be chunked and embedded again. Its old
+        chunks stay searchable until the new ones replace them. A run that read the item before
+        the edit (an older content_version) must not keep its chunks or report its result.
     remove(item): delete every chunk of the item from the vector database. Raise
         PipelineUnavailable if that can't be done, so the item is kept and can be retried.
     search(business_id, question, limit): the top chunks for a question, only from this
@@ -104,6 +108,9 @@ class KnowledgePipeline(Protocol):
 
     def submit(self, item: KnowledgeItem) -> None:
         """Queue `item` for ingestion."""
+
+    def reingest(self, item_id: str) -> None:
+        """Queue an edited item to be processed again; its chunks are replaced."""
 
     def remove(self, item: KnowledgeItem) -> None:
         """Delete `item`'s chunks from the vector database."""
@@ -118,6 +125,10 @@ class NotConnectedPipeline:
     def submit(self, item: KnowledgeItem) -> None:
         """Nothing to queue to; the item waits as pending until a provider is configured."""
         log.info("knowledge item %s stored; no EMBEDDING_PROVIDER, so not ingested", item.id)
+
+    def reingest(self, item_id: str) -> None:
+        """Nothing to queue to; the edited item waits as pending like a new one."""
+        log.info("knowledge item %s edited; no EMBEDDING_PROVIDER, so not ingested", item_id)
 
     def remove(self, item: KnowledgeItem) -> None:
         """Nothing was ever indexed, so there is nothing to remove."""
@@ -286,6 +297,50 @@ def get_item(db: Session, business_id: str, item_id: str) -> KnowledgeItem | Non
     return db.scalars(stmt).first()
 
 
+def update_item(
+    db: Session,
+    pipeline: KnowledgePipeline,
+    item: KnowledgeItem,
+    title: str,
+    text: str | None = None,
+) -> bool:
+    """Save an edited (already validated) title, and text for text items (WIZ-61).
+
+    `text` None keeps the current text; only text items have editable text (ValueError
+    otherwise). If nothing changed, nothing is saved or re-embedded and False is returned.
+    Otherwise the item goes back to pending with a new content_version and is handed to
+    pipeline.reingest; the title is part of every chunk's embedded text, so a title-only
+    change is re-embedded too. If the pipeline refuses it, the item is marked failed.
+    """
+    if text is not None and item.kind != "text":
+        raise ValueError("only text items have editable text")
+    changes: dict = {}
+    if title != item.title:
+        changes["title"] = title
+    if text is not None and text != item.text:
+        changes["text"] = text
+        changes["char_count"] = count_chars(text)
+    if not changes:
+        return False
+    for name, value in changes.items():
+        setattr(item, name, value)
+    item.content_version = (item.content_version or 0) + 1
+    item.status = "pending"
+    item.chunk_count = None
+    item.error = None
+    item.updated_at = utcnow()
+    db.commit()
+    try:
+        pipeline.reingest(item.id)
+    except Exception:  # noqa: BLE001 - any failure to queue is shown on the item, not a 500
+        log.exception("edited knowledge item %s could not be queued", item.id)
+        record_result(
+            db, item.id, status="failed", error="Couldn't start processing. Save it again."
+        )
+    db.refresh(item)
+    return True
+
+
 def delete_item(db: Session, pipeline: KnowledgePipeline, item: KnowledgeItem) -> None:
     """Remove the item's chunks from the vector database, then the item.
 
@@ -370,6 +425,7 @@ def item_json(item: KnowledgeItem, include_text: bool = False) -> dict:
         "size_bytes": item.size_bytes,
         "created_at": item.created_at.isoformat(),
         "updated_at": item.updated_at.isoformat(),
+        "editable": ["title", "text"] if item.kind == "text" else ["title"],
     }
     if include_text and item.kind == "text":
         out["text"] = item.text

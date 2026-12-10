@@ -5,7 +5,7 @@
 {% for item in items %}
 <tr data-id="{{ item.id }}" data-status="{{ item.status }}">
   <td class="kb-title-cell">
-    <span class="kb-item-title">{{ item.title }}</span>
+    <a href="/knowledge/{{ item.id }}" class="kb-item-title">{{ item.title }}</a>
     {% if item.kind == "url" %}<span class="kb-source muted break">{{ item.url }}</span>
     {% elif item.kind == "file" %}<span class="kb-source muted">{{ item.filename }}</span>
     {% elif item.char_count %}<span class="kb-source muted">{{ "{:,}".format(item.char_count) }} characters</span>{% endif %}
@@ -18,6 +18,7 @@
   <td class="nowrap">{% if item.status == "ready" and item.chunk_count is not none %}{{ "{:,}".format(item.chunk_count) }}{% else %}<span class="muted">&ndash;</span>{% endif %}</td>
   <td class="nowrap"><time datetime="{{ item.created_at | iso }}">{{ item.created_at | short_time }}</time></td>
   <td class="kb-actions">
+    <a href="/knowledge/{{ item.id }}" class="btn-link" aria-label="View or edit {{ item.title }}">View / edit</a>
     <form method="post" action="/knowledge/{{ item.id }}/delete#list" data-kb-delete data-title="{{ item.title }}">
       <button type="submit" class="btn-link btn-danger" aria-label="Delete {{ item.title }}">Delete</button>
     </form>

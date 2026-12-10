@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}{{ item.title }} · Knowledge · WizBot admin{% endblock %}
+{% block main_class %}page page-wide{% endblock %}
+{% block content %}
+{# One knowledge item (WIZ-61): its details and an edit form. Text items edit heading and body;
+   files and web addresses edit the heading only, and their source is shown read-only. Saving a
+   change sets the item back to pending and it is re-embedded. #}
+{% set type_labels = {"text": "Text", "file": "File", "url": "Web address"} %}
+{% set status_labels = {"pending": "Pending", "processing": "Processing", "ready": "Ready", "failed": "Failed"} %}
+<div class="knowledge" data-kb-item>
+  <section class="panel panel-single kb-card" aria-labelledby="kb-item-heading">
+    <p class="crumbs"><a href="/knowledge#list">← Knowledge list</a></p>
+    <h1 class="kb-item-heading" id="kb-item-heading">{{ item.title }}</h1>
+    {% if unchanged %}<p class="notice" role="status">Nothing changed, so nothing was saved.</p>{% endif %}
+    <dl class="facts kb-facts">
+      <dt>Type</dt><dd>{{ type_labels.get(item.kind, item.kind) }}</dd>
+      <dt>Status</dt>
+      <dd>
+        <span class="chip chip-{{ item.status }}">{{ status_labels.get(item.status, item.status) }}</span>
+        {% if item.status == "failed" and item.error %}<span class="kb-error">{{ item.error }}</span>{% endif %}
+      </dd>
+      <dt>Chunks</dt><dd>{% if item.status == "ready" and item.chunk_count is not none %}{{ "{:,}".format(item.chunk_count) }}{% else %}<span class="muted">&ndash;</span>{% endif %}</dd>
+      <dt>Added</dt><dd><time datetime="{{ item.created_at | iso }}">{{ item.created_at | short_time }}</time></dd>
+      <dt>Updated</dt><dd><time datetime="{{ item.updated_at | iso }}">{{ item.updated_at | short_time }}</time></dd>
+    </dl>
+
+    <form class="kb-form" method="post" action="/knowledge/{{ item.id }}" novalidate
+          data-kb-edit data-max-chars="{{ limits.max_chars }}">
+      <div class="field">
+        <label for="kb-title">Heading</label>
+        <input id="kb-title" name="title" maxlength="200" value="{{ form.title or '' }}" autocomplete="off"
+               aria-describedby="kb-title-hint{{ ' kb-title-error' if errors.title }}"{% if errors.title %} aria-invalid="true"{% endif %}>
+        <p class="hint" id="kb-title-hint">{% if item.kind == "text" %}Shown in the Knowledge list and sent with every chunk to the chatbot.{% else %}Left empty, the {{ "file name" if item.kind == "file" else "web address" }} is used.{% endif %}</p>
+        {% if errors.title %}<p class="field-error" id="kb-title-error" role="alert">{{ errors.title }}</p>{% endif %}
+      </div>
+
+      {% if item.kind == "text" %}
+      <div class="kb-src-text field">
+        <label for="kb-text">Body</label>
+        <textarea id="kb-text" name="text" rows="18" spellcheck="false"
+                  aria-describedby="kb-count{{ ' kb-text-error' if errors.text }}" data-kb-text>{{ form.text or '' }}</textarea>
+        <p class="kb-count" id="kb-count" aria-live="polite" data-kb-count>Up to {{ "{:,}".format(limits.max_chars) }} characters.</p>
+        <p class="field-error" id="kb-text-error" role="alert" data-kb-text-error {{ "hidden" if not errors.text }}>{{ errors.text or "" }}</p>
+      </div>
+      {% else %}
+      <div class="field">
+        <p class="kb-readonly-label">{{ "File" if item.kind == "file" else "Web address" }}</p>
+        <p class="kb-readonly" data-kb-readonly>
+          {% if item.kind == "file" %}{{ item.filename }}{% if item.size_bytes %} <span class="muted">· {{ "%.1f" % (item.size_bytes / 1024) }} KB</span>{% endif %}
+          {% else %}<a href="{{ item.url }}" rel="noopener noreferrer" target="_blank" class="break">{{ item.url }}</a>{% endif %}
+        </p>
+        <p class="hint">The content can't be edited here. To change it, delete this item from the Knowledge list and add it again.</p>
+        {% if errors.text %}<p class="field-error" role="alert">{{ errors.text }}</p>{% endif %}
+      </div>
+      {% endif %}
+
+      <div class="kb-edit-actions">
+        <button type="submit" class="btn btn-small" data-kb-submit>Save changes</button>
+        <a href="/knowledge#list" class="btn-link">Cancel</a>
+      </div>
+      <p class="hint kb-edit-note">Saving a change re-processes the item. The chatbot keeps using the current version until the new one is ready.</p>
+    </form>
+  </section>
+</div>
+<script src="/static/knowledge-item.js" defer></script>
+{% endblock %}

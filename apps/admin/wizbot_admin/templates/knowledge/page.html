@@ -66,6 +66,7 @@
   <section class="panel panel-single kb-card" id="list" aria-labelledby="kb-list-heading" data-kb-section="list">
     <h2 class="kb-card-title" id="kb-list-heading">Knowledge list</h2>
     {% if deleted %}<p class="notice" role="status">Deleted.</p>{% endif %}
+    {% if updated %}<p class="notice" role="status">Saved. The item shows as pending until it has been processed again; the chatbot keeps using the previous version until then.</p>{% endif %}
     {% if delete_error %}<p class="alert" role="alert">{{ delete_error }}</p>{% endif %}
     <div class="table-wrap">
       <table class="log kb-table">

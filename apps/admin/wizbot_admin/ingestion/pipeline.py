@@ -10,6 +10,12 @@ Purpose:
     "pending" or "processing" (the app stopped part way) are queued again; re-ingesting is safe
     because writing an item's chunks replaces the old ones.
 
+    Edits (WIZ-61): an edited item gets a new content_version and is queued again with
+    reingest(). A run remembers the version it read; if the item was edited before it stores
+    its chunks, it drops them and reports nothing (the edit's own run does the work). If the
+    edit lands between the check and the write, the run notices afterwards and queues the item
+    once more, so the newest content always ends up in the index.
+
     Switching the embedding model (WIZ-32): on attach, items whose chunks came from another
     model are set back to "pending" and re-embedded (search ignores their old vectors
     meanwhile). If the new model's vectors have another length, the pgvector table has to be
@@ -231,6 +237,15 @@ class IngestionPipeline:
         except Exception:  # noqa: BLE001 - a worker thread must never die silently
             log.exception("knowledge item %s: ingestion crashed", item_id)
 
+    def _version(self, item_id: str) -> int | None:
+        """The item's content_version now, or None if it has been deleted."""
+        assert self.session_factory is not None
+        with self.session_factory() as db:
+            row = db.execute(
+                select(KnowledgeItem.content_version).where(KnowledgeItem.id == item_id)
+            ).first()
+        return None if row is None else (row[0] or 0)
+
     def _record(self, item_id: str, **result) -> None:
         assert self.session_factory is not None
         with self.session_factory() as db:
@@ -247,6 +262,7 @@ class IngestionPipeline:
             ).first()
             if item is None:
                 return None
+            version = item.content_version or 0
             kb.record_result(db, item_id, status="processing")
             source = {
                 "kind": item.kind,
@@ -260,9 +276,20 @@ class IngestionPipeline:
         try:
             chunks = self.chunk_source(**source)
             vectors = self.embedder.embed_documents([c.embed_text(source["title"]) for c in chunks])
+            current = self._version(item_id)
+            if current is not None and current != version:
+                log.info("knowledge item %s was edited while processing; dropping run", item_id)
+                return None
             if not self.store.replace(item_id, chunks, vectors):
                 log.info("knowledge item %s was deleted while processing", item_id)
                 self.store.delete(item_id)
+                return None
+            current = self._version(item_id)
+            if current is not None and current != version:
+                # Edited between the check and the write: these chunks may be stale. The
+                # edit's run may already have written its own, so process the item again.
+                log.info("knowledge item %s was edited during the write; re-queueing", item_id)
+                self.reingest(item_id)
                 return None
         except (IngestionError, ExtractError, FetchError) as exc:
             self._record(item_id, status="failed", error=exc.message)

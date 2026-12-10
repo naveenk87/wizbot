@@ -1,9 +1,11 @@
-"""Knowledge page routes (WIZ-6): add, list, delete and test the business's knowledge.
+"""Knowledge page routes (WIZ-6): add, list, view, edit, delete and test knowledge.
 
 Purpose:
     The Knowledge page, where an admin adds the knowledge the chatbot answers from (pasted text,
-    an uploaded PDF, DOCX or TXT file, or a URL), sees each item's status and chunk count, deletes
-    items and tries a test question. The same actions are offered as JSON under /api/knowledge.
+    an uploaded PDF, DOCX or TXT file, or a URL), sees each item's status and chunk count, opens
+    an item to view and edit it (WIZ-61: heading and body for text items, heading only for files
+    and URLs; a saved change is re-embedded), deletes items and tries a test question. The
+    same actions are offered as JSON under /api/knowledge.
     Everything is scoped to the signed-in admin's business; another business's item is a 404.
 
 How it is used:
@@ -13,8 +15,9 @@ How it is used:
 
 Contents:
     router: GET /knowledge (page; ?question= runs a test question), POST /knowledge (add from
-    the form), GET /knowledge/_rows (list fragment the page polls), POST /knowledge/{id}/delete,
-    GET/POST /api/knowledge, POST /api/knowledge/search, GET/DELETE /api/knowledge/{id}.
+    the form), GET /knowledge/_rows (list fragment the page polls), GET/POST /knowledge/{id}
+    (view and edit one item), POST /knowledge/{id}/delete, GET/POST /api/knowledge,
+    POST /api/knowledge/search, GET/PATCH/DELETE /api/knowledge/{id}.
 """
 
 from __future__ import annotations
@@ -113,6 +116,7 @@ def _page(request: Request, db: Session, user: AdminUser, status_code: int = 200
         "search_error": search_error,
         "added": request.query_params.get("added") == "1",
         "deleted": request.query_params.get("deleted") == "1",
+        "updated": request.query_params.get("updated") == "1",
     }
     return render(request, "knowledge/page.html", status_code, **{**base, **context})
 
@@ -153,6 +157,92 @@ def knowledge_rows(
     resp = render(request, "knowledge/_rows.html", items=kb.list_items(db, user.business_id))
     resp.headers["X-Knowledge-Fragment"] = "rows"
     return resp
+
+
+def _edit_fields(request: Request, item: kb.KnowledgeItem, fields) -> tuple[str, str | None]:
+    """Validate an edit (form or JSON fields): (title, text or None), or raise KnowledgeError.
+
+    A field that is absent keeps its current value. Text is only editable on text items;
+    files and web addresses are changed by deleting the item and adding it again.
+    """
+    raw_title = fields.get("title")
+    if raw_title is None:
+        title = item.title
+    elif item.kind == "file":
+        title = kb.validate_title(raw_title, fallback=item.filename or "")
+    elif item.kind == "url":
+        title = kb.validate_title(raw_title, fallback=item.url or "")
+    else:
+        title = kb.validate_title(raw_title)
+    raw_text = fields.get("text")
+    if raw_text is None:
+        return title, None
+    if item.kind != "text":
+        raise kb.KnowledgeError(
+            "Only pasted text can be edited. To change a file or web address, delete this "
+            "item and add it again.",
+            "text",
+        )
+    return title, kb.validate_text(raw_text, _limits(request)["max_chars"])
+
+
+def _item_page(
+    request: Request, item: kb.KnowledgeItem, status_code: int = 200, **context
+) -> HTMLResponse:
+    base = {
+        "item": item,
+        "limits": _limits(request),
+        "form": {"title": item.title, "text": item.text if item.kind == "text" else None},
+        "errors": {},
+        "unchanged": request.query_params.get("unchanged") == "1",
+    }
+    return render(request, "knowledge/item.html", status_code, **{**base, **context})
+
+
+def _not_found(request: Request, db: Session, user: AdminUser) -> HTMLResponse:
+    return _page(request, db, user, 404, delete_error="That item no longer exists.", question="")
+
+
+@router.get("/knowledge/{item_id}", response_class=HTMLResponse)
+def knowledge_item(
+    request: Request,
+    item_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(current_user),
+):
+    """View one item (heading, type, status, chunks, body) with its edit form (WIZ-61)."""
+    item = kb.get_item(db, user.business_id, item_id)
+    if item is None:
+        return _not_found(request, db, user)
+    return _item_page(request, item)
+
+
+@router.post("/knowledge/{item_id}", response_class=HTMLResponse)
+async def knowledge_item_save(
+    request: Request,
+    item_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(current_user),
+):
+    """Save an edit from the item page; on a mistake, show the form again with the message."""
+    item = kb.get_item(db, user.business_id, item_id)
+    if item is None:
+        return _not_found(request, db, user)
+    try:
+        form = await _read_form(request)
+    except kb.KnowledgeError as e:
+        return _item_page(request, item, e.status_code, errors={e.field: e.message})
+    fields = {"title": form.get("title") or ""}
+    if item.kind == "text" or form.get("text") is not None:
+        fields["text"] = form.get("text") or ""
+    try:
+        title, text = _edit_fields(request, item, fields)
+    except kb.KnowledgeError as e:
+        kept = {"title": fields["title"], "text": fields.get("text")}
+        return _item_page(request, item, e.status_code, form=kept, errors={e.field: e.message})
+    if not kb.update_item(db, request.app.state.knowledge, item, title, text):
+        return RedirectResponse(f"/knowledge/{item.id}?unchanged=1", status_code=303)
+    return RedirectResponse("/knowledge?updated=1#list", status_code=303)
 
 
 @router.post("/knowledge/{item_id}/delete", response_class=HTMLResponse)
@@ -247,6 +337,40 @@ def api_knowledge_get(
     item = kb.get_item(db, user.business_id, item_id)
     if item is None:
         return JSONResponse({"detail": "No such knowledge item."}, status_code=404)
+    return kb.item_json(item, include_text=True)
+
+
+@router.patch("/api/knowledge/{item_id}")
+async def api_knowledge_update(
+    request: Request,
+    item_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(current_user),
+):
+    """Edit an item: JSON {"title": ..., "text": ...}; either may be left out (WIZ-61).
+
+    Text is only editable on text items. A change sets the item back to pending and
+    re-embeds it; an unchanged item is left as it is. Returns the item.
+    """
+    item = kb.get_item(db, user.business_id, item_id)
+    if item is None:
+        return JSONResponse({"detail": "No such knowledge item."}, status_code=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"detail": "Send a JSON object."}, status_code=422)
+    for key in ("title", "text"):
+        if key in body and not isinstance(body[key], str):
+            return JSONResponse(
+                {"detail": f"{key} must be a string.", "field": key}, status_code=422
+            )
+    try:
+        title, text = _edit_fields(request, item, body)
+    except kb.KnowledgeError as e:
+        return JSONResponse({"detail": e.message, "field": e.field}, status_code=e.status_code)
+    kb.update_item(db, request.app.state.knowledge, item, title, text)
     return kb.item_json(item, include_text=True)
 
 
