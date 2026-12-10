@@ -10,8 +10,8 @@ How it is used:
     to report a result the way WIZ-5 will, through wizbot_admin.knowledge.record_result.
 
 Contents:
-    FakeKnowledgePipeline: submitted, removed, searches, chunks, fail_remove, fail_submit,
-    search_unavailable, and finish(app, item_id, status, chunk_count, error).
+    FakeKnowledgePipeline: submitted, reingested (WIZ-61), removed, searches, chunks,
+    fail_remove, fail_submit (also fails reingest), search_unavailable, and finish(app, item_id, status, chunk_count, error).
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ class FakeKnowledgePipeline:
     def __init__(self):
         """Start with nothing submitted and no chunks to return."""
         self.submitted: list[dict] = []
+        self.reingested: list[str] = []
         self.removed: list[str] = []
         self.searches: list[tuple[str, str, int]] = []
         self.chunks: list[kb.RetrievedChunk] = []
@@ -47,6 +48,12 @@ class FakeKnowledgePipeline:
                 "file_data": item.file_data,
             }
         )
+
+    def reingest(self, item_id):
+        """Remember that an edited item was queued again."""
+        if self.fail_submit:
+            raise RuntimeError("queue down")
+        self.reingested.append(item_id)
 
     def remove(self, item):
         """Remember the removal, or fail like an unreachable vector database."""

@@ -54,11 +54,14 @@ EXPECTED_ROUTES = [
     ("/knowledge", ("GET",), "knowledge_page"),  # WIZ-6
     ("/knowledge", ("POST",), "knowledge_add"),
     ("/knowledge/_rows", ("GET",), "knowledge_rows"),
+    ("/knowledge/{item_id}", ("GET",), "knowledge_item"),  # WIZ-61
+    ("/knowledge/{item_id}", ("POST",), "knowledge_item_save"),
     ("/knowledge/{item_id}/delete", ("POST",), "knowledge_delete"),
     ("/api/knowledge", ("GET",), "api_knowledge_list"),
     ("/api/knowledge", ("POST",), "api_knowledge_create"),
     ("/api/knowledge/search", ("POST",), "api_knowledge_search"),
     ("/api/knowledge/{item_id}", ("GET",), "api_knowledge_get"),
+    ("/api/knowledge/{item_id}", ("PATCH",), "api_knowledge_update"),  # WIZ-61
     ("/api/knowledge/{item_id}", ("DELETE",), "api_knowledge_delete"),
     ("/ask", ("GET",), "ask_page"),  # WIZ-34
     ("/ask", ("POST",), "ask_submit"),

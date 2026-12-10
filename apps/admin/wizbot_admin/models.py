@@ -128,6 +128,9 @@ class KnowledgeItem(Base):
     content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     file_data: Mapped[bytes | None] = deferred(mapped_column(LargeBinary, nullable=True))
+    # Bumped by every saved edit (WIZ-61). An ingestion run remembers the version it read and
+    # drops its chunks if the item was edited meanwhile, so an old run never wins.
+    content_version: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -239,6 +242,7 @@ class LLMCall(Base):
 # tables, so until the admin app has Alembic migrations, start-up adds these if they're absent.
 ADDED_COLUMNS = {
     "businesses": {"greeting": "VARCHAR(300)"},  # WIZ-42
+    "knowledge_items": {"content_version": "INTEGER"},  # WIZ-61
     "knowledge_questions": {  # WIZ-36
         "history_count": "INTEGER",
         "retrieval_query": "TEXT",
