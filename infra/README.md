@@ -149,6 +149,8 @@ You need the AWS CLI signed in to the target account with admin rights, Terrafor
   availability_enabled    = true
   availability_properties = jsonencode({ default = { supplier_id = "12358", book_url = "https://app.merusync.com/booknow/grand-beach-villa-24726", units = [ /* see services/api/README.md */ ] } })
   ```
+  MeruSync is fetched every `availability_poll_seconds` (900, 15 minutes) and data older than `availability_stale_minutes` (45) is not used to answer guests (WIZ-63).
+
   The API tasks reach `app.merusync.com` through the NAT gateway. WIZ-47's `availability-sources` secret is removed by this change (Secrets Manager keeps it 7 days). `extract_model` (Claude by default) reads the stay dates from guest messages.
 - **A shell in a running task:**
   `aws ecs execute-command --cluster wizbot-production --task <task id> --container api --interactive --command sh`

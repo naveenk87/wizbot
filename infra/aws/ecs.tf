@@ -116,7 +116,7 @@ locals {
     MEDIA_S3_REGION       = var.region
     # Ollama (WIZ-32), for reply generation later (WIZ-12, WIZ-26).
     OLLAMA_BASE_URL = local.ollama_url
-  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment, local.availability_environment, { AVAILABILITY_PROPERTIES = var.availability_properties }, { LLM_CALL_LOG_RETENTION_DAYS = local.llm_call_log_environment.LLM_CALL_LOG_RETENTION_DAYS })
+  }, local.chat_history_environment, local.customer_stage_environment, local.customer_summary_environment, local.auto_reply_environment, local.availability_environment, { AVAILABILITY_PROPERTIES = var.availability_properties, AVAILABILITY_POLL_SECONDS = tostring(var.availability_poll_seconds), AVAILABILITY_STALE_MINUTES = tostring(var.availability_stale_minutes) }, { LLM_CALL_LOG_RETENTION_DAYS = local.llm_call_log_environment.LLM_CALL_LOG_RETENTION_DAYS })
 
   api_secrets = merge(
     {

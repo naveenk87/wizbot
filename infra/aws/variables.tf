@@ -458,6 +458,28 @@ variable "availability_properties" {
   }
 }
 
+variable "availability_poll_seconds" {
+  description = "AVAILABILITY_POLL_SECONDS for the API (WIZ-63): how often MeruSync is fetched per business. 900 = every 15 minutes."
+  type        = number
+  default     = 900
+
+  validation {
+    condition     = var.availability_poll_seconds >= 30
+    error_message = "availability_poll_seconds must be at least 30."
+  }
+}
+
+variable "availability_stale_minutes" {
+  description = "AVAILABILITY_STALE_MINUTES for the API (WIZ-63): data older than this is not used to answer guests. Keep it above two poll intervals so one failed poll does not trigger the fallback reply."
+  type        = number
+  default     = 45
+
+  validation {
+    condition     = var.availability_stale_minutes * 60 > var.availability_poll_seconds
+    error_message = "availability_stale_minutes must be longer than the poll interval."
+  }
+}
+
 variable "availability_timezone" {
   description = "AVAILABILITY_TIMEZONE for the admin (WIZ-47): the property's IANA timezone, so \"tomorrow\" and \"this Friday\" are worked out from the property's date."
   type        = string

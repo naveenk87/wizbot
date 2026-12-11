@@ -184,6 +184,15 @@ def test_properties_are_only_read_when_the_feature_is_on():
         )
 
 
+def test_merusync_is_polled_every_15_minutes_and_tolerates_one_failed_poll():
+    """WIZ-63: the stale limit stays above two poll intervals plus the loop's minute."""
+    cfg = AvailabilityConfig.from_settings(Settings(availability_enabled=False))
+    assert (cfg.poll_seconds, cfg.stale_minutes) == (900, 45)
+    assert cfg.stale_minutes * 60 > 2 * (cfg.poll_seconds + 60)
+    assert AvailabilityConfig().poll_seconds == cfg.poll_seconds
+    assert AvailabilityConfig().stale_minutes == cfg.stale_minutes
+
+
 # ----- Parsing -----
 
 
@@ -361,7 +370,7 @@ async def test_refresh_stores_nights_and_rates_and_keeps_the_last_good_copy(sess
     assert await svc.refresh() == 8
 
     state["ok"] = False
-    clock.now += timedelta(minutes=10)
+    clock.now += timedelta(minutes=16)  # one 15-minute poll later
     assert await svc.refresh() == 0
     async with sessionmaker() as session:
         snap = await svc.snapshot(session, "shop")
@@ -379,10 +388,15 @@ async def test_refresh_stores_nights_and_rates_and_keeps_the_last_good_copy(sess
     )
     assert room3["book_url"] == "https://book.example.test/villa"
     assert feeds["full-house"]["scope"] == "full_house"
-    assert room3["age_seconds"] == 600
+    assert room3["age_seconds"] == 960
     assert (room3["stale"], snap["status"]) == (False, "ok")
 
-    clock.now += timedelta(minutes=25)  # 35 minutes since the last good fetch
+    clock.now += timedelta(minutes=16)  # WIZ-63: a second poll is due; one failure is tolerated
+    async with sessionmaker() as session:
+        snap = await svc.snapshot(session, "shop")
+    assert (snap["feeds"][0]["stale"], snap["status"]) == (False, "ok")
+
+    clock.now += timedelta(minutes=24)  # 56 minutes since the last good fetch (stale after 45)
     async with sessionmaker() as session:
         snap = await svc.snapshot(session, "shop")
     assert (snap["feeds"][0]["stale"], snap["status"]) == (True, "stale")
@@ -394,7 +408,7 @@ async def test_a_changed_shape_keeps_the_last_good_copy(sessionmaker):
     svc = service(sessionmaker, provider(lambda r: response(state["data"])), clock=clock)
     await svc.refresh()
     state["data"] = {"lstBookNowRoomDetail": "{}"}
-    clock.now += timedelta(minutes=10)
+    clock.now += timedelta(minutes=16)  # one 15-minute poll later
     assert await svc.refresh() == 0
     async with sessionmaker() as session:
         snap = await svc.snapshot(session, "shop")

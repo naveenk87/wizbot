@@ -245,10 +245,10 @@ class AvailabilityConfig:
 
     enabled: bool = False
     properties: dict[str, PropertySource] = field(default_factory=dict)
-    poll_seconds: int = 300
+    poll_seconds: int = 900
     fetch_timeout_seconds: float = 15.0
     fetch_attempts: int = 3
-    stale_minutes: int = 30
+    stale_minutes: int = 45
     horizon_days: int = 120
 
     @classmethod
