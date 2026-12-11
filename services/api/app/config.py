@@ -175,13 +175,14 @@ class Settings(BaseSettings):
     # A unit is matched by room_id, else room_name, else its unit name. One request per
     # business is made every POLL_SECONDS for today up to HORIZON_DAYS ahead, each try waiting
     # FETCH_TIMEOUT seconds, up to FETCH_ATTEMPTS tries with backoff; the last good copy is
-    # kept, and data older than STALE_MINUTES is not used to answer guests.
+    # kept, and data older than STALE_MINUTES is not used to answer guests. WIZ-63: every 15
+    # minutes, stale after 45, so one failed poll (next try at about 31 minutes) is tolerated.
     availability_enabled: bool = False
     availability_properties: str = ""
-    availability_poll_seconds: int = 300
+    availability_poll_seconds: int = 900
     availability_fetch_timeout_seconds: float = 15.0
     availability_fetch_attempts: int = 3
-    availability_stale_minutes: int = 30
+    availability_stale_minutes: int = 45
     availability_horizon_days: int = 120
 
     @field_validator("customer_stage_timezone")
