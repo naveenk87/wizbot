@@ -644,6 +644,9 @@ def answer_question(
         # every free room, so fetch at least one chunk per room (plus two, within 1 to 10).
         query = f"{query} {' '.join(u.name for u in availability.free)}"
         top_k = clamp_top_k(max(top_k, len(availability.free) + 2))
+        # WIZ-64: send the room catalog link from the knowledge, if there is one, and ask
+        # the guest to pick from it (availability_block falls back to the room list).
+        availability = replace(availability, catalog_url=kb.catalog_link(db, business_id))
     elif availability is not None and availability.choice and len(availability.choice.rooms) > 1:
         # WIZ-60: several chosen rooms: search for them so the reply can see their floors.
         query = f"{query} {' '.join(r.name for r in availability.choice.rooms)}"
