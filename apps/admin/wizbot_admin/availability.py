@@ -865,7 +865,8 @@ FREE_ROOMS_LIST = (
 # WIZ-64 (Naveen): with a room catalog link in the knowledge, send it and ask the guest to
 # select rooms, instead of describing every room (the catalog shows them).
 CATALOG_ROOMS = (
-    "Our room catalog, from our knowledge, is at {url}. Name the free rooms above in one "
+    "Our room catalog, from our knowledge, is at {url}. It shows photos of all our rooms, "
+    "including any that are not free for these dates. Name the free rooms above in one "
     "short line (names only, no descriptions), give the guest this catalog link exactly as "
     "written so they can see the rooms, and ask them to select the room or rooms they would "
     "like from the free ones (more than one if the party needs it). If one of our earlier "

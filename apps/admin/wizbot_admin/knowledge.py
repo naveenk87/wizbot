@@ -433,14 +433,15 @@ def catalog_link(db: Session, business_id: str) -> str | None:
     """The room catalog link from this business's knowledge (WIZ-64), or None.
 
     The newest item whose title contains "catalog" (so "catalogue" too) and that holds a
-    link: a URL item's address, or the first http(s) link in a text item. Failed items and
-    files are skipped. Never anything from another business, and never made up."""
+    link: a URL item's address, or the first http(s) link in a text item. Files are skipped.
+    The item's ingestion status doesn't matter: a WhatsApp catalog link (wa.me/c/...) can't be
+    fetched and embedded, but the address the admin typed is still the link. Never anything
+    from another business, and never made up."""
     stmt = (
         select(KnowledgeItem)
         .where(
             KnowledgeItem.business_id == business_id,
             KnowledgeItem.kind.in_(("text", "url")),
-            KnowledgeItem.status != "failed",
         )
         .order_by(KnowledgeItem.updated_at.desc(), KnowledgeItem.created_at.desc())
     )

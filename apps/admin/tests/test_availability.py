@@ -978,16 +978,19 @@ def test_catalog_link_comes_from_a_catalog_item_in_the_knowledge(app_db):
     assert kb.catalog_link(db, business_id) == CATALOG  # trailing "." dropped
 
 
-def test_catalog_link_from_a_url_item_and_never_from_a_failed_one(app_db):
+def test_catalog_link_from_a_url_item_even_when_it_could_not_be_read(app_db):
+    # A WhatsApp catalog link (wa.me/c/...) can't be fetched, so its item fails ingestion,
+    # but the address the admin typed is still the link.
     client, business_id, db, _ = app_db
+    whatsapp = "https://wa.me/c/919999999999"
     resp = client.post("/api/knowledge", json={"type": "url", "title": "Room catalog",
-                                               "url": CATALOG})
+                                               "url": whatsapp})
     assert resp.status_code in (200, 201), resp.text
-    assert kb.catalog_link(db, business_id) == CATALOG
+    assert kb.catalog_link(db, business_id) == whatsapp
     item = db.get(KnowledgeItem, resp.json()["id"])
     item.status = "failed"
     db.commit()
-    assert kb.catalog_link(db, business_id) is None
+    assert kb.catalog_link(db, business_id) == whatsapp
 
 
 def test_catalog_link_is_only_this_businesss(app_db):
@@ -1000,6 +1003,7 @@ def test_the_free_rooms_block_sends_the_catalog_and_asks_to_select():
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     block = av.availability_block(replace(check, catalog_url=CATALOG))
     assert f"Our room catalog, from our knowledge, is at {CATALOG}." in block
+    assert "including any that are not free for these dates" in block
     assert "ask them to select the room or rooms they would like" in block
     assert "Do not recommend, suggest or single out any room" in block
     assert "already gave this link" in block
