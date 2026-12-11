@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -35,9 +36,10 @@ from tests.test_answering import FakeLLM
 from tests.test_knowledge import add_text, sign_up
 from wizbot_admin import answering as ans
 from wizbot_admin import availability as av
+from wizbot_admin import knowledge as kb
 from wizbot_admin.ai.call_log import current_context
 from wizbot_admin.main import create_app
-from wizbot_admin.models import KnowledgeQuestion
+from wizbot_admin.models import KnowledgeItem, KnowledgeQuestion
 from wizbot_admin.prompting import ChatTurn
 
 TODAY = date(2026, 12, 8)
@@ -958,3 +960,77 @@ def test_listing_free_rooms_fetches_a_chunk_per_room(app_db):
                                  llm=FakeLLM(reply="ok"), availability=_quoted(), top_k=3)
     assert chosen.top_k == 3
     assert chosen.retrieval_query == "Room 1 and 2 Room 1 Room 2"
+
+
+# ----- WIZ-64: send the room catalog link from the knowledge -----
+
+CATALOG = "https://catalog.example.test/grand-beach-villa"
+
+
+def test_catalog_link_comes_from_a_catalog_item_in_the_knowledge(app_db):
+    client, business_id, db, _ = app_db
+    assert kb.catalog_link(db, business_id) is None  # nothing in the knowledge yet
+    add_text(client, f"Rooms: {CATALOG}", title="Opening hours")  # not a catalog item
+    assert kb.catalog_link(db, business_id) is None
+    add_text(client, "Ask us for photos.", title="Room catalogue")  # no link in it
+    assert kb.catalog_link(db, business_id) is None
+    add_text(client, f"See our rooms at {CATALOG}. Thanks!", title="Room Catalog")
+    assert kb.catalog_link(db, business_id) == CATALOG  # trailing "." dropped
+
+
+def test_catalog_link_from_a_url_item_even_when_it_could_not_be_read(app_db):
+    # A WhatsApp catalog link (wa.me/c/...) can't be fetched, so its item fails ingestion,
+    # but the address the admin typed is still the link.
+    client, business_id, db, _ = app_db
+    whatsapp = "https://wa.me/c/919999999999"
+    resp = client.post("/api/knowledge", json={"type": "url", "title": "Room catalog",
+                                               "url": whatsapp})
+    assert resp.status_code in (200, 201), resp.text
+    assert kb.catalog_link(db, business_id) == whatsapp
+    item = db.get(KnowledgeItem, resp.json()["id"])
+    item.status = "failed"
+    db.commit()
+    assert kb.catalog_link(db, business_id) == whatsapp
+
+
+def test_catalog_link_is_only_this_businesss(app_db):
+    client, business_id, db, _ = app_db
+    add_text(client, f"Catalog: {CATALOG}", title="Room catalog")
+    assert kb.catalog_link(db, "another-business") is None
+
+
+def test_the_free_rooms_block_sends_the_catalog_and_asks_to_select():
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    block = av.availability_block(replace(check, catalog_url=CATALOG))
+    assert f"Our room catalog, from our knowledge, is at {CATALOG}." in block
+    assert "including any that are not free for these dates" in block
+    assert "ask them to select the room or rooms they would like" in block
+    assert "Do not recommend, suggest or single out any room" in block
+    assert "already gave this link" in block
+    assert "List every free room above" not in block  # the WIZ-60 list is replaced
+    assert "how many adults" not in block and "INR" not in block
+    unknown = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17))
+    assert av.CATALOG_PARTY.strip() in av.availability_block(
+        replace(unknown, catalog_url=CATALOG))
+    # No catalog item: the WIZ-60 room list as before.
+    assert "List every free room above" in av.availability_block(check)
+    # Rooms chosen: the price flow, no catalog.
+    assert CATALOG not in av.availability_block(replace(_quoted(), catalog_url=CATALOG))
+
+
+def test_answer_sends_the_catalog_link_from_the_knowledge(app_db):
+    client, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    add_text(client, f"Our rooms: {CATALOG}", title="Room catalog")
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    llm = FakeLLM(reply=f"Room 1, Room 2 and the Full House are free. See {CATALOG}")
+    answer = ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline,
+                                 llm=llm, availability=check)
+    assert answer.status == "answered"
+    assert f"Our room catalog, from our knowledge, is at {CATALOG}." in llm.prompt
+    assert answer.availability["catalog_url"] == CATALOG
+    # Rooms chosen: no catalog lookup, the price split as before.
+    llm = FakeLLM(reply="ok")
+    ans.answer_question(db, business_id, "Room 1 and 2", retriever=pipeline, llm=llm,
+                        availability=_quoted())
+    assert CATALOG not in llm.prompt

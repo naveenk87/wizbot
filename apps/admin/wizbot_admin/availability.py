@@ -569,6 +569,9 @@ class Availability:
     taken: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()  # units whose own data is stale or missing: not checked
     book_url: str | None = None  # the property's own Book Now link, when there is one
+    # WIZ-64: the room catalog link from the business's knowledge (knowledge.catalog_link),
+    # added by answer_question when the reply lists the free rooms.
+    catalog_url: str | None = None
     data_status: str | None = None
     fetched_at: datetime | None = None
     data_age_seconds: int | None = None
@@ -602,6 +605,7 @@ class Availability:
             "prices": {u.name: u.total for u in priced},
             "currency": priced[0].currency if priced else None,
             "price_from": any(u.price_from for u in priced),
+            "catalog_url": self.catalog_url,
             "data_status": self.data_status,
             "data_age_seconds": self.data_age_seconds,
             "source": self.source,
@@ -858,6 +862,18 @@ FREE_ROOMS_LIST = (
     "instead of repeating it for each room. Do not recommend, suggest or single out any room, "
     "and do not leave any free room out. Then {ask}."
 )
+# WIZ-64 (Naveen): with a room catalog link in the knowledge, send it and ask the guest to
+# select rooms, instead of describing every room (the catalog shows them).
+CATALOG_ROOMS = (
+    "Our room catalog, from our knowledge, is at {url}. It shows photos of all our rooms, "
+    "including any that are not free for these dates. Name the free rooms above in one "
+    "short line (names only, no descriptions), give the guest this catalog link exactly as "
+    "written so they can see the rooms, and ask them to select the room or rooms they would "
+    "like from the free ones (more than one if the party needs it). If one of our earlier "
+    "replies in this chat already gave this link, refer to it instead of sending it again. "
+    "Do not recommend, suggest or single out any room, and do not leave any free room out."
+)
+CATALOG_PARTY = " Also ask how many adults and children are coming."
 DIFFERENT_FLOORS = (
     "If the context chunks show these rooms are on different floors, tell the guest so "
     "(for example, Room 1 is on the ground floor and Room 5 on the first floor)."
@@ -1018,7 +1034,13 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
                 "The guest has not chosen rooms yet. Do not give any price: prices are given "
                 "once they choose."
             )
-            lines.append(FREE_ROOMS_LIST.format(ask=ask))
+            if check.catalog_url:
+                lines.append(
+                    CATALOG_ROOMS.format(url=check.catalog_url)
+                    + ("" if check.adults else CATALOG_PARTY)
+                )
+            else:
+                lines.append(FREE_ROOMS_LIST.format(ask=ask))
     else:
         lines.append("Nothing is free for these dates.")
         if check.book_url and not discount:

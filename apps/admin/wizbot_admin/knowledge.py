@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import zipfile
 from dataclasses import dataclass
 from pathlib import PurePath
@@ -407,6 +408,50 @@ def search(
         for c in chunks
         if c.item_id in items
     ]
+
+
+# WIZ-64: the room catalog link lives in the business's own knowledge, as an item titled
+# "Room catalog" (any title with "catalog" or "catalogue" in it): a URL item's address, or the
+# first web link in a text item. The reply sends it so the guest can pick their rooms.
+_CATALOG_TITLE = re.compile(r"catalog", re.IGNORECASE)
+_LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+
+
+def first_link(text: str | None) -> str | None:
+    """The first http(s) link in `text`, without trailing punctuation, or None."""
+    match = _LINK.search(text or "")
+    if not match:
+        return None
+    link = match.group(0).rstrip(".,;:!?")
+    try:
+        return validate_url(link)
+    except KnowledgeError:
+        return None
+
+
+def catalog_link(db: Session, business_id: str) -> str | None:
+    """The room catalog link from this business's knowledge (WIZ-64), or None.
+
+    The newest item whose title contains "catalog" (so "catalogue" too) and that holds a
+    link: a URL item's address, or the first http(s) link in a text item. Files are skipped.
+    The item's ingestion status doesn't matter: a WhatsApp catalog link (wa.me/c/...) can't be
+    fetched and embedded, but the address the admin typed is still the link. Never anything
+    from another business, and never made up."""
+    stmt = (
+        select(KnowledgeItem)
+        .where(
+            KnowledgeItem.business_id == business_id,
+            KnowledgeItem.kind.in_(("text", "url")),
+        )
+        .order_by(KnowledgeItem.updated_at.desc(), KnowledgeItem.created_at.desc())
+    )
+    for item in db.scalars(stmt):
+        if not _CATALOG_TITLE.search(item.title or ""):
+            continue
+        link = item.url if item.kind == "url" else first_link(item.text)
+        if link:
+            return link
+    return None
 
 
 def item_json(item: KnowledgeItem, include_text: bool = False) -> dict:
