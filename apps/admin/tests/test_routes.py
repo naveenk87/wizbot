@@ -12,7 +12,7 @@ Contents:
     EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30,
     plus routes added on purpose since (the Knowledge page, WIZ-6; POST /theme, WIZ-31; the Ask page, WIZ-34;
     the Chats Stage form, WIZ-39; the Chats summary actions, WIZ-38; the auto-reply switch,
-    pause and internal endpoints, WIZ-40; the LLM call log, WIZ-41).
+    pause and internal endpoints, WIZ-40; the LLM call log, WIZ-41; Resend on an LLM call, WIZ-66).
     test_route_list_unchanged, test_chats_static_paths_match_before_conversation_id,
     test_main_has_no_route_handlers.
 """
@@ -49,8 +49,10 @@ EXPECTED_ROUTES = [
     ("/api/webhook-events/{event_id}", ("GET",), "api_webhook_event"),
     ("/llm-log", ("GET",), "llm_log_page"),  # WIZ-41
     ("/llm-log/{call_id}", ("GET",), "llm_call_page"),
+    ("/llm-log/{call_id}/resend", ("POST",), "llm_call_resend"),  # WIZ-66
     ("/api/llm-calls", ("GET",), "api_llm_calls"),
     ("/api/llm-calls/{call_id}", ("GET",), "api_llm_call"),
+    ("/api/llm-calls/{call_id}/resend", ("POST",), "api_llm_call_resend"),  # WIZ-66
     ("/knowledge", ("GET",), "knowledge_page"),  # WIZ-6
     ("/knowledge", ("POST",), "knowledge_add"),
     ("/knowledge/_rows", ("GET",), "knowledge_rows"),
