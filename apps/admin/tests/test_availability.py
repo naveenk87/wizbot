@@ -396,21 +396,22 @@ def test_chosen_rooms_get_the_split_and_the_total():
     choice = check.choice
     assert choice.status == "quoted"
     assert [(r.name, r.adults, r.total) for r in choice.rooms] == [
-        ("Room 1", 3, 2596 * 2 + 500 * 2),
-        ("Room 2", 2, 2860 * 2),
+        # WIZ-70: quoted prices are rounded down to 50 (6,192 -> 6,150; 5,720 -> 5,700).
+        ("Room 1", 3, 6150),
+        ("Room 2", 2, 5700),
     ]
-    assert choice.total == 6192 + 5720
-    assert check.to_json()["choice"]["total"] == 11912
+    assert choice.total == 6150 + 5700
+    assert check.to_json()["choice"]["total"] == 11850
     block = av.availability_block(check)
     assert "Party: 5 adults and 1 child" in block
     assert "The guest chose: Room 1, Room 2. Quote exactly this split and total" in block
-    assert ("- Room 1: 3 adults, 6,192 INR (includes 1 extra bed at 500 INR per bed per "
+    assert ("- Room 1: 3 adults, 6,150 INR (includes 1 extra bed at 500 INR per bed per "
             "night), book at https://book.example.test/room-1") in block
     room2 = next(line for line in block.splitlines() if line.startswith("- Room 2:"))
     assert "extra bed" not in room2  # no extra bed, no note
     assert "the extra bed costs the amount shown per night" in block
-    assert "- Room 2: 2 adults, 5,720 INR" in block
-    assert "Total: 11,912 INR" in block
+    assert "- Room 2: 2 adults, 5,700 INR" in block
+    assert "Total: 11,850 INR" in block
     assert "Children are not in these prices" in block
 
 
@@ -863,12 +864,12 @@ def _quoted():
 def test_a_first_discount_ask_offers_the_discounted_total_only():
     block = av.availability_block(_quoted(), discount="first")
     # WIZ-69: Naveen's two lines, word for word.
-    assert ('"Yes, the lowest we can offer for Rooms 1 and 2 is 11,700 INR.\n'
+    assert ('"Yes, the lowest we can offer for Rooms 1 and 2 is 11,600 INR.\n'
             'If you want to proceed, transfer a 2,500 INR deposit and send us a screenshot, '
             'and the team will then block the room."') in block
     assert "instead of" not in block.split("The guest asked for a discount")[1]
     # the room prices stay exact
-    assert "- Room 1: 3 adults, 6,192 INR" in block and "- Room 2: 2 adults, 5,720 INR" in block
+    assert "- Room 1: 3 adults, 6,150 INR" in block and "- Room 2: 2 adults, 5,700 INR" in block
 
 
 def test_a_further_discount_ask_checks_with_the_team():
@@ -903,7 +904,7 @@ def test_a_discount_ask_sends_the_offer_to_the_model(app_db):
     answer = ans.answer_question(db, business_id, "Can you give a discount?",
                                  retriever=pipeline, llm=llm, availability=_quoted())
     assert answer.status == "answered"
-    assert "the lowest we can offer for Rooms 1 and 2 is 11,700 INR." in llm.prompt
+    assert "the lowest we can offer for Rooms 1 and 2 is 11,600 INR." in llm.prompt
 
 
 # ----- WIZ-59: discounted rate by deposit, no Book Now link -----
@@ -927,7 +928,7 @@ def test_after_a_discount_there_is_no_book_now_link_and_a_deposit(discount):
 
 def test_a_later_reply_keeps_the_discounted_total():
     block = av.availability_block(_quoted(), discount="given")
-    assert "We already offered the guest a discounted total of 11,700 INR" in block
+    assert "We already offered the guest a discounted total of 11,600 INR" in block
     assert "The lowest we can offer is" not in block
 
 
@@ -1150,4 +1151,45 @@ def test_discount_message_for_one_room():
         "If you want to proceed, transfer a 1,000 INR deposit and send us a screenshot, and "
         "the team will then block the room."
     )
+
+
+# ----- WIZ-70: prices for the free rooms when asked, rounded down to 50 -----
+
+
+def test_round_down_50():
+    assert av.round_down_50(2596) == 2550
+    assert av.round_down_50(2550) == 2550
+    assert av.round_down_50(6192) == 6150
+
+
+def test_asks_for_price():
+    for q in ["Whats the cost?", "How much?", "What are the rates", "price pls", "tariff?"]:
+        assert ans.asks_for_price(q), q
+    for q in ["Is wifi free?", "Which room has a balcony?", "current location"]:
+        assert not ans.asks_for_price(q), q
+
+
+def test_a_cost_question_before_choosing_gets_the_price_list():
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), party_size=3,
+                          adults=2, children=1)
+    block = av.availability_block(replace(check, catalog_url=CATALOG), price_asked=True)
+    assert ('"Here are the prices for 2 nights for 2 adults and 1 child:\n'
+            '- Room 1: 5,150 INR\n'
+            '- Room 2: 5,700 INR\n'
+            'Which room would you like?"') in block
+    assert "Never give a booking link" in block
+    assert "the team will confirm any charge for them" in block  # children unpriced
+    assert "Do not give any price" not in block
+    assert "Full House" not in block.split("Here are the prices")[1]
+    assert CATALOG not in block and "book.example.test" not in block
+    # Without a price question: the WIZ-68 reply, no prices.
+    assert "Do not give any price" in av.availability_block(check)
+
+
+def test_the_answer_prompt_lists_prices_for_a_cost_question():
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    messages = ans.build_messages("Whats the cost?", [], availability=check)
+    assert "Here are the prices for 2 nights for 2 adults:" in messages[1][1]
+    messages = ans.build_messages("Is wifi free?", [], availability=check)
+    assert "Here are the prices" not in messages[1][1]
 

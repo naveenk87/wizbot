@@ -536,6 +536,11 @@ DEPOSIT_SHARE = 0.20  # WIZ-59 (Naveen): the discounted rate needs a 20% deposit
 DEPOSIT_STEP = 500  # ...rounded up to the nearest 500
 
 
+def round_down_50(amount: float) -> float:
+    """WIZ-70 (Naveen): every price we quote is rounded down to the nearest 50."""
+    return float(int(amount // 50) * 50)
+
+
 def deposit_for(total: float) -> float:
     """The deposit to transfer for a discounted total (WIZ-59): DEPOSIT_SHARE of it, rounded
     up to a whole DEPOSIT_STEP. 11,700 -> 2,340 -> 2,500."""
@@ -697,7 +702,8 @@ def check_stay(
         if _ranges_hit(unit.get("blocked") or [], check_in, check_out):
             taken.append(name)
             continue
-        total, price_from = quote(unit, check_in, check_out, party_size)
+        # WIZ-70: priced for the adults when known (children are not priced).
+        total, price_from = quote(unit, check_in, check_out, adults or party_size)
         free.append(
             FreeUnit(
                 name,
@@ -778,7 +784,8 @@ def _choose(
             ChosenRoom(
                 name,
                 count,
-                None if price_from else total,
+                # WIZ-70: quoted rounded down to 50, so the discount and deposit use it too.
+                None if price_from or total is None else round_down_50(total),
                 unit.get("book_url") or book_url,
                 extra_beds=max(count - included, 0),
                 extra_bed_price=_number(unit.get("extra_adult_price")),
@@ -1078,7 +1085,43 @@ def needs_for(stay_party: int | None, one_night_assumed: bool) -> tuple[str, ...
     return tuple(needs)
 
 
-def availability_block(check: Availability | None, discount: str = "") -> str:
+# WIZ-70 (Naveen): "What's the cost?" before the guest picks a room: each free room's price
+# for their party and nights, rounded down to 50, as a bullet list, and no Book Now link.
+PRICE_LIST_INTRO = "Here are the prices for {nights} for {party}:"
+
+
+def price_list_message(check: Availability) -> str:
+    """The price list for the free rooms (WIZ-70), sent word for word. Whole-property units
+    (the Full House) only when no single room is free."""
+    whole = set(check.whole_units)
+    units = [u for u in check.free if u.name not in whole] or list(check.free)
+    nights = check.nights or 0
+    people = (
+        f"{check.adults} adult{'s' if check.adults != 1 else ''}"
+        if check.adults
+        else f"{check.party_size} people"
+        if check.party_size
+        else "your group"
+    )
+    if check.children:
+        people += f" and {check.children} child{'ren' if check.children != 1 else ''}"
+    lines = [
+        PRICE_LIST_INTRO.format(nights=f"{nights} night{'s' if nights != 1 else ''}",
+                                party=people)
+    ]
+    for unit in units:
+        if unit.total is None:
+            lines.append(f"- {unit.name}: the team will confirm the price")
+            continue
+        price = money(round_down_50(unit.total), unit.currency)
+        lines.append(f"- {unit.name}: {'from ' if unit.price_from else ''}{price}")
+    lines.append("Which room would you like?")
+    return "\n".join(lines)
+
+
+def availability_block(
+    check: Availability | None, discount: str = "", price_asked: bool = False
+) -> str:
     """The <availability> block for the answer prompt, or "" for no check. Unit names and
     links come from the admin's own config; nothing in it is guest text.
 
@@ -1126,11 +1169,26 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
         if check.choice is not None:
             lines.extend(_choice_lines(check, check.choice, nights, discount))
         else:
-            lines.append(
-                "The guest has not chosen rooms yet. Do not give any price: prices are given "
-                "once they choose."
-            )
-            lines.append(FREE_ROOMS_REPLY.format(message=free_rooms_message(check)))
+            if not price_asked:
+                lines.append(
+                    "The guest has not chosen rooms yet. Do not give any price: prices are "
+                    "given once they choose."
+                )
+            if price_asked:
+                # WIZ-70: the guest asked what it costs before choosing: the price list.
+                lines.append(
+                    "Reply with exactly this message, word for word, keeping its line breaks, "
+                    f'and nothing else about prices or links: "{price_list_message(check)}" '
+                    "Never give a booking link in this reply. Children are not in these "
+                    "prices: if children are coming, add one short line that the team will "
+                    "confirm any charge for them, unless the context chunks state it."
+                    if check.children
+                    else "Reply with exactly this message, word for word, keeping its line "
+                    "breaks, and nothing else about prices or links: "
+                    f'"{price_list_message(check)}" Never give a booking link in this reply.'
+                )
+            else:
+                lines.append(FREE_ROOMS_REPLY.format(message=free_rooms_message(check)))
     else:
         lines.append("Nothing is free for these dates.")
         if check.book_url and not discount:
