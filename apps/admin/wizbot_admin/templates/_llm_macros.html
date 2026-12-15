@@ -25,7 +25,7 @@
 {%- endmacro %}
 
 {% macro source_label(value) -%}
-{{ {"ask": "Ask", "auto_reply": "Auto-reply", "summary": "Summary", "summary_refresh": "Summary (after reply)"}.get(value, value or "–") }}
+{{ {"ask": "Ask", "auto_reply": "Auto-reply", "summary": "Summary", "summary_refresh": "Summary (after reply)", "retry": "Retry"}.get(value, value or "–") }}
 {%- endmacro %}
 
 {% macro local_time_script() -%}

@@ -347,18 +347,25 @@ def _history_messages(history: Sequence[Any]) -> list[tuple[str, str]]:
     return out
 
 
-def stage_section(stage: str | None, customer: Any = None) -> str:
+def stage_section(
+    stage: str | None, customer: Any = None, *, still_to_ask: str | None = None
+) -> str:
     """The stage's part of the system message ("" for no stage), ending in a blank line.
 
     Filled from answer_prompt.yaml's stage_section with ai/stages/<stage>.yaml. Enquirers
     with a customer summary get a <still_to_ask> line of the ask_for details it lacks (none
-    when nothing is missing); other stages never do.
+    when nothing is missing); other stages never do. `still_to_ask` gives that line's text
+    instead of working it out from `customer` ("" for no line): a resent call (WIZ-66) reuses
+    the line its original prompt had.
     """
     if not stage:
         return ""
     stage_prompt = load_stage_prompt(stage)
     still = ""
-    if stage == "enquirer":
+    if stage == "enquirer" and still_to_ask is not None:
+        if still_to_ask.strip():
+            still = f"<still_to_ask>{_clean(still_to_ask.strip())}</still_to_ask>"
+    elif stage == "enquirer":
         missing = missing_details(customer, stage_prompt["ask_for"])
         if missing:
             still = f"<still_to_ask>{_clean(', '.join(missing))}</still_to_ask>"

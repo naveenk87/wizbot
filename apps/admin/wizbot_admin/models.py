@@ -236,6 +236,8 @@ class LLMCall(Base):
     response_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
     text_stored: Mapped[bool] = mapped_column(Boolean, default=True)
     text_truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    # WIZ-66: for a "retry" call, the call it resent from the LLM call page.
+    retry_of: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 # Columns added to existing tables after they first shipped. create_all only creates missing
@@ -251,6 +253,7 @@ ADDED_COLUMNS = {
         "llm_call_id": "VARCHAR(36)",  # WIZ-41
         "availability": "JSON",  # WIZ-47
     },
+    "llm_calls": {"retry_of": "VARCHAR(36)"},  # WIZ-66
 }
 
 

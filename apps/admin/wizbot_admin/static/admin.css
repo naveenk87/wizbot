@@ -559,6 +559,9 @@ details.ask-source-text p { margin: 0; }
 table.llm-log td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.llm-log .preview-cell { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .call-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
+.call-actions { display: flex; align-items: center; gap: 8px; }
+.call-actions form { margin: 0; }
+.call-head + .ask-thinking { margin: 0 0 16px; }
 .prompt-messages { display: grid; gap: 12px; margin: 0 0 24px; }
 .prompt-message { padding: 12px 14px; background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; }
 .prompt-message summary { margin: 0; }

@@ -11,8 +11,20 @@
   {% else %}
   <div class="call-head">
     <h1>{{ source_label(call.source) }} · {{ call.model_task or "–" }}</h1>
-    <button type="button" class="btn-link" id="copy-json">Copy as JSON</button>
+    <div class="call-actions">
+      {% if not resend_blocked %}
+      <form method="post" action="/llm-log/{{ call.id }}/resend" class="resend-form" data-resend>
+        <button type="submit" class="btn btn-small" title="Send this prompt again with the current system prompt. Only the model is called; nothing is sent to WhatsApp.">Resend</button>
+      </form>
+      {% endif %}
+      <button type="button" class="btn-link" id="copy-json">Copy as JSON</button>
+    </div>
   </div>
+  <p class="ask-thinking" data-resend-thinking hidden><span class="spinner" aria-hidden="true"></span>Resending with the current system prompt...</p>
+  {% if resend_error %}
+  <div class="alert">Resend failed: {{ resend_error }}{% if resend_reply %}<pre class="prompt-text response-text">{{ resend_reply }}</pre>{% endif %}</div>
+  {% endif %}
+  {% if resend_blocked %}<p class="muted">Resend isn't available: {{ resend_blocked }}</p>{% endif %}
   <p class="lede">{{ when(call.created_at) }} · {{ status_chip(call.status) }} · {{ duration(call.duration_ms) }}</p>
   <dl class="facts">
     <dt>Model</dt><dd class="mono">{{ call.provider }}:{{ call.model }}{% if call.response_model %} <span class="muted">(served by {{ call.response_model }})</span>{% endif %}</dd>
@@ -23,6 +35,7 @@
     {% if call.business_name or call.business_id %}<dt>Business</dt><dd>{{ call.business_name or call.business_id }}</dd>{% endif %}
     {% if call.stage %}<dt>Stage</dt><dd>{{ call.stage | stage_label or call.stage }}</dd>{% endif %}
     {% if call.conversation_id %}<dt>Conversation</dt><dd><a href="/chats/{{ call.conversation_id }}">Open chat</a> <span class="muted mono break">{{ call.conversation_id }}</span></dd>{% endif %}
+    {% if call.retry_of %}<dt>Resent from</dt><dd><a href="/llm-log/{{ call.retry_of }}">Original call</a> <span class="muted">(system prompt rebuilt from the current prompt files; other messages as originally sent)</span></dd>{% endif %}
     {% if call.knowledge_question_id %}<dt>Answer</dt><dd><a href="/ask?q={{ call.knowledge_question_id }}">Question log entry</a></dd>{% endif %}
     <dt>Size</dt><dd>{{ "{:,}".format(call.request_chars) }} characters sent{% if call.response_chars is not none %}, {{ "{:,}".format(call.response_chars) }} received{% endif %}{% if call.text_truncated %} <span class="muted">(stored cut short)</span>{% endif %}</dd>
     {% if call.finished_at %}<dt>Finished</dt><dd>{{ when(call.finished_at) }}</dd>{% endif %}
@@ -72,6 +85,14 @@
   {% endif %}
 </section>
 <script>
+  (function () {
+    var form = document.querySelector("[data-resend]");
+    if (!form) return;
+    form.addEventListener("submit", function () {
+      form.querySelector("button").disabled = true;
+      document.querySelector("[data-resend-thinking]").hidden = false;
+    });
+  })();
   (function () {
     var button = document.getElementById("copy-json");
     if (!button) return;
