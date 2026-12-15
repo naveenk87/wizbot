@@ -448,7 +448,7 @@ def test_a_follow_up_party_size_keeps_the_dates_and_suggests_rooms():
     assert check is not None and check.status == "free" and check.choice is None
     assert "Our rooms: Room 1, Room 2, Full House" in llm.prompt
     block = av.availability_block(check)
-    assert "ask which room or rooms they would like" in block
+    assert '"Which room would you like?"' in block  # WIZ-68: all rooms free
     assert "Do not recommend, suggest or single out any room" in block
     assert "INR" not in block
 
@@ -532,7 +532,8 @@ def test_the_block_lists_free_rooms_without_prices():
     assert "subject to confirmation on booking" in block
     assert "Party: 2 adults" in block
     assert "- Room 2 (up to 3 adults, with an extra bed for adults over 2)" in block
-    assert "Do not give any price" in block and "names only" in block
+    assert "Do not give any price" in block
+    assert '"Only Room 2 is available."' in block  # WIZ-68
     assert "only if the guest asks about it" in block  # WIZ-65: details on request
     assert "what all the rooms have in common" not in block  # the WIZ-60 list is gone
     assert "different floors" not in block
@@ -1006,20 +1007,14 @@ def test_catalog_link_is_only_this_businesss(app_db):
 def test_the_free_rooms_block_sends_the_catalog_and_asks_to_select():
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     block = av.availability_block(replace(check, catalog_url=CATALOG))
-    assert f"Our room catalog, from our knowledge, is at {CATALOG}." in block
-    assert "including any that are not free for these dates" in block
-    assert "ask them to select the room or rooms they would like" in block
+    # WIZ-68: Naveen's wording, word for word.
+    assert f'"Have a look at our rooms here: {CATALOG}. Which room would you like?"' in block
     assert "Do not recommend, suggest or single out any room" in block
-    assert "already gave this link" in block
-    assert "name the free rooms above (names only" in block
     assert "only if the guest asks about it" in block
     assert "how many adults" not in block and "INR" not in block
-    unknown = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17))
-    assert av.CATALOG_PARTY.strip() in av.availability_block(
-        replace(unknown, catalog_url=CATALOG))
-    # No catalog item: names only, no link.
+    # No catalog item: the same message without the link.
     plain = av.availability_block(check)
-    assert "names only" in plain and CATALOG not in plain
+    assert '"Which room would you like?"' in plain and CATALOG not in plain
     # Rooms chosen: the price flow, no catalog.
     assert CATALOG not in av.availability_block(replace(_quoted(), catalog_url=CATALOG))
 
@@ -1033,7 +1028,7 @@ def test_answer_sends_the_catalog_link_from_the_knowledge(app_db):
     answer = ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline,
                                  llm=llm, availability=check)
     assert answer.status == "answered"
-    assert f"Our room catalog, from our knowledge, is at {CATALOG}." in llm.prompt
+    assert f"Have a look at our rooms here: {CATALOG}." in llm.prompt
     assert answer.availability["catalog_url"] == CATALOG
     # Rooms chosen: no catalog lookup, the price split as before.
     llm = FakeLLM(reply="ok")
@@ -1056,8 +1051,7 @@ def test_the_prompt_asks_for_short_whatsapp_replies():
 def test_the_free_rooms_block_names_rooms_and_asks_one_question():
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     block = av.availability_block(check)
-    assert "one or two short sentences" in block
-    assert "ask which room or rooms they would like" in block
+    assert "word for word" in block and '"Which room would you like?"' in block
     assert "floor" in block and "only if the guest asks about it" in block
 
 
@@ -1093,4 +1087,53 @@ def test_a_chosen_room_that_is_not_free_gets_the_other_dates_line():
 ])
 def test_strip_citations(text, clean):
     assert ans.strip_citations(text) == clean
+
+
+# ----- WIZ-68: the free-rooms reply in Naveen's words -----
+
+SEVEN = [f"Room {n}" for n in range(1, 8)]
+
+
+def _seven(taken=(), url=CATALOG):
+    return av.Availability(
+        status="free",
+        free=tuple(av.FreeUnit(n) for n in [*SEVEN, "Full House"]
+                   if n not in taken and not (taken and n == "Full House")),
+        taken=tuple([*taken, "Full House"] if taken else []),
+        whole_units=("Full House",),
+        catalog_url=url,
+    )
+
+
+@pytest.mark.parametrize(("taken", "message"), [
+    ((), "Which room would you like?"),
+    (("Room 2",), "Which room would you like? Room 2 is already booked."),
+    (("Room 3", "Room 4"), "Which room would you like? Rooms 3 and 4 are already booked."),
+    (("Room 1", "Room 2", "Room 3", "Room 4", "Room 7"),
+     "Which room would you like? Rooms 5 and 6 are available."),
+    (("Room 1", "Room 2", "Room 3", "Room 5", "Room 6", "Room 7"), "Only Room 4 is available."),
+])
+def test_free_rooms_message_patterns(taken, message):
+    look = f"Have a look at our rooms here: {CATALOG}. "
+    assert av.free_rooms_message(_seven(taken)) == look + message
+    assert av.free_rooms_message(_seven(taken, url=None)) == message
+
+
+def test_booked_and_free_split_evenly_names_the_booked():
+    taken = ("Room 1", "Room 2", "Room 3")  # 3 booked, 4 free: the booked are named
+    assert av.free_rooms_message(_seven(taken, url=None)).endswith(
+        "Rooms 1, 2 and 3 are already booked.")
+
+
+def test_room_list_joins_names():
+    assert av.room_list(["Room 2"]) == "Room 2"
+    assert av.room_list(["Room 3", "Room 4"]) == "Rooms 3 and 4"
+    assert av.room_list(["Room 1", "Room 2", "Room 5"]) == "Rooms 1, 2 and 5"
+    assert av.room_list(["Room 1", "Garden Suite"]) == "Room 1 and Garden Suite"
+
+
+def test_check_stay_marks_the_full_house_as_whole():
+    check = av.check_stay(ROOMS, date(2026, 12, 12), date(2026, 12, 14), adults=2)
+    assert check.whole_units == ("Full House",)
+    assert av.free_rooms_message(check) == "Only Room 2 is available."
 
