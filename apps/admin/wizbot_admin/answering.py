@@ -137,6 +137,19 @@ RATINGS = ("up", "down")
 TOP_K_RANGE = (1, 10)
 SNIPPET_CHARS = 240
 _CITATION = re.compile(r"\[(\d{1,2})\]")
+# WIZ-67: citation marks taken out of WhatsApp replies: [1], [2][3], [1, 2], [availability].
+_CITATION_MARKS = re.compile(r"[ \t]*\[(?:\d{1,2}(?:\s*,\s*\d{1,2})*|availability)\]", re.I)
+_SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([.,;:!?)])")
+
+
+def strip_citations(text: str) -> str:
+    """The reply with its [n] citation marks removed, for the customer (WIZ-67, Naveen).
+    The Ask page keeps them; `Answer.text` and the cited sources are unchanged."""
+    text = _CITATION_MARKS.sub("", text)
+    text = _SPACE_BEFORE_PUNCT.sub(r"\1", text)
+    return "\n".join(line.rstrip() for line in text.split("\n")).strip()
+
+
 _THINK = THINK
 # Chat history turn roles, and the LangChain message role each is sent as.
 CHAT_ROLES = {"customer": "human", "business": "ai"}

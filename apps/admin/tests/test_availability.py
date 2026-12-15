@@ -198,8 +198,9 @@ def test_availability_for_a_single_date_checks_one_night():
     # WIZ-54: ask for the party and confirm one night before listing anything.
     assert check.needs == ("party", "nights") and check.to_json()["needs"] == ["party", "nights"]
     block = av.availability_block(check)
-    assert "the guest must tell us how many adults and children" in block
-    assert "whether they are staying just one night" in block
+    # WIZ-67: Naveen's short wording, word for word.
+    assert '"How many people? Is it only 1 night?"' in block
+    assert "adults and children" not in block.split("Do not reword")[0]
     assert "Room 1" not in block and "one night was assumed" not in block
 
 
@@ -224,7 +225,7 @@ def test_only_the_missing_detail_is_asked():
                                 today=TODAY)
     assert check.needs == ("party",)
     block = av.availability_block(check)
-    assert "how many adults and children" in block and "one night" not in block
+    assert '"How many people?"' in block and "1 night" not in block
     llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15", "adults": 2,
                       "year_stated": True})
     check = av.availability_for("Free on 15 Dec 2026 for 2?", snapshot=ROOMS, config=ON,
@@ -327,7 +328,8 @@ def test_a_full_house_night_takes_everything():
     assert check.status == "none_free"
     assert check.taken == ("Room 1", "Room 2", "Full House")
     assert check.book_url == "https://book.example.test/villa"
-    assert "Other dates can be checked at https://book.example.test/villa" in (
+    # WIZ-67: Naveen's wording, on its own line.
+    assert '"You can check other dates here: https://book.example.test/villa"' in (
         av.availability_block(check)
     )
 
@@ -541,7 +543,7 @@ def test_the_block_lists_free_rooms_without_prices():
 
 def test_the_block_asks_for_dates():
     block = av.availability_block(av.Availability(status="dates_needed"))
-    assert "asking for the details still needed: their check-in date and how many nights" in block
+    assert "What date are you arriving, and for how many nights?" in block
     assert "do not say you don't know" in block
 
 
@@ -1065,4 +1067,30 @@ def test_a_quote_stays_short():
     system = ans.build_messages("Room 4", [])[0][1]
     assert "Don't repeat back what the guest told you" in system
     assert "when you quote a price, say once" in system
+
+
+def test_a_quote_ends_with_the_special_needs_question():
+    block = av.availability_block(_quoted())
+    assert '"Is there anything special you need for your stay?"' in block
+    assert "already asked it" in block
+    assert "anything special" not in av.availability_block(_quoted(), discount="first")
+    listing = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    assert "anything special" not in av.availability_block(listing)
+
+
+def test_a_chosen_room_that_is_not_free_gets_the_other_dates_line():
+    check = av.check_stay(ROOMS, date(2026, 12, 12), date(2026, 12, 14), adults=2,
+                          chosen=["Room 1"])
+    assert check.choice.status == "not_free"
+    assert "You can check other dates here: https://book.example.test/villa" in (
+        av.availability_block(check))
+
+
+@pytest.mark.parametrize(("text", "clean"), [
+    ("Room 4 has a balcony [1]. It sleeps 3 [2][3].", "Room 4 has a balcony. It sleeps 3."),
+    ("Wi-Fi [1, 2] and AC [availability].\n\nWhich room? [4]", "Wi-Fi and AC.\n\nWhich room?"),
+    ("No citations here.", "No citations here."),
+])
+def test_strip_citations(text, clean):
+    assert ans.strip_citations(text) == clean
 

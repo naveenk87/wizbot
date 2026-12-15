@@ -877,11 +877,24 @@ CATALOG_ROOMS = (
     "again. " + ROOM_DETAILS_ON_ASK + " Do not recommend, suggest or single out any room, "
     "and do not leave any free room out."
 )
-CATALOG_PARTY = " Also ask how many adults and children are coming."
+CATALOG_PARTY = " Also ask: How many people?"
 DIFFERENT_FLOORS = (
     "If the context chunks show these rooms are on different floors, tell the guest so "
     "(for example, Room 1 is on the ground floor and Room 5 on the first floor)."
 )
+
+
+# WIZ-67 (Naveen): exact wording, each on its own line of the reply.
+OTHER_DATES = "You can check other dates here: {url}"
+SPECIAL_NEEDS = "Is there anything special you need for your stay?"
+
+
+def other_dates_line(url: str) -> str:
+    """The block line asking the model to end with the other-dates link on its own line."""
+    return (
+        "End the reply with this on its own line, word for word: "
+        f'"{OTHER_DATES.format(url=url)}"'
+    )
 
 
 def _choice_lines(
@@ -897,6 +910,8 @@ def _choice_lines(
             f"The guest chose {', '.join(choice.not_free)}, which is not free for these dates. "
             "Say so, offer the free rooms above, and ask which they would like. No prices yet."
         )
+        if check.book_url:
+            lines.append(other_dates_line(check.book_url))
         return lines
     if choice.status == "adults_needed":
         lines.append(
@@ -956,24 +971,34 @@ def _choice_lines(
             "Children are not in these prices: use the context chunks for children's rules, "
             "and if they say nothing, say the team will confirm."
         )
+    if not discount:
+        # WIZ-67 (Naveen): once the room is decided, ask about special needs.
+        lines.append(
+            f'End the reply with this question on its own line, word for word: "{SPECIAL_NEEDS}" '
+            "unless an earlier reply in this chat already asked it or the guest already told "
+            "us what they need."
+        )
     return lines
 
 
+# WIZ-67 (Naveen): ask in a few words, like "Lovely! How many people? Is it only 1 night?".
+# Each need is the question to ask, word for word.
 NEED_WORDS = {
-    "party": "how many adults and children are coming",
-    "nights": "whether they are staying just one night or, if longer, their check-out date "
-    "(they gave only a check-in date)",
+    "party": "How many people?",
+    "nights": "Is it only 1 night?",
 }
 
 
 def _needs_lines(check: Availability) -> list[str]:
-    """WIZ-54: ask for the party size and the length of stay before saying what is free."""
-    asks = [NEED_WORDS[n] for n in check.needs if n in NEED_WORDS]
+    """WIZ-54: ask for the party size and the length of stay before saying what is free.
+    WIZ-67: with these exact short questions."""
+    asks = " ".join(NEED_WORDS[n] for n in check.needs if n in NEED_WORDS)
     return [
-        "Before saying what is free, the guest must tell us "
-        + " and ".join(asks)
-        + ". Reply only by asking for that, in one short message. Do not list rooms, do not "
-        "say whether anything is free, and do not say you don't know."
+        "Before saying what is free, we need more from the guest. Reply only with a short "
+        "friendly word (such as Lovely!) and then exactly this, word for word: "
+        f'"{asks}" Do not reword or lengthen it, do not ask about adults and children '
+        "separately, do not list rooms, do not say whether anything is free, and do not say "
+        "you don't know."
     ]
 
 
@@ -1005,9 +1030,10 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
     if check.status == "dates_needed" or not (check.check_in and check.check_out):
         lines = [
             "The guest is asking about availability but their dates are not known yet.",
-            "Reply only by asking for the details still needed: their check-in date and how "
-            "many nights (and how many adults and children, if not given). Do not say whether "
-            "anything is free, and do not say you don't know.",
+            "Reply only by asking for the details still needed, in a few words, such as "
+            '"Lovely! What date are you arriving, and for how many nights?" (and "How many '
+            'people?" if not given). Do not say whether anything is free, and do not say '
+            "you don't know.",
         ]
         if party:
             lines.append(f"Party: {party}")
@@ -1038,7 +1064,7 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
             ask = (
                 "ask which room or rooms they would like (more than one if the party needs it)"
                 if check.adults
-                else "ask how many adults and children are coming and which rooms they would like"
+                else "ask how many people are coming and which rooms they would like"
             )
             lines.append(
                 "The guest has not chosen rooms yet. Do not give any price: prices are given "
@@ -1054,7 +1080,7 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
     else:
         lines.append("Nothing is free for these dates.")
         if check.book_url and not discount:
-            lines.append(f"Other dates can be checked at {check.book_url}")
+            lines.append(other_dates_line(check.book_url))
     if check.taken and check.free:
         lines.append(f"Not available: {', '.join(check.taken)}")
     if check.unknown and check.status != "unconfirmed":

@@ -157,7 +157,8 @@ class TestReplies:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["status"] == "answered"
-        assert body["reply_text"] == "Yes, there is free parking behind the house [1]."
+        # WIZ-67: citation marks are taken out of WhatsApp replies.
+        assert body["reply_text"] == "Yes, there is free parking behind the house."
         assert body["model"] == "fake-llm"
         assert body["sources"][0]["title"] == "Parking"
         assert client.app.state.models.asked == ["chat_reply"]
