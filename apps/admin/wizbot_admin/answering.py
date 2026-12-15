@@ -452,7 +452,9 @@ def build_messages(
     )
     if not sources:  # availability block or discount ask: nothing in the knowledge matched
         context = "(none)"
-    available = availability_block(availability, discount=discount)
+    available = availability_block(
+        availability, discount=discount, price_asked=asks_for_price(question)
+    )
     user = (
         prompt["user"]
         .replace("{customer}", f"{block}\n\n" if block else "")
@@ -559,6 +561,18 @@ _DISCOUNT = re.compile(
     r"(?:reduce|lower|bring\s+down)\s+(?:the\s+|your\s+)?(?:price|rate|tariff|cost)s?)\b",
     re.I,
 )
+
+
+# WIZ-70: the guest asks what a stay costs ("What's the cost?", "How much?", "rates?").
+_PRICE = re.compile(
+    r"\b(?:cost\w*|price\w*|rates?|tariffs?|charges?|how\s+much|rent|fees?)\b", re.I
+)
+
+
+def asks_for_price(question: str) -> bool:
+    """Whether the guest asks for prices (WIZ-70); the block then lists the free rooms'
+    prices when no room has been chosen yet."""
+    return bool(_PRICE.search(question or ""))
 
 
 def asks_for_discount(question: str) -> bool:

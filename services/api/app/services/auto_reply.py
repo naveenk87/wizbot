@@ -111,6 +111,9 @@ REPLY_STATUSES = ("answered", "greeted", "deposit_ack")
 DEPOSIT_ACK_STATUS = "deposit_ack"
 DEPOSIT_PROOF_TYPES = (StoredMessageType.IMAGE, StoredMessageType.DOCUMENT)
 DEPOSIT_WINDOW = timedelta(days=7)
+# WIZ-70: text of our replies that ask for the deposit screenshot (admin availability.py
+# DEPOSIT_STEP), lower case.
+DEPOSIT_REQUEST_PHRASE = "send us a screenshot"
 _DISCOUNT = re.compile(
     r"\b(?:discount\w*|cheaper|concessions?|negotiat\w*|bargain\w*|"
     r"(?:any|special|best)\s+(?:offers?|deals?)|"
@@ -560,17 +563,35 @@ class ReplyWorker:
             )
         ).all()
         asked_at = next((at for text, at in texts if _DISCOUNT.search(text or "")), None)
-        if asked_at is None:
-            return False
-        replied = await session.scalar(
-            select(func.count(Message.id)).where(
+        # WIZ-70: every price quote now asks for the deposit (no Book Now link), so one of
+        # our replies asking for the screenshot also counts, discount or not.
+        offered_at = await session.scalar(
+            select(func.max(Message.sent_at)).where(
                 Message.business_id == job.business_id,
                 Message.conversation_id == job.conversation_id,
                 Message.direction == MessageDirection.OUTBOUND,
-                Message.sent_at > asked_at,
+                Message.sent_at >= now - DEPOSIT_WINDOW,
                 Message.sent_at <= message.sent_at,
+                func.lower(Message.text_body).contains(DEPOSIT_REQUEST_PHRASE),
             )
         )
+        if offered_at is not None and (asked_at is None or utc(offered_at) > utc(asked_at)):
+            asked_at = offered_at
+            replied = 1
+        elif asked_at is None:
+            return False
+        else:
+            replied = None
+        if replied is None:
+            replied = await session.scalar(
+                select(func.count(Message.id)).where(
+                    Message.business_id == job.business_id,
+                    Message.conversation_id == job.conversation_id,
+                    Message.direction == MessageDirection.OUTBOUND,
+                    Message.sent_at > asked_at,
+                    Message.sent_at <= message.sent_at,
+                )
+            )
         if not replied:
             return False
         acked = await session.scalar(
