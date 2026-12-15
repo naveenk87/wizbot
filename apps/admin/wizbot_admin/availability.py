@@ -922,6 +922,12 @@ def _choice_lines(
         f"The guest chose: {', '.join(r.name for r in choice.rooms)}. Quote exactly this "
         f"split and total (direct booking price for the {nights} night{plural}):"
     )
+    # WIZ-65 (Naveen): details are fine once the chosen room is confirmed free, but briefly.
+    lines.append(
+        "Keep this reply short: the price and booking link, plus at most one short line on "
+        "what the chosen room offers (from the context chunks). Do not list the shared "
+        "amenities or any other room."
+    )
     for room in choice.rooms:
         line = f"- {room.name}: {room.adults} adult{'s' if room.adults != 1 else ''}, "
         line += f"{money(room.total or 0, choice.currency)}"

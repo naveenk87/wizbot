@@ -1057,3 +1057,12 @@ def test_the_free_rooms_block_names_rooms_and_asks_one_question():
     assert "one or two short sentences" in block
     assert "ask which room or rooms they would like" in block
     assert "floor" in block and "only if the guest asks about it" in block
+
+
+def test_a_quote_stays_short():
+    block = av.availability_block(_quoted())
+    assert "Keep this reply short" in block and "at most one short line" in block
+    system = ans.build_messages("Room 4", [])[0][1]
+    assert "Don't repeat back what the guest told you" in system
+    assert "when you quote a price, say once" in system
+
