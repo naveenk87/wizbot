@@ -862,8 +862,11 @@ def _quoted():
 
 def test_a_first_discount_ask_offers_the_discounted_total_only():
     block = av.availability_block(_quoted(), discount="first")
-    assert "The lowest we can offer is 11,700 INR in total" in block
-    assert "(instead of 11,912 INR)" in block
+    # WIZ-69: Naveen's two lines, word for word.
+    assert ('"Yes, the lowest we can offer for Rooms 1 and 2 is 11,700 INR.\n'
+            'If you want to proceed, transfer a 2,500 INR deposit and send us a screenshot, '
+            'and the team will then block the room."') in block
+    assert "instead of" not in block.split("The guest asked for a discount")[1]
     # the room prices stay exact
     assert "- Room 1: 3 adults, 6,192 INR" in block and "- Room 2: 2 adults, 5,720 INR" in block
 
@@ -900,7 +903,7 @@ def test_a_discount_ask_sends_the_offer_to_the_model(app_db):
     answer = ans.answer_question(db, business_id, "Can you give a discount?",
                                  retriever=pipeline, llm=llm, availability=_quoted())
     assert answer.status == "answered"
-    assert "The lowest we can offer is 11,700 INR in total" in llm.prompt
+    assert "the lowest we can offer for Rooms 1 and 2 is 11,700 INR." in llm.prompt
 
 
 # ----- WIZ-59: discounted rate by deposit, no Book Now link -----
@@ -918,8 +921,8 @@ def test_after_a_discount_there_is_no_book_now_link_and_a_deposit(discount):
     block = av.availability_block(_quoted(), discount=discount)
     assert "book.example.test" not in block and ", book at" not in block
     assert "never give any booking link" in block
-    assert "transfers a deposit of 2,500 INR and sends us a screenshot" in block
-    assert "only if the context chunks state them" in block
+    assert "deposit of 2,500 INR" in block or "a 2,500 INR deposit" in block
+    assert "if the context chunks state" in block.lower()
 
 
 def test_a_later_reply_keeps_the_discounted_total():
@@ -1136,4 +1139,15 @@ def test_check_stay_marks_the_full_house_as_whole():
     check = av.check_stay(ROOMS, date(2026, 12, 12), date(2026, 12, 14), adults=2)
     assert check.whole_units == ("Full House",)
     assert av.free_rooms_message(check) == "Only Room 2 is available."
+
+
+# ----- WIZ-69: the first discount offer in Naveen's words -----
+
+
+def test_discount_message_for_one_room():
+    assert av.discount_message(["Room 4"], 4092, "INR") == (
+        "Yes, the lowest we can offer for Room 4 is 3,800 INR.\n"
+        "If you want to proceed, transfer a 1,000 INR deposit and send us a screenshot, and "
+        "the team will then block the room."
+    )
 

@@ -826,20 +826,45 @@ def _size(unit: FreeUnit) -> str:
     return ""
 
 
-def _discount_lines(total: float, currency: str, discount: str) -> list[str]:
+# WIZ-69 (Naveen): the first discount offer, in his words, sent word for word.
+DISCOUNT_OFFER = (
+    "Yes, the lowest we can offer for {rooms} is {offer}.\n"
+    "If you want to proceed, transfer a {deposit} deposit and send us a screenshot, and the "
+    "team will then block the room."
+)
+
+
+def discount_message(rooms: Sequence[str], total: float, currency: str) -> str:
+    """The reply to the guest's first discount ask (WIZ-69): the discounted total
+    (discounted_total) and the deposit (deposit_for), on two lines."""
+    low = discounted_total(total)
+    return DISCOUNT_OFFER.format(
+        rooms=room_list(rooms) or "your stay",
+        offer=money(low, currency),
+        deposit=money(deposit_for(low), currency),
+    )
+
+
+def _discount_lines(
+    total: float, currency: str, discount: str, rooms: Sequence[str] = ()
+) -> list[str]:
     """WIZ-58/59: the discounted total, and how to take it (a deposit by transfer, as the
     Book Now link doesn't give that price). `discount` is "first", "again" or "given"."""
     low = discounted_total(total)
     offer, full = money(low, currency), money(total, currency)
     deposit = money(deposit_for(low), currency)
     if discount == "first":
-        lines = [
-            f"The guest asked for a discount. The lowest we can offer is {offer} in total for "
-            f"the whole stay (instead of {full}). Offer exactly this total as our best price. "
-            "Do not change the room prices above, never go lower, and never offer any other "
-            "discount."
+        # WIZ-69: the whole reply is fixed; it replaces the price split and link above.
+        return [
+            "The guest asked for a discount. Ignore the instructions above about quoting the "
+            "split, the booking link and the special-needs question. Reply with exactly this "
+            "message, word for word, keeping its line break, and nothing else: "
+            f'"{discount_message(rooms, total, currency)}" '
+            "Only if the context chunks state our bank or UPI transfer details, add them on a "
+            "new line after it (cite them as usual). Never go lower, never offer any other "
+            "discount, and never give any booking link."
         ]
-    elif discount == "again":
+    if discount == "again":
         lines = [
             f"The guest is asking for a further discount after we already offered our lowest "
             f"total, {offer}. Do not lower the price again: say this is the lowest we can go, "
@@ -1001,7 +1026,11 @@ def _choice_lines(
     if len(choice.rooms) > 1:
         lines.append(DIFFERENT_FLOORS)
     if discount and choice.total is not None:
-        lines.extend(_discount_lines(choice.total, choice.currency, discount))
+        lines.extend(
+            _discount_lines(
+                choice.total, choice.currency, discount, [r.name for r in choice.rooms]
+            )
+        )
     if check.children:
         lines.append(
             "Children are not in these prices: use the context chunks for children's rules, "
