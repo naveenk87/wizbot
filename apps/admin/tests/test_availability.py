@@ -328,7 +328,8 @@ def test_a_full_house_night_takes_everything():
     assert check.status == "none_free"
     assert check.taken == ("Room 1", "Room 2", "Full House")
     assert check.book_url == "https://book.example.test/villa"
-    assert "Other dates can be checked at https://book.example.test/villa" in (
+    # WIZ-67: Naveen's wording, on its own line.
+    assert '"You can check other dates here: https://book.example.test/villa"' in (
         av.availability_block(check)
     )
 
@@ -1066,4 +1067,30 @@ def test_a_quote_stays_short():
     system = ans.build_messages("Room 4", [])[0][1]
     assert "Don't repeat back what the guest told you" in system
     assert "when you quote a price, say once" in system
+
+
+def test_a_quote_ends_with_the_special_needs_question():
+    block = av.availability_block(_quoted())
+    assert '"Is there anything special you need for your stay?"' in block
+    assert "already asked it" in block
+    assert "anything special" not in av.availability_block(_quoted(), discount="first")
+    listing = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    assert "anything special" not in av.availability_block(listing)
+
+
+def test_a_chosen_room_that_is_not_free_gets_the_other_dates_line():
+    check = av.check_stay(ROOMS, date(2026, 12, 12), date(2026, 12, 14), adults=2,
+                          chosen=["Room 1"])
+    assert check.choice.status == "not_free"
+    assert "You can check other dates here: https://book.example.test/villa" in (
+        av.availability_block(check))
+
+
+@pytest.mark.parametrize(("text", "clean"), [
+    ("Room 4 has a balcony [1]. It sleeps 3 [2][3].", "Room 4 has a balcony. It sleeps 3."),
+    ("Wi-Fi [1, 2] and AC [availability].\n\nWhich room? [4]", "Wi-Fi and AC.\n\nWhich room?"),
+    ("No citations here.", "No citations here."),
+])
+def test_strip_citations(text, clean):
+    assert ans.strip_citations(text) == clean
 

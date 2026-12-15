@@ -153,7 +153,7 @@ class TestFirstReply:
         body = self.post(client, stage="enquirer", first_reply=True)
         assert body["status"] == "answered"
         assert body["reply_text"] == (
-            f"{SHORT}\n\nYes, there is free parking behind the house [1]."
+            f"{SHORT}\n\nYes, there is free parking behind the house."
         )
         assert "How may I assist you" not in body["reply_text"]
         assert body["greeting"] == ""
@@ -181,7 +181,7 @@ class TestFirstReply:
 
     def test_later_replies_have_no_welcome_line(self, client, llm):
         body = self.post(client, stage="enquirer", first_reply=False)
-        assert body["reply_text"] == "Yes, there is free parking behind the house [1]."
+        assert body["reply_text"] == "Yes, there is free parking behind the house."
         assert "do not greet" not in llm.prompt
         assert self.post(client, stage="enquirer")["reply_text"].startswith("Yes")  # default
 

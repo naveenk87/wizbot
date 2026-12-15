@@ -884,6 +884,19 @@ DIFFERENT_FLOORS = (
 )
 
 
+# WIZ-67 (Naveen): exact wording, each on its own line of the reply.
+OTHER_DATES = "You can check other dates here: {url}"
+SPECIAL_NEEDS = "Is there anything special you need for your stay?"
+
+
+def other_dates_line(url: str) -> str:
+    """The block line asking the model to end with the other-dates link on its own line."""
+    return (
+        "End the reply with this on its own line, word for word: "
+        f'"{OTHER_DATES.format(url=url)}"'
+    )
+
+
 def _choice_lines(
     check: Availability, choice: Choice, nights: int, discount: str = ""
 ) -> list[str]:
@@ -897,6 +910,8 @@ def _choice_lines(
             f"The guest chose {', '.join(choice.not_free)}, which is not free for these dates. "
             "Say so, offer the free rooms above, and ask which they would like. No prices yet."
         )
+        if check.book_url:
+            lines.append(other_dates_line(check.book_url))
         return lines
     if choice.status == "adults_needed":
         lines.append(
@@ -955,6 +970,13 @@ def _choice_lines(
         lines.append(
             "Children are not in these prices: use the context chunks for children's rules, "
             "and if they say nothing, say the team will confirm."
+        )
+    if not discount:
+        # WIZ-67 (Naveen): once the room is decided, ask about special needs.
+        lines.append(
+            f'End the reply with this question on its own line, word for word: "{SPECIAL_NEEDS}" '
+            "unless an earlier reply in this chat already asked it or the guest already told "
+            "us what they need."
         )
     return lines
 
@@ -1058,7 +1080,7 @@ def availability_block(check: Availability | None, discount: str = "") -> str:
     else:
         lines.append("Nothing is free for these dates.")
         if check.book_url and not discount:
-            lines.append(f"Other dates can be checked at {check.book_url}")
+            lines.append(other_dates_line(check.book_url))
     if check.taken and check.free:
         lines.append(f"Not available: {', '.join(check.taken)}")
     if check.unknown and check.status != "unconfirmed":

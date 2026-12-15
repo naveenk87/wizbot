@@ -184,7 +184,8 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             availability=availability,
         )
         row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
-        text = answer.text if answer.status == "answered" else ""
+        # WIZ-67: no [n] citation marks in WhatsApp replies.
+        text = ans.strip_citations(answer.text) if answer.status == "answered" else ""
         status, text = greet(answer.status, text, greeting, body.question)
         return {
             "status": status,
