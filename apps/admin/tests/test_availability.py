@@ -328,10 +328,9 @@ def test_a_full_house_night_takes_everything():
     assert check.status == "none_free"
     assert check.taken == ("Room 1", "Room 2", "Full House")
     assert check.book_url == "https://book.example.test/villa"
-    # WIZ-67: Naveen's wording, on its own line.
-    assert '"You can check other dates here: https://book.example.test/villa"' in (
-        av.availability_block(check)
-    )
+    # WIZ-70: no booking link at all; ask about other dates instead.
+    block = av.availability_block(check)
+    assert "book.example.test" not in block and "try other dates" in block
 
 
 # ----- Prices -----
@@ -406,7 +405,8 @@ def test_chosen_rooms_get_the_split_and_the_total():
     assert "Party: 5 adults and 1 child" in block
     assert "The guest chose: Room 1, Room 2. Quote exactly this split and total" in block
     assert ("- Room 1: 3 adults, 6,150 INR (includes 1 extra bed at 500 INR per bed per "
-            "night), book at https://book.example.test/room-1") in block
+            "night)") in block
+    assert "book.example.test" not in block  # WIZ-70: never a Book Now link
     room2 = next(line for line in block.splitlines() if line.startswith("- Room 2:"))
     assert "extra bed" not in room2  # no extra bed, no note
     assert "the extra bed costs the amount shown per night" in block
@@ -932,9 +932,12 @@ def test_a_later_reply_keeps_the_discounted_total():
     assert "The lowest we can offer is" not in block
 
 
-def test_without_a_discount_the_link_stays():
+def test_a_quote_asks_for_the_deposit_instead_of_a_link():
+    # WIZ-70 (Naveen): no Book Now link; 20% of 11,850 = 2,370 -> 2,500 deposit.
     block = av.availability_block(_quoted())
-    assert "book at https://book.example.test/room-1" in block and "deposit" not in block
+    assert "book.example.test" not in block and "Never give any booking link" in block
+    assert ('"If you want to proceed, transfer a 2,500 INR deposit and send us a screenshot, '
+            'and the team will then block the room."') in block
 
 
 def test_a_later_question_after_a_discount_still_uses_the_relevance_cutoff(app_db):
@@ -1076,12 +1079,11 @@ def test_a_quote_ends_with_the_special_needs_question():
     assert "anything special" not in av.availability_block(listing)
 
 
-def test_a_chosen_room_that_is_not_free_gets_the_other_dates_line():
+def test_a_chosen_room_that_is_not_free_has_no_link():
     check = av.check_stay(ROOMS, date(2026, 12, 12), date(2026, 12, 14), adults=2,
                           chosen=["Room 1"])
     assert check.choice.status == "not_free"
-    assert "You can check other dates here: https://book.example.test/villa" in (
-        av.availability_block(check))
+    assert "book.example.test" not in av.availability_block(check)  # WIZ-70
 
 
 @pytest.mark.parametrize(("text", "clean"), [

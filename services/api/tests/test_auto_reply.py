@@ -419,6 +419,41 @@ async def test_an_image_right_after_the_ask_is_not_a_deposit(sessionmaker):
     assert all(r.text != CONFIG.deposit_ack_text for r in sender.sent)
 
 
+# ----- WIZ-70: deposit screenshot after a plain price quote -----
+
+
+async def test_a_screenshot_after_a_quote_asking_for_the_deposit_gets_the_fixed_reply(
+    sessionmaker,
+):
+    quote = (
+        "Room 4 is 5,150 INR for 2 nights.\nIf you want to proceed, transfer a 1,500 INR "
+        "deposit and send us a screenshot, and the team will then block the room."
+    )
+    await chat(
+        sessionmaker,
+        [Msg(0, "Room 4 please"), Msg(1, quote, direction=OUT), Msg(2, None, type=IMAGE)],
+    )
+    worker, _, sender, _ = worker_for(sessionmaker)
+
+    await worker.run_once()
+
+    _, image_job = await jobs(sessionmaker)
+    assert (image_job.status, image_job.answer_status) == (ReplyJobStatus.SENT, "deposit_ack")
+    assert sender.sent[-1].text == CONFIG.deposit_ack_text
+
+
+async def test_an_image_after_an_ordinary_reply_is_not_a_deposit(sessionmaker):
+    await chat(
+        sessionmaker,
+        [Msg(0, "Parking?"), Msg(1, "Yes, free parking.", direction=OUT), Msg(2, None, type=IMAGE)],
+    )
+    worker, _, sender, _ = worker_for(sessionmaker)
+    await worker.run_once()
+    _, image_job = await jobs(sessionmaker)
+    assert image_job.skip_reason == SkipReason.UNSUPPORTED_TYPE
+    assert all(r.text != CONFIG.deposit_ack_text for r in sender.sent)
+
+
 # ----- Context -----
 
 

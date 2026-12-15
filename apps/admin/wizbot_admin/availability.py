@@ -834,11 +834,13 @@ def _size(unit: FreeUnit) -> str:
 
 
 # WIZ-69 (Naveen): the first discount offer, in his words, sent word for word.
-DISCOUNT_OFFER = (
-    "Yes, the lowest we can offer for {rooms} is {offer}.\n"
+# WIZ-70 (Naveen): no MeruSync Book Now link in any reply. A quote asks for the deposit
+# instead; the team blocks the room once the screenshot arrives (services/api acknowledges it).
+DEPOSIT_ASK = (
     "If you want to proceed, transfer a {deposit} deposit and send us a screenshot, and the "
     "team will then block the room."
 )
+DISCOUNT_OFFER = "Yes, the lowest we can offer for {rooms} is {offer}.\n" + DEPOSIT_ASK
 
 
 def discount_message(rooms: Sequence[str], total: float, currency: str) -> str:
@@ -952,17 +954,8 @@ DIFFERENT_FLOORS = (
 )
 
 
-# WIZ-67 (Naveen): exact wording, each on its own line of the reply.
-OTHER_DATES = "You can check other dates here: {url}"
+# WIZ-67 (Naveen): exact wording, on its own line of the reply.
 SPECIAL_NEEDS = "Is there anything special you need for your stay?"
-
-
-def other_dates_line(url: str) -> str:
-    """The block line asking the model to end with the other-dates link on its own line."""
-    return (
-        "End the reply with this on its own line, word for word: "
-        f'"{OTHER_DATES.format(url=url)}"'
-    )
 
 
 def _choice_lines(
@@ -978,8 +971,6 @@ def _choice_lines(
             f"The guest chose {', '.join(choice.not_free)}, which is not free for these dates. "
             "Say so, offer the free rooms above, and ask which they would like. No prices yet."
         )
-        if check.book_url:
-            lines.append(other_dates_line(check.book_url))
         return lines
     if choice.status == "adults_needed":
         lines.append(
@@ -1007,7 +998,7 @@ def _choice_lines(
     )
     # WIZ-65 (Naveen): details are fine once the chosen room is confirmed free, but briefly.
     lines.append(
-        "Keep this reply short: the price and booking link, plus at most one short line on "
+        "Keep this reply short: the price and the deposit step, plus at most one short line on "
         "what the chosen room offers (from the context chunks). Do not list the shared "
         "amenities or any other room."
     )
@@ -1020,8 +1011,6 @@ def _choice_lines(
                 f" (includes {beds} at {money(room.extra_bed_price, choice.currency)} "
                 "per bed per night)"
             )
-        if room.book_url and not discount:
-            line += f", book at {room.book_url}"
         lines.append(line)
     if len(choice.rooms) > 1 and choice.total is not None:
         lines.append(f"Total: {money(choice.total, choice.currency)}")
@@ -1042,6 +1031,13 @@ def _choice_lines(
         lines.append(
             "Children are not in these prices: use the context chunks for children's rules, "
             "and if they say nothing, say the team will confirm."
+        )
+    if not discount and choice.total is not None:
+        # WIZ-70 (Naveen): no booking link; the deposit secures the room.
+        lines.append(
+            "Never give any booking link. After the price, add this on its own line, word for "
+            f'word: "{DEPOSIT_ASK.format(deposit=money(deposit_for(choice.total), choice.currency))}" '
+            "Give the bank or UPI transfer details only if the context chunks state them."
         )
     if not discount:
         # WIZ-67 (Naveen): once the room is decided, ask about special needs.
@@ -1190,9 +1186,10 @@ def availability_block(
             else:
                 lines.append(FREE_ROOMS_REPLY.format(message=free_rooms_message(check)))
     else:
-        lines.append("Nothing is free for these dates.")
-        if check.book_url and not discount:
-            lines.append(other_dates_line(check.book_url))
+        lines.append(
+            "Nothing is free for these dates: say so in one short sentence and ask if they "
+            "would like to try other dates. Never give any booking link."
+        )
     if check.taken and check.free:
         lines.append(f"Not available: {', '.join(check.taken)}")
     if check.unknown and check.status != "unconfirmed":
