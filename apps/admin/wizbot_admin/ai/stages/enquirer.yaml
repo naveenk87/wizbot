@@ -9,6 +9,7 @@
 # WIZ-45: `examples` are Naveen's few-shot exchanges (tone, length, one question). Each has
 # `turns` of customer / optional still_to_ask / reply. Keep them short (sent on every enquirer
 # reply), with no welcome line (greeting.py adds it), no business facts and no [n] citations.
+# WIZ-65: the last example shows the free-rooms reply: room names only, one question.
 label: Enquirer
 instructions: |
   This customer has not booked yet. Be warm, friendly and relaxed, never pushy or salesy.
@@ -56,3 +57,6 @@ examples:
       - customer: Can I book a room for two adults?
         still_to_ask: arrival date and number of nights
         reply: Certainly! What date would you like to arrive, and how many nights are you planning to stay?
+  - turns:
+      - customer: We are 2 adults, coming 20 to 22 Dec. Which rooms are free?
+        reply: Room 2, Room 4 and Room 5 are free for those dates. Which one would you like?

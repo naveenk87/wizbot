@@ -853,25 +853,29 @@ def _discount_lines(total: float, currency: str, discount: str) -> list[str]:
     return lines
 
 
-# WIZ-60 (Naveen): list every free room, never recommend one.
+# WIZ-65 (Naveen): short replies. Until the guest picks rooms, name the free rooms only; room
+# details (floor, features, size) only when the guest asks about a room. Replaces the WIZ-60
+# list of every room with its features.
+ROOM_DETAILS_ON_ASK = (
+    "Give details of a room (floor, view, features, size) only if the guest asks about it, "
+    "from the context chunks."
+)
 FREE_ROOMS_LIST = (
-    "List every free room above, one short line each, with what sets it apart from the "
-    "context chunks: its floor and its main features or drawbacks (balcony, view, small room, "
-    "bed type and so on). Say once, in one line, what all the rooms have in common (such as "
-    "air conditioning, private bathroom, hot water), only as the context chunks state it, "
-    "instead of repeating it for each room. Do not recommend, suggest or single out any room, "
-    "and do not leave any free room out. Then {ask}."
+    "In one or two short sentences, name the free rooms above (names only: no descriptions, "
+    "sizes, floors or features) and {ask}. " + ROOM_DETAILS_ON_ASK + " Do not recommend, "
+    "suggest or single out any room, and do not leave any free room out."
 )
 # WIZ-64 (Naveen): with a room catalog link in the knowledge, send it and ask the guest to
-# select rooms, instead of describing every room (the catalog shows them).
+# select rooms (the catalog shows them).
 CATALOG_ROOMS = (
     "Our room catalog, from our knowledge, is at {url}. It shows photos of all our rooms, "
-    "including any that are not free for these dates. Name the free rooms above in one "
-    "short line (names only, no descriptions), give the guest this catalog link exactly as "
-    "written so they can see the rooms, and ask them to select the room or rooms they would "
-    "like from the free ones (more than one if the party needs it). If one of our earlier "
-    "replies in this chat already gave this link, refer to it instead of sending it again. "
-    "Do not recommend, suggest or single out any room, and do not leave any free room out."
+    "including any that are not free for these dates. In one or two short sentences, name "
+    "the free rooms above (names only, no descriptions), give the guest this catalog link "
+    "exactly as written so they can see the rooms, and ask them to select the room or rooms "
+    "they would like from the free ones (more than one if the party needs it). If one of our "
+    "earlier replies in this chat already gave this link, refer to it instead of sending it "
+    "again. " + ROOM_DETAILS_ON_ASK + " Do not recommend, suggest or single out any room, "
+    "and do not leave any free room out."
 )
 CATALOG_PARTY = " Also ask how many adults and children are coming."
 DIFFERENT_FLOORS = (

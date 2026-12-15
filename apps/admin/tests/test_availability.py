@@ -457,7 +457,8 @@ def test_the_retrieval_query_names_the_free_rooms(app_db):
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17))
     answer = ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline,
                                  llm=FakeLLM(reply="Room 1 is free."), availability=check)
-    assert answer.retrieval_query == "Free 15-17 Dec? Room 1 Room 2 Full House"
+    # WIZ-65: names only in the reply, so no room descriptions are searched for.
+    assert answer.retrieval_query == "Free 15-17 Dec?"
     chosen = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2,
                            chosen=["Room 1"])
     answer = ans.answer_question(db, business_id, "Room 1", retriever=pipeline,
@@ -529,8 +530,9 @@ def test_the_block_lists_free_rooms_without_prices():
     assert "subject to confirmation on booking" in block
     assert "Party: 2 adults" in block
     assert "- Room 2 (up to 3 adults, with an extra bed for adults over 2)" in block
-    assert "Do not give any price" in block and "List every free room above" in block
-    assert "what all the rooms have in common" in block
+    assert "Do not give any price" in block and "names only" in block
+    assert "only if the guest asks about it" in block  # WIZ-65: details on request
+    assert "what all the rooms have in common" not in block  # the WIZ-60 list is gone
     assert "different floors" not in block
     assert "INR" not in block and "book.example.test" not in block
     assert "Not available: Room 1, Full House" in block
@@ -949,13 +951,13 @@ def test_several_chosen_rooms_get_the_different_floors_note():
     assert "different floors" not in av.availability_block(one)
 
 
-def test_listing_free_rooms_fetches_a_chunk_per_room(app_db):
+def test_listing_free_rooms_keeps_the_normal_top_k(app_db):
     _, business_id, db, pipeline = app_db
     pipeline.chunks = []
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     answer = ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline,
                                  llm=FakeLLM(reply="Rooms."), availability=check, top_k=3)
-    assert answer.top_k == len(check.free) + 2
+    assert answer.top_k == 3  # WIZ-65: names only, no chunk per room
     chosen = ans.answer_question(db, business_id, "Room 1 and 2", retriever=pipeline,
                                  llm=FakeLLM(reply="ok"), availability=_quoted(), top_k=3)
     assert chosen.top_k == 3
@@ -1007,13 +1009,15 @@ def test_the_free_rooms_block_sends_the_catalog_and_asks_to_select():
     assert "ask them to select the room or rooms they would like" in block
     assert "Do not recommend, suggest or single out any room" in block
     assert "already gave this link" in block
-    assert "List every free room above" not in block  # the WIZ-60 list is replaced
+    assert "name the free rooms above (names only" in block
+    assert "only if the guest asks about it" in block
     assert "how many adults" not in block and "INR" not in block
     unknown = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17))
     assert av.CATALOG_PARTY.strip() in av.availability_block(
         replace(unknown, catalog_url=CATALOG))
-    # No catalog item: the WIZ-60 room list as before.
-    assert "List every free room above" in av.availability_block(check)
+    # No catalog item: names only, no link.
+    plain = av.availability_block(check)
+    assert "names only" in plain and CATALOG not in plain
     # Rooms chosen: the price flow, no catalog.
     assert CATALOG not in av.availability_block(replace(_quoted(), catalog_url=CATALOG))
 
@@ -1034,3 +1038,22 @@ def test_answer_sends_the_catalog_link_from_the_knowledge(app_db):
     ans.answer_question(db, business_id, "Room 1 and 2", retriever=pipeline, llm=llm,
                         availability=_quoted())
     assert CATALOG not in llm.prompt
+
+
+# ----- WIZ-65: short replies, room names only -----
+
+
+def test_the_prompt_asks_for_short_whatsapp_replies():
+    system = ans.build_messages("Free 15-17 Dec?", [])[0][1]
+    assert "one to three" in system and "short sentences" in system
+    assert "no bullet points" in system and "at most one question" in system
+    assert "Describe a room" in system and "only when the guest asks about it" in system
+    assert "describe them from the context chunks" not in system
+
+
+def test_the_free_rooms_block_names_rooms_and_asks_one_question():
+    check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    block = av.availability_block(check)
+    assert "one or two short sentences" in block
+    assert "ask which room or rooms they would like" in block
+    assert "floor" in block and "only if the guest asks about it" in block
