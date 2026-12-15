@@ -865,7 +865,7 @@ def test_a_first_discount_ask_offers_the_discounted_total_only():
     block = av.availability_block(_quoted(), discount="first")
     # WIZ-69: Naveen's two lines, word for word.
     assert ('"Yes, the lowest we can offer for Rooms 1 and 2 is 11,600 INR.\n'
-            'If you want to proceed, transfer a 2,500 INR deposit and send us a screenshot, '
+            'If you want to proceed, please transfer a 2,500 INR deposit and send us a screenshot, '
             'and the team will then block the room."') in block
     assert "instead of" not in block.split("The guest asked for a discount")[1]
     # the room prices stay exact
@@ -936,7 +936,7 @@ def test_a_quote_asks_for_the_deposit_instead_of_a_link():
     # WIZ-70 (Naveen): no Book Now link; 20% of 11,850 = 2,370 -> 2,500 deposit.
     block = av.availability_block(_quoted())
     assert "book.example.test" not in block and "Never give any booking link" in block
-    assert ('"If you want to proceed, transfer a 2,500 INR deposit and send us a screenshot, '
+    assert ('"If you want to proceed, please transfer a 2,500 INR deposit and send us a screenshot, '
             'and the team will then block the room."') in block
 
 
@@ -1150,7 +1150,7 @@ def test_check_stay_marks_the_full_house_as_whole():
 def test_discount_message_for_one_room():
     assert av.discount_message(["Room 4"], 4092, "INR") == (
         "Yes, the lowest we can offer for Room 4 is 3,800 INR.\n"
-        "If you want to proceed, transfer a 1,000 INR deposit and send us a screenshot, and "
+        "If you want to proceed, please transfer a 1,000 INR deposit and send us a screenshot, and "
         "the team will then block the room."
     )
 

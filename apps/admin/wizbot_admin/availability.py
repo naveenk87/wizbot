@@ -837,8 +837,8 @@ def _size(unit: FreeUnit) -> str:
 # WIZ-70 (Naveen): no MeruSync Book Now link in any reply. A quote asks for the deposit
 # instead; the team blocks the room once the screenshot arrives (services/api acknowledges it).
 DEPOSIT_ASK = (
-    "If you want to proceed, transfer a {deposit} deposit and send us a screenshot, and the "
-    "team will then block the room."
+    "If you want to proceed, please transfer a {deposit} deposit and send us a screenshot, and "
+    "the team will then block the room."
 )
 DISCOUNT_OFFER = "Yes, the lowest we can offer for {rooms} is {offer}.\n" + DEPOSIT_ASK
 

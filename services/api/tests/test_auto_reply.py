@@ -426,7 +426,7 @@ async def test_a_screenshot_after_a_quote_asking_for_the_deposit_gets_the_fixed_
     sessionmaker,
 ):
     quote = (
-        "Room 4 is 5,150 INR for 2 nights.\nIf you want to proceed, transfer a 1,500 INR "
+        "Room 4 is 5,150 INR for 2 nights.\nIf you want to proceed, please transfer a 1,500 INR "
         "deposit and send us a screenshot, and the team will then block the room."
     )
     await chat(
