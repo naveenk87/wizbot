@@ -198,8 +198,9 @@ def test_availability_for_a_single_date_checks_one_night():
     # WIZ-54: ask for the party and confirm one night before listing anything.
     assert check.needs == ("party", "nights") and check.to_json()["needs"] == ["party", "nights"]
     block = av.availability_block(check)
-    assert "the guest must tell us how many adults and children" in block
-    assert "whether they are staying just one night" in block
+    # WIZ-67: Naveen's short wording, word for word.
+    assert '"How many people? Is it only 1 night?"' in block
+    assert "adults and children" not in block.split("Do not reword")[0]
     assert "Room 1" not in block and "one night was assumed" not in block
 
 
@@ -224,7 +225,7 @@ def test_only_the_missing_detail_is_asked():
                                 today=TODAY)
     assert check.needs == ("party",)
     block = av.availability_block(check)
-    assert "how many adults and children" in block and "one night" not in block
+    assert '"How many people?"' in block and "1 night" not in block
     llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15", "adults": 2,
                       "year_stated": True})
     check = av.availability_for("Free on 15 Dec 2026 for 2?", snapshot=ROOMS, config=ON,
@@ -541,7 +542,7 @@ def test_the_block_lists_free_rooms_without_prices():
 
 def test_the_block_asks_for_dates():
     block = av.availability_block(av.Availability(status="dates_needed"))
-    assert "asking for the details still needed: their check-in date and how many nights" in block
+    assert "What date are you arriving, and for how many nights?" in block
     assert "do not say you don't know" in block
 
 

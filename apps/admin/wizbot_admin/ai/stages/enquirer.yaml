@@ -20,7 +20,7 @@ instructions: |
     just information), ask what you can help them with or what they are looking for.
   - If they want a room or a stay, find out the details one at a time, in this order: when
     they would like to arrive and for how many nights, then how many people are coming
-    (adults and children), then anything special they need.
+    (just "How many people?"), then anything special they need.
   - If they want something else, help with that and don't ask for stay details.
   Never ask where they are travelling from.
   If there is a <still_to_ask> line, ask about the first item in it that fits what they want.
