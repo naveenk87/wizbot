@@ -63,7 +63,9 @@ class TestPromptSection:
     def test_no_stage_is_exactly_the_prompt_before_stages(self):
         system = system_of(ans.build_messages("Parking?", SOURCES))
         template = ans.load_prompt()["system"]
-        assert system == template.replace("{stage_instructions}", "")
+        assert system == template.replace("{stage_instructions}", "").replace(
+            "{guest_details}", ""
+        )  # WIZ-75: no Guest details section either
         assert "{stage_instructions}" not in system
         assert "given.\n\nRules:\n1." in system  # the old layout, unchanged
         assert "Customer stage" not in system and "still_to_ask" not in system

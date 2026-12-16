@@ -87,6 +87,7 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import guest_details as gd
 from . import knowledge as kb
 from .ai import call_log
 from .ai.llm import LLMError
@@ -317,14 +318,15 @@ class Answer:
 
 @lru_cache(maxsize=1)
 def load_prompt() -> dict[str, str]:
-    """The system, stage_section, examples_section, opening_note and user templates from
-    ai/answer_prompt.yaml."""
+    """The system, stage_section, examples_section, opening_note, guest_details_section
+    (WIZ-75) and user templates from ai/answer_prompt.yaml."""
     data = yaml.safe_load(PROMPT_FILE.read_text(encoding="utf-8"))
     return {
         "system": data["system"].strip(),
         "stage_section": data["stage_section"].strip(),
         "examples_section": data["examples_section"].strip(),
         "opening_note": data["opening_note"].strip(),
+        "guest_details_section": data["guest_details_section"].strip(),
         "user": data["user"].strip(),
     }
 
@@ -432,6 +434,7 @@ def build_messages(
     discount: str = "",
     customer_tokens: int = 300,
     tokenizer: Tokenizer | None = None,
+    guest_details: bool = False,
 ) -> list[tuple[str, str]]:
     """The grounded prompt: system rules (after the stage section, if any), the earlier chat
     turns (customer as human, business as ai), then the <customer> block (if there is a
@@ -441,10 +444,17 @@ def build_messages(
     `availability` check (WIZ-47) adds the <availability> block after the <customer> block;
     with none the human message is exactly as before. `discount` (WIZ-58/59: "first", "again" or
     "given", see discount_round) adds the discount and deposit notes to that block and drops
-    the Book Now links when a price was quoted."""
+    the Book Now links when a price was quoted. `guest_details` (WIZ-75, WhatsApp replies)
+    adds the Guest details section to the system message after the stage section and opening
+    note, every field listed ("not given yet" when unknown), and leaves those fields out of
+    the <customer> block; without it the prompt is exactly as before."""
     prompt = load_prompt()
+    summary = CustomerSummary.coerce(customer)
     block = customer_block(
-        CustomerSummary.coerce(customer), customer_tokens, tokenizer or ApproxTokenizer()
+        summary,
+        customer_tokens,
+        tokenizer or ApproxTokenizer(),
+        exclude=gd.SUMMARY_FIELDS_SHOWN if guest_details else (),
     )
     context = "\n\n".join(
         f'<chunk n="{s.number}" source="{_label(s)}">\n{_clean(s.text.strip())}\n</chunk>'
@@ -463,7 +473,11 @@ def build_messages(
         .replace("{question}", _clean(question))
     )
     section = stage_section(stage, customer) + opening_note(greeting)
-    system = prompt["system"].replace("{stage_instructions}", section)
+    system = (
+        prompt["system"]
+        .replace("{stage_instructions}", section)
+        .replace("{guest_details}", gd.guest_details_section(summary) if guest_details else "")
+    )
     return [("system", system), *_history_messages(history), ("human", user)]
 
 
@@ -633,6 +647,7 @@ def answer_question(
     customer: Any = None,
     greeting: str = "",
     availability: Availability | None = None,
+    guest_details: bool = False,
 ) -> Answer:
     """Answer `question` from this business's knowledge, whole, in one result.
 
@@ -654,6 +669,9 @@ def answer_question(
     the <availability> block, and the model is asked even when no knowledge chunk passes the
     cutoff. An "unconfirmed" check (stale or missing calendar data) returns
     availability_unconfirmed at once, without searching or calling the model.
+    `guest_details` (WIZ-75, the WhatsApp reply) adds the Guest details section built from
+    `customer` (the caller has merged this reply's details into it, guest_details.py); it is
+    off, like the summary, when config.summary_enabled is False.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
@@ -664,11 +682,21 @@ def answer_question(
         embedder = getattr(retriever, "embedder", None)
         tokenizer = getattr(embedder, "tokenizer", None) or ApproxTokenizer()
     if not config.summary_enabled:
-        customer = None
-    block = customer_block(CustomerSummary.coerce(customer), config.summary_tokens, tokenizer)
+        customer, guest_details = None, False
+    summary = CustomerSummary.coerce(customer)
+    block = customer_block(
+        summary,
+        config.summary_tokens,
+        tokenizer,
+        exclude=gd.SUMMARY_FIELDS_SHOWN if guest_details else (),
+    )
+    # The history window shrinks when the summary is used, in the block or the section.
+    summary_used = bool(block) or (guest_details and gd.has_values(summary))
     turns = trim_history(
         history,
-        max_messages=config.history_messages_with_summary if block else config.history_messages,
+        max_messages=(
+            config.history_messages_with_summary if summary_used else config.history_messages
+        ),
         max_tokens=config.history_tokens,
         tokenizer=tokenizer,
     )
@@ -691,7 +719,7 @@ def answer_question(
         history_count=len(turns),
         retrieval_query=query,
         stage=stage,
-        customer_summary_used=bool(block),
+        customer_summary_used=summary_used,
         availability=availability.to_json() if availability is not None else None,
     )
 
@@ -745,6 +773,7 @@ def answer_question(
         discount=discount,
         customer_tokens=config.summary_tokens,
         tokenizer=tokenizer,
+        guest_details=guest_details,
     )
     with call_log.capture() as cap:
         try:

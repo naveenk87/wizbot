@@ -285,7 +285,7 @@ class FakeConversationsApi:
     # ----- Customer summaries (WIZ-38) -----
 
     FIELDS = ("name", "looking_for", "address", "travelling_from", "stay", "party", "special_requests",
-              "other_details", "language")
+              "other_details", "language", "selected_rooms")
 
     def contact_id(self, conversation_id: str) -> str:
         """The contact id of a seeded conversation."""
@@ -294,7 +294,7 @@ class FakeConversationsApi:
     def set_summary(self, contact_id: str, data: dict, *, through: str | None = None,
                     edited: list[str] | None = None, at: datetime | None = None) -> None:
         """Store a summary directly, as the API would after a PUT."""
-        full = {f: ([] if f in ("special_requests", "other_details") else None)
+        full = {f: ([] if f in ("special_requests", "other_details", "selected_rooms") else None)
                 for f in self.FIELDS}
         full.update(data)
         self.summaries[contact_id] = {

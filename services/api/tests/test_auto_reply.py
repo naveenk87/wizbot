@@ -45,6 +45,7 @@ from app.schemas.whatsapp_webhook import WebhookPayload
 from app.services.admin_client import AdminAnswer
 from app.services.auto_reply import AutoReplyConfig, ReplyWorker, UnavailableSender
 from app.services.chat_history import HistoryClearer
+from app.services.customer_summaries import SummaryStore
 from app.services.message_store import MessageStore
 from app.services.whatsapp_webhook import Business, SettingsBusinessResolver, route_payload
 from tests.conftest import make_settings
@@ -876,3 +877,65 @@ async def test_the_admin_client_reads_the_welcome_sentence():
         client = AdminClient(http, base_url="http://admin", key="k", timeout=5)
         answer = await client.reply({"question": "Rooms on 5 Jan?"})
     assert (answer.status, answer.greeting) == ("no_answer", "Welcome to X.")
+
+
+async def test_guest_details_are_merged_into_the_summary_before_sending(sessionmaker):
+    # WIZ-75: the dates, party and rooms the admin read are kept in the customer summary at
+    # once, so the next reply's Guest details section has them; admin edits stay locked.
+    conversation, _, _ = await chat(sessionmaker, [Msg(0, "Room 2 for 12-14 Dec, 2 adults")])
+    async with sessionmaker() as session:
+        store = SummaryStore(session, "shop")
+        await store.patch(conversation.contact_id, {"name": "Priya"})
+        await store.patch(conversation.contact_id, {"party": {"adults": 4}})
+    details = {
+        "check_in": "2026-12-12",
+        "check_out": "2026-12-14",
+        "nights": 2,
+        "adults": 2,
+        "children": 0,
+        "selected_rooms": ["Room 2"],
+    }
+    answer = AdminAnswer(status="answered", reply_text="Room 2 is free.", guest_details=details)
+    worker, _, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
+
+    assert await worker.run_once() == 1
+
+    assert [r.text for r in sender.sent] == ["Room 2 is free."]
+    async with sessionmaker() as session:
+        row = await SummaryStore(session, "shop").get(conversation.contact_id)
+    assert row.data["stay"] == {
+        "check_in": "Sat 12 Dec 2026",
+        "check_out": "Mon 14 Dec 2026",
+        "nights": 2,
+        "check_in_date": "2026-12-12",
+        "check_out_date": "2026-12-14",
+    }
+    assert row.data["party"]["adults"] == 4  # an admin set it: never overwritten
+    assert row.data["selected_rooms"] == ["Room 2"] and row.data["name"] == "Priya"
+    assert row.admin_edited_fields == ["name", "party"]
+
+
+async def test_bad_guest_details_never_stop_the_reply(sessionmaker):
+    await chat(sessionmaker, [Msg(0, "Hi")])
+    answer = AdminAnswer(status="answered", reply_text="Hello!", guest_details={"nights": -4})
+    worker, _, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
+    assert await worker.run_once() == 1
+    assert [r.text for r in sender.sent] == ["Hello!"]
+
+
+async def test_the_admin_client_reads_the_guest_details():
+    import httpx
+
+    from app.services.admin_client import AdminClient
+
+    details = {"check_in": "2026-12-12", "selected_rooms": ["Room 2"]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"status": "answered", "reply_text": "Ok", "guest_details": details}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = AdminClient(http, base_url="http://admin", key="k", timeout=5)
+        answer = await client.reply({"question": "Room 2 please"})
+    assert answer.guest_details == details

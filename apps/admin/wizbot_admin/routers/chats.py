@@ -654,7 +654,16 @@ def parse_summary_form(form, current: CustomerSummary | None) -> dict:
         },
         "special_requests": _lines(form, "special_requests"),
         "other_details": _lines(form, "other_details"),
+        "selected_rooms": _lines(form, "selected_rooms"),
     }
+    # WIZ-75: the stay's real dates (from the availability check) aren't on the form; they
+    # stay while the date they belong to is unchanged.
+    stay = current.stay if current else None
+    if stay is not None:
+        if stay.check_in_date and values["stay"]["check_in"] == stay.check_in:
+            values["stay"]["check_in_date"] = stay.check_in_date
+        if stay.check_out_date and values["stay"]["check_out"] == stay.check_out:
+            values["stay"]["check_out_date"] = stay.check_out_date
     edited = CustomerSummary.model_validate(values).data()
     before = (current or CustomerSummary()).data()
     return {k: edited[k] for k in values if edited[k] != before[k]}

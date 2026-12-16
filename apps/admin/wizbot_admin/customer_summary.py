@@ -57,7 +57,9 @@ Contents:
     run_summariser(...), summarise_customer(...): the summariser.
     turns_from_messages(items): API message items as ChatTurns.
     refresh_due(summary, new_inbound, now, min_interval_seconds): WIZ-12's throttle.
-    customer_lines(summary), customer_block(summary, max_tokens, tokenizer): the prompt block.
+    customer_lines(summary, exclude), customer_block(summary, max_tokens, tokenizer, exclude):
+        the prompt block.
+    summariser_view(summary): the fields the summariser sees (not the WIZ-75 reply-path ones).
 """
 
 from __future__ import annotations
@@ -67,7 +69,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -98,6 +100,7 @@ SUMMARY_FIELDS = (
     "special_requests",
     "other_details",
     "language",
+    "selected_rooms",
 )
 # Panel labels, in panel order (language isn't shown on the panel, only sent to the model).
 FIELD_LABELS = {
@@ -109,7 +112,12 @@ FIELD_LABELS = {
     "party": "Party",
     "special_requests": "Special requests",
     "other_details": "Other facts",
+    "selected_rooms": "Selected rooms",
 }
+# WIZ-75: fields the reply path owns (wizbot_admin.guest_details, from the availability
+# check), never the summariser: the summariser neither sees nor changes them.
+REPLY_PATH_FIELDS = ("selected_rooms",)
+STAY_DATE_FIELDS = ("check_in_date", "check_out_date")
 LIST_FIELDS = ("special_requests", "other_details")
 # updated: a new summary; unchanged: no new customer messages; the rest keep the previous one.
 SUMMARY_STATUSES = ("updated", "unchanged", "invalid", "timeout", "unavailable")
@@ -177,11 +185,18 @@ class _Part(BaseModel):
 
 
 class Stay(_Part):
-    """The stay as the customer mentioned it: dates in their words, and nights."""
+    """The stay as the customer mentioned it: dates in their words, and nights.
+
+    WIZ-75: check_in_date / check_out_date are the real dates the availability check read
+    (set on the reply path by wizbot_admin.guest_details, never by the summariser); when set,
+    check_in / check_out hold the same dates written out ("Sat 26 Dec 2026").
+    """
 
     check_in: str | None = None
     check_out: str | None = None
     nights: int | None = None
+    check_in_date: date | None = None
+    check_out_date: date | None = None
 
     @field_validator("nights")
     @classmethod
@@ -221,6 +236,7 @@ class CustomerSummary(BaseModel):
     special_requests: list[str] = []
     other_details: list[str] = []
     language: str | None = None
+    selected_rooms: list[str] = []  # WIZ-75: our room names, set on the reply path
     # Meta.
     summarised_through_message_id: str | None = None
     summarised_at: datetime | None = None
@@ -234,7 +250,7 @@ class CustomerSummary(BaseModel):
     def _cut_strings(cls, value: Any) -> Any:
         return _cut(value)
 
-    @field_validator("special_requests", "other_details", mode="before")
+    @field_validator("special_requests", "other_details", "selected_rooms", mode="before")
     @classmethod
     def _cut_lists(cls, value: Any) -> Any:
         return _cut_list(value)
@@ -385,7 +401,7 @@ def build_summary_messages(
     """The summariser prompt: rules, then the previous summary, the admin-edited field names
     and the new turns as <message from="customer|business"> blocks, all defused."""
     prompt = load_summary_prompt()
-    previous_json = json.dumps(previous.data() if previous else {}, ensure_ascii=False)
+    previous_json = json.dumps(summariser_view(previous), ensure_ascii=False)
     edited = ", ".join(previous.admin_edited_fields) if previous else ""
     blocks = []
     for turn in turns:
@@ -400,6 +416,20 @@ def build_summary_messages(
         .replace("{messages}", "\n".join(blocks))
     )
     return [("system", prompt["system"]), ("human", user)]
+
+
+def summariser_view(summary: CustomerSummary | None) -> dict[str, Any]:
+    """The summary fields the summariser sees: everything but the reply-path fields
+    (WIZ-75: selected rooms and the stay's real dates), which it never changes."""
+    if summary is None:
+        return {}
+    data = summary.data()
+    for name in REPLY_PATH_FIELDS:
+        data.pop(name, None)
+    if isinstance(data.get("stay"), dict):
+        for name in STAY_DATE_FIELDS:
+            data["stay"].pop(name, None)
+    return data
 
 
 def parse_summary_json(text: str) -> dict[str, Any]:
@@ -424,6 +454,17 @@ def _merge_part(old: BaseModel | None, new: BaseModel | None) -> Any:
         return old
     values = {k: (v if v is not None else getattr(old, k)) for k, v in new}
     return type(new).model_validate(values)
+
+
+def _merge_stay(old: Stay | None, new: Stay | None) -> Stay | None:
+    """_merge_part for the stay, keeping the real dates the reply path set (WIZ-75): the
+    summariser never sets or clears them."""
+    merged = _merge_part(old, new)
+    if merged is None or old is None:
+        return merged
+    return merged.model_copy(
+        update={name: getattr(old, name) for name in STAY_DATE_FIELDS}
+    )
 
 
 def returned_lists(data: Mapping[str, Any]) -> set[str]:
@@ -461,7 +502,8 @@ def merge_summary(
 ) -> CustomerSummary:
     """The update merged into `previous`, then cleaned with drop_recap().
 
-    Every admin-edited field is copied from `previous` unchanged. A list field named in
+    Every admin-edited field, and every reply-path field (WIZ-75: selected rooms and the
+    stay's real dates), is copied from `previous` unchanged. A list field named in
     `replace` (the lists the model returned, see returned_lists) replaces the previous list,
     even when empty, so items the model no longer judges useful go; other list fields and
     scalars keep the previous value where the model left them empty. Meta comes from
@@ -472,9 +514,11 @@ def merge_summary(
     values: dict[str, Any] = {}
     for name in SUMMARY_FIELDS:
         old, new = getattr(previous, name), getattr(update, name)
-        if name in previous.admin_edited_fields:
+        if name in previous.admin_edited_fields or name in REPLY_PATH_FIELDS:
             values[name] = old
-        elif name in ("stay", "party"):
+        elif name == "stay":
+            values[name] = _merge_stay(old, new)
+        elif name == "party":
             values[name] = _merge_part(old, new)
         elif name in LIST_FIELDS and name in replace:
             values[name] = new
@@ -593,24 +637,41 @@ def refresh_due(
 # ----- The <customer> block of the answer prompt -----
 
 
-def customer_lines(summary: CustomerSummary) -> list[str]:
-    """One "label: value" line per non-empty field, defused."""
+def customer_lines(summary: CustomerSummary, exclude: Sequence[str] = ()) -> list[str]:
+    """One "label: value" line per non-empty field, defused. Fields in `exclude` are left
+    out (WIZ-75: the ones the Guest details section already gives); with the party
+    excluded, its notes still get a "party notes" line."""
+    party = ("party", summary.party_text())
+    if "party" in exclude:
+        party = ("party notes", summary.party.notes if summary.party else None)
     values = [
-        ("name", summary.name),
-        ("looking for", summary.looking_for),
-        ("address", summary.address),
-        ("travelling from", summary.travelling_from),
-        ("stay (as mentioned)", summary.stay_text()),
-        ("party", summary.party_text()),
-        ("special requests", "; ".join(summary.special_requests)),
-        ("other facts", "; ".join(summary.other_details)),
-        ("language", summary.language),
+        ("name", "name", summary.name),
+        ("looking_for", "looking for", summary.looking_for),
+        ("address", "address", summary.address),
+        ("travelling_from", "travelling from", summary.travelling_from),
+        ("stay", "stay (as mentioned)", summary.stay_text()),
+        ("", *party),  # never excluded: its own line says what it holds
+        ("special_requests", "special requests", "; ".join(summary.special_requests)),
+        ("other_details", "other facts", "; ".join(summary.other_details)),
+        ("language", "language", summary.language),
+        ("selected_rooms", "selected rooms", ", ".join(summary.selected_rooms)),
     ]
-    return [f"{label}: {clean(value)}" for label, value in values if value]
+    return [
+        f"{label}: {clean(value)}"
+        for field, label, value in values
+        if value and field not in exclude
+    ]
 
 
-def customer_block(summary: CustomerSummary | None, max_tokens: int, tokenizer: Tokenizer) -> str:
+def customer_block(
+    summary: CustomerSummary | None,
+    max_tokens: int,
+    tokenizer: Tokenizer,
+    exclude: Sequence[str] = (),
+) -> str:
     """The <customer> block for the answer prompt, or "" when there is nothing to say.
+
+    `exclude` leaves fields out (WIZ-75: those the Guest details section already gives).
 
     Over `max_tokens`, other_details items are dropped from the end, then special_requests
     items from the end. 0 tokens turns the block off.
@@ -620,7 +681,7 @@ def customer_block(summary: CustomerSummary | None, max_tokens: int, tokenizer: 
     current = summary
 
     def render(s: CustomerSummary) -> str:
-        lines = customer_lines(s)
+        lines = customer_lines(s, exclude)
         return "<customer>\n" + "\n".join(lines) + "\n</customer>" if lines else ""
 
     block = render(current)

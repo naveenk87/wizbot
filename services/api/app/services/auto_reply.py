@@ -34,7 +34,10 @@ Purpose:
        for tests.
     6. After a sent reply, asks the admin to refresh the customer summary when due. A failed
        refresh never touches the job. An availability check the admin made (WIZ-47) is kept
-       as the contact's last check; availability_unconfirmed sends the fallback.
+       as the contact's last check; availability_unconfirmed sends the fallback. The guest
+       details the admin read for the reply (WIZ-75: dates, party, chosen rooms) are merged
+       into the customer summary straight away (SummaryStore.record_guest_details), before
+       sending, so the next reply's Guest details section has them.
 
     The switches are checked again just before sending, so turning auto-replies off or pausing
     a chat stops a reply that is still being written. Nothing here logs message or reply text:
@@ -87,6 +90,7 @@ from app.models.messaging import (
     StoredMessageType,
 )
 from app.schemas.conversations import utc
+from app.schemas.customer_summaries import GuestDetails
 from app.services.admin_client import AdminAnswer, AdminUnavailable, AnswerSource
 from app.services.availability import AvailabilityService
 from app.services.chat_history import history_cutoff, recent_history
@@ -415,7 +419,27 @@ class ReplyWorker:
         )
         if answer is not None and answer.availability:
             await self._record_availability(work, answer.availability)
+        if answer is not None and answer.guest_details:
+            await self._record_guest_details(work, answer.guest_details)
         await self._decide(work, answer, error)
+
+    async def _record_guest_details(self, work: _Work, details: dict[str, Any]) -> None:
+        """Merge the admin's guest details into the customer summary (WIZ-75). A bad body or
+        a failure is logged (never the values) and never stops the reply."""
+        if not self.config.summary_enabled:
+            return
+        try:
+            parsed = GuestDetails.model_validate(details)
+            async with self.sessionmaker() as session:
+                await SummaryStore(session, work.business_id).record_guest_details(
+                    work.contact_id, parsed
+                )
+        except Exception:
+            logger.warning(
+                "auto-reply guest details not recorded",
+                extra={"reply_job_id": str(work.job_id)},
+                exc_info=True,
+            )
 
     async def _record_availability(self, work: _Work, check: dict[str, Any]) -> None:
         """Keep the admin's availability check as the contact's last one (WIZ-47), for the

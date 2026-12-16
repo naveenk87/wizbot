@@ -239,7 +239,8 @@ def load_prompt() -> dict[str, str]:
 
 
 def _stay_line(customer: Any) -> str:
-    """The <customer> line for the extract prompt: the summary's stay and (WIZ-74) party."""
+    """The <customer> lines for the extract prompt: the summary's stay, (WIZ-74) party and
+    (WIZ-75) the rooms the guest chose, so they are remembered past HISTORY_TURNS."""
     summary = CustomerSummary.coerce(customer)
     if summary is None:
         return ""
@@ -250,15 +251,22 @@ def _stay_line(customer: Any) -> str:
     party = summary.party_text()
     if party:
         lines.append(f"<customer>Party mentioned earlier: {clean(party)}</customer>\n")
+    if summary.selected_rooms:
+        rooms = ", ".join(summary.selected_rooms)
+        lines.append(f"<customer>Rooms chosen earlier: {clean(rooms)}</customer>\n")
     return "".join(line for line in lines if line)
 
 
 def _stay_text(stay: Any) -> str:
     parts = []
-    if stay.check_in:
-        parts.append(f"check-in {stay.check_in}")
-    if stay.check_out:
-        parts.append(f"check-out {stay.check_out}")
+    # WIZ-75: the real dates an earlier check read, when there are any (ISO, so the model
+    # can copy them).
+    check_in = getattr(stay, "check_in_date", None)
+    check_out = getattr(stay, "check_out_date", None)
+    if check_in or stay.check_in:
+        parts.append(f"check-in {check_in.isoformat() if check_in else stay.check_in}")
+    if check_out or stay.check_out:
+        parts.append(f"check-out {check_out.isoformat() if check_out else stay.check_out}")
     if stay.nights:
         parts.append(f"{stay.nights} nights")
     if not parts:
@@ -450,6 +458,9 @@ class Choice:
     unmatched: tuple[str, ...] = ()  # names the guest used that are not our rooms
     capacity: int | None = None
     currency: str = "INR"
+    # WIZ-75: every room the guest picked, by our names, whatever the status (the guest
+    # details keep them as the selected rooms).
+    picked: tuple[str, ...] = ()
 
     @property
     def total(self) -> float | None:
@@ -781,7 +792,9 @@ def _choose(
         return None
     feeds = [free_feeds[n] for n in picked if n in free_feeds]
     currency = str((feeds[0].get("currency") if feeds else None) or "INR")[:8]
-    base = Choice("quoted", unmatched=tuple(unmatched), currency=currency)
+    base = Choice(
+        "quoted", unmatched=tuple(unmatched), currency=currency, picked=tuple(picked)
+    )
     not_free = tuple(n for n in picked if n not in free_feeds)
     if not_free:
         return replace(base, status="not_free", not_free=not_free)

@@ -15,6 +15,10 @@ Purpose:
     reply (wizbot_admin.greeting): its welcome sentence goes in front of an answer, and the
     response's `greeting` carries it for services/api to put in front of its fallback when
     there is no answer. Only a bare "Hi" gets the whole line alone, with status "greeted".
+    WIZ-75: the details that check read (dates, party, the rooms the guest chose) are merged
+    into the customer summary before answering (wizbot_admin.guest_details), the prompt gets
+    the Guest details section, and the response's `guest_details` carries them for
+    services/api to store in the summary.
     After a sent reply, POST /internal/contacts/{id}/summary/
     refresh refreshes the customer summary in the background when refresh_due() says so, with
     the same flow as the Chats Refresh button, and answers 202 straight away.
@@ -51,6 +55,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import answering as ans
 from .. import availability as av
+from .. import guest_details as gd
 from ..ai.call_log import llm_call_context, with_llm_call_context
 from ..customer_summary import CustomerSummary, SummaryConfig, refresh_if_due
 from ..greeting import (
@@ -169,6 +174,10 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             customer=customer,
             registry=request.app.state.models,
         )
+        # WIZ-75: what the guest just said wins, on this very reply.
+        details = gd.from_availability(availability)
+        if settings.customer_summary_enabled:
+            customer = gd.apply_guest_details(customer, details)
         answer = ans.answer_question(
             db,
             business_id,
@@ -182,6 +191,7 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             customer=customer,
             greeting=short_welcome(greeting) if greeting else "",
             availability=availability,
+            guest_details=True,
         )
         row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
         # WIZ-67: no [n] citation marks in WhatsApp replies.
@@ -200,13 +210,15 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             ],
             # WIZ-47: services/api keeps it as the contact's last check (Chats panel).
             "availability": answer.availability,
+            # WIZ-75: services/api merges them into the customer summary.
+            "guest_details": details.to_json() if details is not None else None,
         }
 
 
 @router.post("/internal/replies", dependencies=[Internal])
 async def internal_reply(request: Request, body: ReplyRequest):
     """The reply text for a burst of customer messages: {status, reply_text, question_id,
-    model, sources, availability}. Nothing is sent from here."""
+    model, sources, availability, greeting, guest_details}. Nothing is sent from here."""
     business_id = await run_in_threadpool(_admin_business, request, body.business_id)
     if business_id is None:
         return JSONResponse({"detail": "Unknown business."}, status_code=404)

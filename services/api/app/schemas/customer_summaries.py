@@ -15,12 +15,14 @@ Contents:
     StayData, PartyData, SummaryData: the summary fields.
     SummaryOut: a stored summary with its meta. SummaryPut: the summariser's PUT body.
     SummaryPatch: an admin's corrections (only the fields it sets are changed).
+    GuestDetails: what the admin's availability check read from the guest on one reply
+        (WIZ-75), merged into the summary by SummaryStore.record_guest_details.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,6 +39,7 @@ SUMMARY_FIELDS = (
     "special_requests",
     "other_details",
     "language",
+    "selected_rooms",
 )
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -51,6 +54,10 @@ class StayData(BaseModel):
     check_in: Text | None = None
     check_out: Text | None = None
     nights: Annotated[int, Field(ge=0, le=366)] | None = None
+    # WIZ-75: the dates as the admin's availability check read them (real dates), set on the
+    # reply path; the free-text check_in/check_out above are then the same dates, written out.
+    check_in_date: date | None = None
+    check_out_date: date | None = None
 
 
 class PartyData(BaseModel):
@@ -81,6 +88,10 @@ class SummaryData(BaseModel):
     special_requests: TextList = Field(default_factory=list)
     other_details: TextList = Field(default_factory=list)
     language: Text | None = None
+    selected_rooms: TextList = Field(
+        default_factory=list,
+        description="The rooms the guest chose, by our room names (WIZ-75).",
+    )
 
 
 class SummaryOut(BaseModel):
@@ -113,3 +124,20 @@ class SummaryPut(BaseModel):
 class SummaryPatch(SummaryData):
     """PATCH body: an admin's corrections. Only the fields present are changed (null clears
     one), and each is added to admin_edited_fields."""
+
+
+class GuestDetails(BaseModel):
+    """The guest details the admin read on one reply (WIZ-75): only the values it found.
+
+    Dates are real dates; selected_rooms are our room names. A missing (null) value means
+    "not read this time" and never clears a stored one.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    check_in: date | None = None
+    check_out: date | None = None
+    nights: Annotated[int, Field(ge=1, le=366)] | None = None
+    adults: Annotated[int, Field(ge=0, le=100)] | None = None
+    children: Annotated[int, Field(ge=0, le=100)] | None = None
+    selected_rooms: TextList = Field(default_factory=list)

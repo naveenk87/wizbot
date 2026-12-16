@@ -45,6 +45,7 @@ PROMPT_TAGS = (
     "message",
     "previous_summary",
     "availability",
+    "guest_details",  # WIZ-75
 )
 _TAG = re.compile(r"<\s*/?\s*(?:" + "|".join(PROMPT_TAGS) + ")", re.I)
 THINK = re.compile(r"<think>.*?</think>", re.S | re.I)

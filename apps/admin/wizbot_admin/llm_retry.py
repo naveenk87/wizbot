@@ -15,9 +15,10 @@ Purpose:
 
 How the system message is rebuilt, by the call's task:
     answer, chat_reply: ai/answer_prompt.yaml with ai/stages/<stage>.yaml for the call's
-        stage (when CUSTOMER_STAGES_ENABLED). The enquirer's <still_to_ask> line and the
-        welcome-line opening note come from the original system message, since the summary
-        and first-reply state they were made from aren't stored with the call.
+        stage (when CUSTOMER_STAGES_ENABLED). The enquirer's <still_to_ask> line, the
+        welcome-line opening note and the Guest details section (WIZ-75) come from the
+        original system message, since the summary and first-reply state they were made from
+        aren't stored with the call.
     summarise: ai/customer_summary_prompt.yaml. extract: ai/availability_prompt.yaml.
     Any other task: the original system message is kept (SystemPrompt.rebuilt is False).
     The prompt caches are cleared first, so a prompt file edited on a running server counts.
@@ -56,6 +57,9 @@ EXTRACT_TASKS = ("extract",)
 # The line stage_section writes, on its own line; the stage instructions also mention
 # "<still_to_ask> line" in passing, so match a whole line only, and take the last one.
 _STILL_TO_ASK = re.compile(r"^<still_to_ask>([^\n]*)</still_to_ask>$", re.M)
+# WIZ-75: the original's Guest details section (guest text in it is defused, so it can't
+# hold the closing tag), copied as it was into the resend.
+_GUEST_DETAILS = re.compile(r"^<guest_details>\n.*?^</guest_details>$", re.M | re.S)
 
 
 def can_resend(call: dict[str, Any]) -> str | None:
@@ -114,7 +118,12 @@ def current_system_prompt(call: dict[str, Any], stages_enabled: bool = True) -> 
         still = _STILL_TO_ASK.findall(original)
         section = ans.stage_section(stage, still_to_ask=still[-1] if still else "")
         section += ans.opening_note(_greeting(original))
-        text = ans.load_prompt()["system"].replace("{stage_instructions}", section)
+        guest = _GUEST_DETAILS.findall(original)
+        text = (
+            ans.load_prompt()["system"]
+            .replace("{stage_instructions}", section)
+            .replace("{guest_details}", f"{guest[-1]}\n\n" if guest else "")
+        )
         files = "answer_prompt.yaml" + (f" + stages/{stage}.yaml" if stage else "")
         return SystemPrompt(text, True, files)
     if task in SUMMARY_TASKS:
