@@ -52,6 +52,10 @@ Purpose:
        many people; one night or the check-out date). The Ask page's test dates skip it.
        WIZ-73 (Naveen): the date is checked first. `needs` is set only when something is
        free; a single date with nothing free gets fully_booked_message() and no questions.
+       WIZ-74 (Naveen): the party, once said, is kept: the summary's party goes in the
+       extract prompt and fills a party the extract missed (remembered_party()), so "How many
+       people?" is never asked again. A party over 2 with no adults/children split gets one
+       "all adults, or is there a child?" ask (a third adult needs an extra bed).
 
     No guest data goes to MeruSync: services/api reads it with no guest details. The check
     that is kept (Availability.to_json, stored by services/api for the Chats panel and in
@@ -73,7 +77,8 @@ Contents:
     money(amount, currency): "5,192 INR".
     availability_block(check): the prompt block.
     availability_for(...): steps 1 to 3 together.
-    needs_for(party, one_night_assumed), NEED_WORDS: what to ask first (WIZ-54).
+    needs_for(party, one_night_assumed, adults), NEED_WORDS: what to ask first (WIZ-54, WIZ-74).
+    remembered_party(stay, customer): the summary's party when the chat no longer shows it.
     fully_booked_message(check), FULLY_BOOKED: the reply for a full single date (WIZ-73).
     today_in(timezone): today's date at the property.
     DateError, parse_dates(check_in, check_out, max_nights): dates typed by an admin.
@@ -234,10 +239,21 @@ def load_prompt() -> dict[str, str]:
 
 
 def _stay_line(customer: Any) -> str:
+    """The <customer> line for the extract prompt: the summary's stay and (WIZ-74) party."""
     summary = CustomerSummary.coerce(customer)
-    stay = summary.stay if summary is not None else None
-    if stay is None:
+    if summary is None:
         return ""
+    stay = summary.stay
+    lines = []
+    if stay is not None:
+        lines.append(_stay_text(stay))
+    party = summary.party_text()
+    if party:
+        lines.append(f"<customer>Party mentioned earlier: {clean(party)}</customer>\n")
+    return "".join(line for line in lines if line)
+
+
+def _stay_text(stay: Any) -> str:
     parts = []
     if stay.check_in:
         parts.append(f"check-in {stay.check_in}")
@@ -1052,21 +1068,29 @@ def _choice_lines(
     return lines
 
 
-# WIZ-67 (Naveen): ask in a few words, like "Lovely! How many people? Is it only 1 night?".
-# Each need is the question to ask, word for word.
+# WIZ-67 (Naveen): ask in a few words, like "Okay. How many people? Is it only 1 night?".
+# Each need is the question to ask, word for word ({party} is the number of people).
+# WIZ-74 (Naveen): "adults" only for a party of more than 2 whose adults aren't known, since
+# a third adult in a room needs an extra bed.
 NEED_WORDS = {
     "party": "How many people?",
+    "adults": "Are all {party} adults, or is there a child?",
     "nights": "Is it only 1 night?",
 }
+# WIZ-74 (Naveen): never "Lovely"; open with one of these or similar.
+OPENING_WORDS = '"Okay", "Thanks" or "Sure"'
+
 
 
 def _needs_lines(check: Availability) -> list[str]:
     """WIZ-54: ask for the party size and the length of stay before saying what is free.
     WIZ-67: with these exact short questions."""
-    asks = " ".join(NEED_WORDS[n] for n in check.needs if n in NEED_WORDS)
+    asks = " ".join(
+        NEED_WORDS[n].format(party=check.party_size or "") for n in check.needs if n in NEED_WORDS
+    )
     return [
         "Before saying what is free, we need more from the guest. Reply only with a short "
-        "friendly word (such as Lovely!) and then exactly this, word for word: "
+        f"word such as {OPENING_WORDS} (never \"Lovely\") and then exactly this, word for word: "
         f'"{asks}" Do not reword or lengthen it, do not ask about adults and children '
         "separately, do not list rooms, do not say whether anything is free, and do not say "
         "you don't know."
@@ -1083,12 +1107,17 @@ def fully_booked_message(check: Availability) -> str:
     return FULLY_BOOKED.format(day=day)
 
 
-def needs_for(stay_party: int | None, one_night_assumed: bool) -> tuple[str, ...]:
+def needs_for(
+    stay_party: int | None, one_night_assumed: bool, adults: int | None = None
+) -> tuple[str, ...]:
     """What to ask before showing availability (WIZ-54, Naveen): the party size when it is
-    unknown, and whether it is one night when only a check-in date was given."""
+    unknown, and whether it is one night when only a check-in date was given. WIZ-74: for a
+    party of more than 2 with the adults unknown, whether they are all adults."""
     needs = []
     if not stay_party:
         needs.append("party")
+    elif stay_party > 2 and adults is None:
+        needs.append("adults")
     if one_night_assumed:
         needs.append("nights")
     return tuple(needs)
@@ -1148,9 +1177,13 @@ def availability_block(
         lines = [
             "The guest is asking about availability but their dates are not known yet.",
             "Reply only by asking for the details still needed, in a few words, such as "
-            '"Lovely! What date are you arriving, and for how many nights?" (and "How many '
-            'people?" if not given). Do not say whether anything is free, and do not say '
-            "you don't know.",
+            '"Okay. What date are you arriving, and for how many nights?"'
+            + (
+                " The party is known (below): never ask how many people again."
+                if party
+                else ' (and "How many people?" if not given).'
+            )
+            + " Do not say whether anything is free, and do not say you don't know.",
         ]
         if party:
             lines.append(f"Party: {party}")
@@ -1280,6 +1313,7 @@ def availability_for(
     )
     if stay is None or not stay.about_availability:
         return None
+    stay = remembered_party(stay, customer)
     if stay.check_in is None or stay.check_out is None:
         if stay.detail:
             log.info("availability dates dropped: %s", stay.detail)
@@ -1303,4 +1337,30 @@ def availability_for(
     if check.status != "free":
         # WIZ-73: the date is checked first; a full (or unchecked) date asks nothing more.
         return check
-    return replace(check, needs=needs_for(stay.party_size, stay.one_night_assumed))
+    return replace(
+        check, needs=needs_for(stay.party_size, stay.one_night_assumed, stay.adults)
+    )
+
+
+def remembered_party(stay: StayRequest, customer: Any) -> StayRequest:
+    """WIZ-74 (Naveen): the party, once said, is never asked again.
+
+    When the extract found no party (the message saying it is older than the turns it reads),
+    the customer summary's party is used. A party of 1 or 2 with no split is taken as all
+    adults (no extra bed is possible); a bigger one keeps adults unknown, so needs_for() asks.
+    """
+    party, adults, children = stay.party_size, stay.adults, stay.children
+    summary = CustomerSummary.coerce(customer)
+    if summary is not None:
+        known, known_adults, known_children = summary.party_count()
+        if party is None:
+            party, adults, children = known, known_adults, known_children
+        elif adults is None and known_adults is not None and known == party:
+            adults, children = known_adults, known_children
+    if party is not None and adults is None and children is not None and children < party:
+        adults = party - children
+    if party is not None and adults is None and party <= 2:
+        adults, children = party, 0
+    if adults is not None:
+        party = adults + (children or 0)
+    return replace(stay, party_size=party, adults=adults, children=children)

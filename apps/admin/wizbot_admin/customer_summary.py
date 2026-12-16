@@ -47,7 +47,7 @@ How it is used:
 Contents:
     MAX_TEXT, MAX_ITEMS, SUMMARY_FIELDS, FIELD_LABELS, SUMMARY_STATUSES: the vocabulary.
     Stay, Party, CustomerSummary: the summary (from_api, api_data, coerce, stay_text,
-        party_text, is_blank).
+        party_text, party_count (WIZ-74), is_blank).
     SummaryConfig: CUSTOMER_SUMMARY_* settings.
     SummaryOutcome: a summary plus how the run ended.
     load_summary_prompt(), build_summary_messages(previous, turns): the prompt.
@@ -125,6 +125,8 @@ MEDIA_PLACEHOLDERS = {
     "location": "[location]",
 }
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
+# WIZ-74: a party total kept in the notes, e.g. "3 people".
+_PEOPLE = re.compile(r"\b(\d{1,3})\s*(?:people|persons|guests|pax)\b", re.I)
 # Text that narrates the conversation rather than stating a fact (WIZ-44): "Customer asked
 # about parking", "Asked if the villa is free", "Thanked us", "Was told check-in is 3pm". The
 # prompt is the main fix; this only catches the obvious cases, so it stays narrow ("mentioned"
@@ -304,6 +306,20 @@ class CustomerSummary(BaseModel):
             nights = f"{s.nights} night{'s' if s.nights != 1 else ''}"
             text = f"{text} ({nights})" if text else nights
         return text
+
+    def party_count(self) -> tuple[int | None, int | None, int | None]:
+        """WIZ-74: (people, adults, children) from the party, each None when unknown.
+
+        People is adults + children when adults are known, else a total kept in the notes
+        ("3 people", as the summary prompt records "we are 3")."""
+        p = self.party
+        if p is None:
+            return None, None, None
+        if p.adults:
+            return p.adults + (p.children or 0), p.adults, p.children
+        match = _PEOPLE.search(p.notes or "")
+        total = int(match.group(1)) if match else None
+        return (total if total and 0 < total <= 100 else None), None, p.children
 
     def party_text(self) -> str:
         """The party in one line, e.g. "2 adults, 1 child (6 year old)"; "" for none."""
