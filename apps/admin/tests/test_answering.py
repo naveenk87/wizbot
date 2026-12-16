@@ -290,9 +290,10 @@ class TestGroundedPrompt:
 
     def test_prompt_comes_from_the_template_file(self):
         prompt = ans.load_prompt()
-        # stage_section: WIZ-39; opening_note: WIZ-42; examples_section: WIZ-45
+        # stage_section: WIZ-39; opening_note: WIZ-42; examples_section: WIZ-45;
+        # guest_details_section: WIZ-75
         assert set(prompt) == {"system", "stage_section", "examples_section", "opening_note",
-                               "user"}
+                               "guest_details_section", "user"}
         assert "{context}" in prompt["user"] and "{question}" in prompt["user"]
         assert ans.PROMPT_FILE.name == "answer_prompt.yaml"
 

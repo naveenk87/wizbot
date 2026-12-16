@@ -10,11 +10,12 @@ Purpose:
     contact's messages point at (a failed file delete is logged by media id and does not stop
     the reset), then delete the contact. ON DELETE CASCADE removes the conversation (with its
     WIZ-43 history cutoff and auto-reply pause), messages, status events, media rows, reply
-    jobs (WIZ-40), customer summary (WIZ-38), stage and stage history (WIZ-39) and the last
-    availability check (WIZ-47/49). After commit it sends CONFIRMATION_TEXT through
-    SendService.send_unstored_text, which saves nothing, so the next message still gets the
-    first-reply welcome line (WIZ-42). It is sent whatever the auto-reply switches say, since
-    it answers a command, not a question. A failed send is logged and the reset stands.
+    jobs (WIZ-40), customer summary (WIZ-38), guest details (WIZ-75), stage and stage history
+    (WIZ-39) and the last availability check (WIZ-47/49). After commit it sends
+    CONFIRMATION_TEXT through SendService.send_unstored_text, which saves nothing, so the next
+    message still gets the first-reply welcome line (WIZ-42). It is sent whatever the
+    auto-reply switches say, since it answers a command, not a question. A failed send is
+    logged and the reset stands.
 
     Kept on purpose (Naveen, 2026-12-08): the webhook call log (webhook_events, WIZ-24) and
     the admin's LLM call log and knowledge_questions (WIZ-41), which expire on their own

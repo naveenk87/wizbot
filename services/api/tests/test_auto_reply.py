@@ -19,7 +19,7 @@ Contents:
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -41,10 +41,12 @@ from app.models import (
     StageSource,
     StoredMessageType,
 )
+from app.schemas.guest_details import GuestDetailsRead
 from app.schemas.whatsapp_webhook import WebhookPayload
 from app.services.admin_client import AdminAnswer
 from app.services.auto_reply import AutoReplyConfig, ReplyWorker, UnavailableSender
 from app.services.chat_history import HistoryClearer
+from app.services.guest_details import GuestDetailsStore
 from app.services.message_store import MessageStore
 from app.services.whatsapp_webhook import Business, SettingsBusinessResolver, route_payload
 from tests.conftest import make_settings
@@ -876,3 +878,78 @@ async def test_the_admin_client_reads_the_welcome_sentence():
         client = AdminClient(http, base_url="http://admin", key="k", timeout=5)
         answer = await client.reply({"question": "Rooms on 5 Jan?"})
     assert (answer.status, answer.greeting) == ("no_answer", "Welcome to X.")
+
+
+async def test_guest_details_are_sent_and_recorded_before_sending(sessionmaker):
+    # WIZ-75: the body carries the stored details; what the admin read is stored against the
+    # chat before the reply goes, latest wins, admin edits locked.
+    conversation, [message], _ = await chat(
+        sessionmaker, [Msg(0, "I'm Priya, Room 2 for 12-14 Dec, 2 adults, a cot please")]
+    )
+    async with sessionmaker() as session:
+        store = GuestDetailsStore(session, "shop")
+        await store.record(conversation.contact_id, GuestDetailsRead(name="P", adults=4))
+        await store.patch(conversation.contact_id, {"adults": 4})
+    details = {
+        "name": "Priya",
+        "check_in": "2026-12-12",
+        "check_out": "2026-12-14",
+        "nights": 2,
+        "adults": 2,
+        "children": 0,
+        "selected_rooms": ["Room 2"],
+        "special_requests": ["cot"],
+    }
+    answer = AdminAnswer(status="answered", reply_text="Room 2 is free.", guest_details=details)
+    worker, admin, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
+
+    assert await worker.run_once() == 1
+
+    [body] = admin.bodies
+    assert body["guest_details"]["data"]["name"] == "P"
+    assert body["guest_details"]["admin_edited_fields"] == ["adults"]
+    assert [r.text for r in sender.sent] == ["Room 2 is free."]
+    async with sessionmaker() as session:
+        row = await GuestDetailsStore(session, "shop").get(conversation.contact_id)
+    assert (row.name, row.check_in, row.nights, row.adults, row.children) == (
+        "Priya",
+        date(2026, 12, 12),
+        2,
+        4,
+        0,
+    )
+    assert (row.selected_rooms, row.special_requests) == (["Room 2"], ["cot"])
+    assert row.updated_through_message_id == message.id
+
+
+async def test_a_new_contact_sends_no_guest_details(sessionmaker):
+    await chat(sessionmaker, [Msg(0, "Hi")])
+    worker, admin, _, _ = worker_for(sessionmaker, 3, CONFIG, ANSWERED)
+    assert await worker.run_once() == 1
+    assert admin.bodies[0]["guest_details"] is None
+
+
+async def test_bad_guest_details_never_stop_the_reply(sessionmaker):
+    await chat(sessionmaker, [Msg(0, "Hi")])
+    answer = AdminAnswer(status="answered", reply_text="Hello!", guest_details={"nights": -4})
+    worker, _, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
+    assert await worker.run_once() == 1
+    assert [r.text for r in sender.sent] == ["Hello!"]
+
+
+async def test_the_admin_client_reads_the_guest_details():
+    import httpx
+
+    from app.services.admin_client import AdminClient
+
+    details = {"check_in": "2026-12-12", "selected_rooms": ["Room 2"]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"status": "answered", "reply_text": "Ok", "guest_details": details}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = AdminClient(http, base_url="http://admin", key="k", timeout=5)
+        answer = await client.reply({"question": "Room 2 please"})
+    assert answer.guest_details == details

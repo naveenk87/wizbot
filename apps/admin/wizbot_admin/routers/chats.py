@@ -20,6 +20,10 @@ Purpose:
     when CUSTOMER_SUMMARY_ENABLED is false. Auto-replies (WIZ-40) also refresh it in the
     background after each sent reply, when due.
 
+    The Guest details section (WIZ-75, routers/guest_details.py) shows the details stored
+    against the chat that every WhatsApp reply's prompt gets (name, dates, party, selected
+    rooms, special requests), with Edit and Clear.
+
     Auto-replies (WIZ-40): an On/Off switch at the top of the chats list turns WhatsApp
     auto-replies on or off for the whole business (PUT /v1/auto-replies; new businesses start
     off, and AUTO_REPLY_ENABLED=false in services/api overrides it), and the details panel has
@@ -77,6 +81,7 @@ from ..greeting import MAX_GREETING_CHARS, business_greeting, clean_greeting
 from ..models import AdminUser, Business
 from ..stages import DATED_STAGES, STAGES
 from ..templating import render
+from .guest_details import GUEST_NOTICES, guest_context
 
 log = logging.getLogger("wizbot_admin")
 
@@ -321,6 +326,7 @@ def chats_view(
         "summary_enabled": bool(request.app.state.settings.customer_summary_enabled),
         "summary_notice": SUMMARY_NOTICES.get(request.query_params.get("summary") or ""),
         "summary_labels": FIELD_LABELS,
+        "guest_notice": GUEST_NOTICES.get(request.query_params.get("guest") or ""),
         "availability_enabled": bool(request.app.state.settings.availability_enabled),
         "availability_labels": AVAILABILITY_LABELS,
         "auto_replies": None,
@@ -360,6 +366,8 @@ def chats_view(
     contact_id = (ctx["selected"].get("contact") or {}).get("id")
     if stages_on and contact_id:
         ctx.update(_stage_context(request, user, api_business, contact_id))
+    if contact_id:
+        ctx.update(guest_context(request, api_business, contact_id))  # WIZ-75
     if ctx["summary_enabled"] and contact_id:
         ctx.update(_summary_context(request, api_business, contact_id, ctx["messages"]))
     if ctx["availability_enabled"] and contact_id:

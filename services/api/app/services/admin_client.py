@@ -48,6 +48,8 @@ class AdminAnswer:
     availability: dict[str, Any] | None = None
     # WIZ-52: on a first reply with no answer, the welcome sentence to put before the fallback.
     greeting: str = ""
+    # WIZ-75: the guest details the admin read for this reply (dates, party, chosen rooms).
+    guest_details: dict[str, Any] | None = None
 
 
 class AnswerSource(Protocol):
@@ -88,7 +90,7 @@ class AdminClient:
 
     async def reply(self, body: dict[str, Any]) -> AdminAnswer:
         """POST /internal/replies and read {status, reply_text, question_id, model,
-        availability, greeting}."""
+        availability, greeting, guest_details}."""
         resp = await self._post("/internal/replies", body, self.timeout)
         if resp.status_code != 200:
             raise AdminUnavailable(f"POST /internal/replies returned {resp.status_code}")
@@ -103,6 +105,9 @@ class AdminClient:
                     data["availability"] if isinstance(data.get("availability"), dict) else None
                 ),
                 greeting=str(data.get("greeting") or ""),
+                guest_details=(
+                    data["guest_details"] if isinstance(data.get("guest_details"), dict) else None
+                ),
             )
         except (ValueError, KeyError, TypeError) as exc:
             raise AdminUnavailable("POST /internal/replies returned an unexpected body") from exc

@@ -9,8 +9,8 @@ Purpose:
 
     purge_expired is the daily retention clean-up: it deletes summaries whose contact was
     last seen more than CUSTOMER_SUMMARY_RETENTION_DAYS ago (0 keeps them forever), like the
-    webhook log's purge. Summaries are personal data, so nothing here logs their content; the
-    clean-up logs a count only.
+    webhook log's purge; it deletes the contact's guest details (WIZ-75) too. Summaries are
+    personal data, so nothing here logs their content; the clean-up logs a count only.
 
 How it is used:
     app.api.customer_summaries builds a SummaryStore on the request's session. app.main runs
@@ -36,6 +36,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.customer_summary import CustomerSummary
+from app.models.guest_details import GuestDetails
 from app.models.messaging import Contact
 from app.schemas.customer_summaries import SUMMARY_FIELDS, SummaryData, SummaryPut
 from app.services.customer_stages import ContactNotFound
@@ -153,8 +154,8 @@ async def purge_expired(
 ) -> int:
     """Delete summaries of contacts last seen more than `retention_days` ago; how many.
 
-    0 or less keeps every summary. Runs across all businesses: it is internal and takes no
-    input.
+    The contacts' guest details (WIZ-75) go at the same time (not counted). 0 or less keeps
+    every summary. Runs across all businesses: it is internal and takes no input.
     """
     if retention_days <= 0:
         return 0
@@ -164,6 +165,7 @@ async def purge_expired(
         result = await session.execute(
             delete(CustomerSummary).where(CustomerSummary.contact_id.in_(stale))
         )
+        await session.execute(delete(GuestDetails).where(GuestDetails.contact_id.in_(stale)))
     deleted = int(getattr(result, "rowcount", 0) or 0)
     if deleted:
         logger.info("deleted %d expired customer summar(ies)", deleted)

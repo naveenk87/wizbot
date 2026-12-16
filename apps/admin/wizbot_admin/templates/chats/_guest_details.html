@@ -1,0 +1,72 @@
+{#- The Guest details section of the details panel (WIZ-75): the details stored against the chat
+    that every WhatsApp reply's prompt gets (name, dates, party, selected rooms, special
+    requests). Auto-replies fill them from the guest's messages; a field an admin corrected
+    shows "edited" and replies never overwrite it. Edit sends the changed fields (POST
+    /chats/{id}/guest-details); Clear deletes them (POST .../guest-details/clear). -#}
+{%- set g = guest -%}
+{%- macro edited(name) -%}
+  {%- if g and name in g.admin_edited_fields %} <span class="chip chip-edited" title="Corrected by an admin; replies keep it">edited</span>{% endif -%}
+{%- endmacro -%}
+<section class="details-section guest-section" aria-labelledby="guest-heading" data-guest-section>
+  <h3 class="details-section-title" id="guest-heading">Guest details</h3>
+  {% if guest_unavailable %}
+  <p class="alert" role="alert">The guest details aren't available right now.</p>
+  {% else %}
+  {% if guest_notice %}<p class="summary-notice" role="status">{{ guest_notice }}</p>{% endif %}
+  {% if g and not g.is_blank() %}
+  <dl class="details-facts guest-facts">
+    {%- for label, value in guest_lines(g) %}
+    {%- if value != not_given %}
+    <dt data-field="{{ label }}">{{ label }}{{ edited(guest_field_for[label]) }}</dt>
+    <dd>{{ value }}</dd>
+    {%- endif %}
+    {%- endfor %}
+  </dl>
+  {% else %}
+  <p class="muted summary-empty">No details yet. Replies fill them from the guest's messages.</p>
+  {% endif %}
+  {% if g %}
+  <div class="summary-actions">
+    <form method="post" action="/chats/{{ conversation.id }}/guest-details/clear" data-guest-clear>
+      <button type="submit" class="btn-link btn-danger">Clear guest details</button>
+    </form>
+  </div>
+  {% endif %}
+  <details class="summary-edit"{% if guest_editing %} open{% endif %}>
+    <summary>Edit</summary>
+    {% if guest_error %}<p class="field-error" id="guest-error" role="alert">{{ guest_error }}</p>{% endif %}
+    <form class="summary-form" method="post" action="/chats/{{ conversation.id }}/guest-details" data-guest-form>
+      <div class="field"><label for="guest-name">Name</label>
+        <input id="guest-name" name="name" maxlength="200" value="{{ g.name if g and g.name else '' }}"></div>
+      <fieldset class="summary-group">
+        <legend>Stay</legend>
+        <div class="summary-row">
+          <div class="field"><label for="guest-in">Check-in</label>
+            <input id="guest-in" name="check_in" type="date" value="{{ g.check_in.isoformat() if g and g.check_in else '' }}"></div>
+          <div class="field"><label for="guest-out">Check-out</label>
+            <input id="guest-out" name="check_out" type="date" value="{{ g.check_out.isoformat() if g and g.check_out else '' }}"></div>
+          <div class="field"><label for="guest-nights">Nights</label>
+            <input id="guest-nights" name="nights" inputmode="numeric" pattern="[0-9]*" value="{{ g.nights if g and g.nights is not none else '' }}"></div>
+        </div>
+      </fieldset>
+      <fieldset class="summary-group">
+        <legend>Party</legend>
+        <div class="summary-row">
+          <div class="field"><label for="guest-adults">Adults</label>
+            <input id="guest-adults" name="adults" inputmode="numeric" pattern="[0-9]*" value="{{ g.adults if g and g.adults is not none else '' }}"></div>
+          <div class="field"><label for="guest-children">Children</label>
+            <input id="guest-children" name="children" inputmode="numeric" pattern="[0-9]*" value="{{ g.children if g and g.children is not none else '' }}"></div>
+          <div class="field"><label for="guest-people">People</label>
+            <input id="guest-people" name="party_size" inputmode="numeric" pattern="[0-9]*" value="{{ g.party_size if g and g.party_size is not none else '' }}"></div>
+        </div>
+      </fieldset>
+      <div class="field"><label for="guest-rooms">Selected rooms <span class="muted">(one per line)</span></label>
+        <textarea id="guest-rooms" name="selected_rooms" rows="2">{{ g.selected_rooms | join("\n") if g else "" }}</textarea></div>
+      <div class="field"><label for="guest-requests">Special requests <span class="muted">(one per line)</span></label>
+        <textarea id="guest-requests" name="special_requests" rows="3">{{ g.special_requests | join("\n") if g else "" }}</textarea></div>
+      <p class="hint">Fields you change are marked edited, and replies never overwrite them.</p>
+      <button type="submit" class="btn btn-small">Save guest details</button>
+    </form>
+  </details>
+  {% endif %}
+</section>

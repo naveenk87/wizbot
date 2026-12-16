@@ -57,7 +57,8 @@ Contents:
     run_summariser(...), summarise_customer(...): the summariser.
     turns_from_messages(items): API message items as ChatTurns.
     refresh_due(summary, new_inbound, now, min_interval_seconds): WIZ-12's throttle.
-    customer_lines(summary), customer_block(summary, max_tokens, tokenizer): the prompt block.
+    customer_lines(summary, exclude), customer_block(summary, max_tokens, tokenizer, exclude):
+        the prompt block (WIZ-75: `exclude` drops what the Guest details section gives).
 """
 
 from __future__ import annotations
@@ -593,24 +594,38 @@ def refresh_due(
 # ----- The <customer> block of the answer prompt -----
 
 
-def customer_lines(summary: CustomerSummary) -> list[str]:
-    """One "label: value" line per non-empty field, defused."""
+def customer_lines(summary: CustomerSummary, exclude: Sequence[str] = ()) -> list[str]:
+    """One "label: value" line per non-empty field, defused. Fields in `exclude` are left
+    out (WIZ-75: the ones the Guest details section gives); with the party excluded, its
+    notes still get a "party notes" line."""
+    party = ("party", summary.party_text())
+    if "party" in exclude:
+        party = ("party notes", summary.party.notes if summary.party else None)
     values = [
-        ("name", summary.name),
-        ("looking for", summary.looking_for),
-        ("address", summary.address),
-        ("travelling from", summary.travelling_from),
-        ("stay (as mentioned)", summary.stay_text()),
-        ("party", summary.party_text()),
-        ("special requests", "; ".join(summary.special_requests)),
-        ("other facts", "; ".join(summary.other_details)),
-        ("language", summary.language),
+        ("name", "name", summary.name),
+        ("looking_for", "looking for", summary.looking_for),
+        ("address", "address", summary.address),
+        ("travelling_from", "travelling from", summary.travelling_from),
+        ("stay", "stay (as mentioned)", summary.stay_text()),
+        ("", *party),  # never excluded: its label says what it holds
+        ("special_requests", "special requests", "; ".join(summary.special_requests)),
+        ("other_details", "other facts", "; ".join(summary.other_details)),
+        ("language", "language", summary.language),
     ]
-    return [f"{label}: {clean(value)}" for label, value in values if value]
+    return [
+        f"{label}: {clean(value)}" for field, label, value in values if value and field not in exclude
+    ]
 
 
-def customer_block(summary: CustomerSummary | None, max_tokens: int, tokenizer: Tokenizer) -> str:
+def customer_block(
+    summary: CustomerSummary | None,
+    max_tokens: int,
+    tokenizer: Tokenizer,
+    exclude: Sequence[str] = (),
+) -> str:
     """The <customer> block for the answer prompt, or "" when there is nothing to say.
+
+    `exclude` leaves fields out (WIZ-75: those the Guest details section gives).
 
     Over `max_tokens`, other_details items are dropped from the end, then special_requests
     items from the end. 0 tokens turns the block off.
@@ -620,7 +635,7 @@ def customer_block(summary: CustomerSummary | None, max_tokens: int, tokenizer: 
     current = summary
 
     def render(s: CustomerSummary) -> str:
-        lines = customer_lines(s)
+        lines = customer_lines(s, exclude)
         return "<customer>\n" + "\n".join(lines) + "\n</customer>" if lines else ""
 
     block = render(current)
