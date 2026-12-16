@@ -5,7 +5,7 @@ Purpose:
     exact messages, raw reply, tokens, model, task, duration and status; that the caller's
     context reaches the row through invoke_with_timeout's worker thread; that a timeout is
     recorded at once and becomes "late" when the model answers; that the Ask page,
-    auto-replies and both summary refreshes produce rows with the right source, task and
+    auto-replies and the background summary refresh produce rows with the right source, task and
     business; and that the /llm-log pages and /api/llm-calls are restricted, business-scoped,
     filtered, totalled, purged after retention and never leak prompt text into app logs.
 
@@ -410,7 +410,7 @@ def db_rows(client) -> list[LLMCall]:
 
 
 class TestCoverage:
-    """Ask, auto-replies and both summary refreshes each write a row with their context."""
+    """Ask, auto-replies and the background summary refresh each write a row with their context."""
 
     def test_ask_page_row_links_to_its_question(self, client):
         resp = client.post("/api/ask", json={"question": SECRET_QUESTION})
@@ -482,14 +482,6 @@ class TestCoverage:
             cid,
             contact_id,
         )
-
-    def test_chats_refresh_button_row(self, client, api):
-        cid = api.add_contact("default", "447700900002", "Bo")
-        api.add_message(cid, "Two of us, from Leeds")
-        assert client.post(f"/chats/{cid}/summary/refresh").status_code == 303
-        [row] = db_rows(client)
-        assert (row.source, row.model_task, row.conversation_id) == ("summary", "summarise", cid)
-        assert row.business_id == client.business_id and row.admin_user_id
 
     def test_no_prompt_text_in_application_logs(self, client, api, caplog):
         with caplog.at_level(logging.DEBUG):

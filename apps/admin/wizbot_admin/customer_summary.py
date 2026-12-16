@@ -667,8 +667,8 @@ def refresh_customer_summary(
     Loads the summary and the newer messages from services/api (`conversations`, a
     ConversationsClient), runs the "summarise" model from `models` and PUTs the result. Returns
     "updated", "current" (nothing new from the customer) or "failed"; never raises for API or
-    model failures. Used by the Chats Refresh button and by POST /internal/contacts/{id}/
-    summary/refresh after an auto-reply, so both run exactly the same flow.
+    model failures. Used by POST /internal/contacts/{id}/summary/refresh after an auto-reply
+    (the Chats panel's Refresh button went with WIZ-76).
     """
     from .ai.registry import ModelConfigError
     from .conversations import ConversationNotFound, ConversationsUnavailable

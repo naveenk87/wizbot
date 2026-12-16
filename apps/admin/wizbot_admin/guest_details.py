@@ -30,7 +30,8 @@ How it is used:
 
 Contents:
     NOT_GIVEN, GUEST_FIELDS, LABELS, SUMMARY_FIELDS_SHOWN: the vocabulary.
-    GuestDetails: the stored details (from_api, coerce, is_blank, people,
+    GuestDetails: the stored details and when they last changed (from_api, coerce, is_blank,
+        people,
         summary_fields_shown, ask_view).
     GuestRead: what one reply read (to_json).
     day(value): a date written out ("Sat 26 Dec 2026").
@@ -44,7 +45,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
@@ -122,6 +123,8 @@ class GuestDetails(BaseModel):
     selected_rooms: list[str] = []
     special_requests: list[str] = []
     admin_edited_fields: list[str] = []
+    # When services/api last changed them (WIZ-76: the Chats panel shows it); not a field.
+    updated_at: datetime | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -133,6 +136,16 @@ class GuestDetails(BaseModel):
     def _cut_lists(cls, value: Any) -> Any:
         return _cut_list(value)
 
+    @field_validator("updated_at", mode="before")
+    @classmethod
+    def _lenient_time(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        return value if isinstance(value, datetime) else None
+
     @field_validator("admin_edited_fields", mode="before")
     @classmethod
     def _known_fields(cls, value: Any) -> Any:
@@ -140,12 +153,17 @@ class GuestDetails(BaseModel):
 
     @classmethod
     def from_api(cls, body: Mapping[str, Any] | None) -> GuestDetails:
-        """From services/api's {data, admin_edited_fields} (None or junk: empty details)."""
+        """From services/api's {data, admin_edited_fields, updated_at} (None or junk: empty
+        details)."""
         if not body:
             return cls()
         try:
             return cls.model_validate(
-                {**(body.get("data") or {}), "admin_edited_fields": body.get("admin_edited_fields")}
+                {
+                    **(body.get("data") or {}),
+                    "admin_edited_fields": body.get("admin_edited_fields"),
+                    "updated_at": body.get("updated_at"),
+                }
             )
         except (ValidationError, AttributeError, TypeError):
             return cls()

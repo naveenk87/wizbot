@@ -6,7 +6,7 @@ Purpose:
     assist you?" in front of an answer or, as `greeting`, of services/api's fallback; the
     whole line alone as "greeted" only for a bare "Hi"; never for later replies or booked
     guests; the business's own line or none), the opening note in the prompt, the Chats page's Welcome message form, the
-    REPLY_GREETING setting, and the new looking_for summary field (block line, edit form).
+    REPLY_GREETING setting, and the new looking_for summary field (prompt block line).
 
 How it is used:
     Runs with the rest of the admin tests (`pytest` in apps/admin). Reuses the fakes and
@@ -23,7 +23,7 @@ import pytest
 from sqlalchemy import select
 
 from tests.test_auto_replies import AUTH, api, build, chats, client, llm, pipeline, reply_body  # noqa: F401
-from tests.test_customer_summary import PRIYA, priya
+from tests.test_customer_summary import PRIYA
 from wizbot_admin import answering as ans
 from wizbot_admin import customer_summary as cs
 from wizbot_admin.config import Settings
@@ -277,21 +277,6 @@ class TestLookingFor:
     def test_summariser_prompt_asks_for_it(self):
         text = cs.PROMPT_FILE.read_text(encoding="utf-8")
         assert '"looking_for": str|null' in text
-
-    def test_edit_form_saves_it(self, chats, api):
-        cid = priya(api)
-        contact = api.contact_id(cid)
-        api.set_summary(contact, PRIYA)
-        page = chats.get(f"/chats/{cid}").text
-        assert 'name="looking_for"' in page
-        form = {"name": "Priya", "looking_for": "a room", "travelling_from": "Manchester",
-                "stay_check_in": "12 March", "stay_check_out": "15 March", "stay_nights": "3",
-                "party_adults": "2", "party_children": "1", "party_notes": "6 year old",
-                "special_requests": "late check-in ~10pm", "other_details": ""}
-        chats.post(f"/chats/{cid}/summary", data=form)
-        assert api.summaries[contact]["data"]["looking_for"] == "a room"
-        assert api.summaries[contact]["admin_edited_fields"] == ["looking_for"]
-        assert "Looking for" in chats.get(f"/chats/{cid}").text
 
 
 def test_reply_greeting_from_env(monkeypatch):
