@@ -234,6 +234,45 @@ def test_only_the_missing_detail_is_asked():
     assert "how many adults" not in av.availability_block(check)
 
 
+def test_a_full_single_date_says_so_without_asking():
+    """WIZ-73 (Naveen): check the date first; a full date gets no people / nights question."""
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-20", "check_out": None,
+                      "nights": None, "party_size": None, "year_stated": False})
+    check = av.availability_for("Is 20 Dec available?", snapshot=ROOMS, config=ON, llm=llm,
+                                today=TODAY)
+    assert check is not None and check.status == "none_free" and check.needs == ()
+    assert check.to_json()["needs"] == []
+    block = av.availability_block(check)
+    assert '"Sorry, we\'re fully booked on 20 Dec."' in block
+    for words in ("How many people?", "Is it only 1 night?", "one night was assumed",
+                  "Before saying what is free", "https://"):
+        assert words not in block
+
+
+def test_a_full_single_date_with_a_known_party_says_so_too():
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-20", "adults": 2,
+                      "year_stated": False})
+    check = av.availability_for("Free on 20 Dec for 2?", snapshot=ROOMS, config=ON, llm=llm,
+                                today=TODAY)
+    assert check.needs == ()
+    block = av.availability_block(check)
+    assert "fully booked on 20 Dec" in block and "Is it only 1 night?" not in block
+
+
+def test_a_full_range_keeps_the_nothing_free_reply():
+    stay = av.check_stay(ROOMS, date(2026, 12, 20), date(2026, 12, 22))
+    block = av.availability_block(replace(stay, needs=("party",)))
+    assert "Nothing is free for these dates" in block and "How many people?" not in block
+
+
+def test_unconfirmed_data_asks_nothing_more():
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15", "year_stated": False})
+    check = av.availability_for("Is 15 Dec available?", snapshot=snapshot(status="stale"),
+                                config=ON, llm=llm, today=TODAY)
+    assert check.status == "unconfirmed" and check.needs == ()
+    assert "How many people?" not in av.availability_block(check)
+
+
 def test_ask_page_test_dates_need_nothing():
     check = av.availability_for("anything", snapshot=ROOMS, config=ON, llm=ExtractLLM(),
                                 test_dates=(date(2026, 12, 15), date(2026, 12, 16)))

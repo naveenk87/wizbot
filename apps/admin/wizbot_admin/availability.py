@@ -50,6 +50,8 @@ Purpose:
        chat check with no party size, or with only a check-in date, has `needs` set
        (needs_for()), and the block lists nothing and asks for just those details (how
        many people; one night or the check-out date). The Ask page's test dates skip it.
+       WIZ-73 (Naveen): the date is checked first. `needs` is set only when something is
+       free; a single date with nothing free gets fully_booked_message() and no questions.
 
     No guest data goes to MeruSync: services/api reads it with no guest details. The check
     that is kept (Availability.to_json, stored by services/api for the Chats panel and in
@@ -72,6 +74,7 @@ Contents:
     availability_block(check): the prompt block.
     availability_for(...): steps 1 to 3 together.
     needs_for(party, one_night_assumed), NEED_WORDS: what to ask first (WIZ-54).
+    fully_booked_message(check), FULLY_BOOKED: the reply for a full single date (WIZ-73).
     today_in(timezone): today's date at the property.
     DateError, parse_dates(check_in, check_out, max_nights): dates typed by an admin.
 """
@@ -1070,6 +1073,16 @@ def _needs_lines(check: Availability) -> list[str]:
     ]
 
 
+# WIZ-73 (Naveen): when the one date asked is full, just say so.
+FULLY_BOOKED = "Sorry, we're fully booked on {day}."
+
+
+def fully_booked_message(check: Availability) -> str:
+    """The reply for a single date with nothing free (WIZ-73), sent word for word."""
+    day = check.check_in.strftime("%-d %b") if check.check_in else "that date"
+    return FULLY_BOOKED.format(day=day)
+
+
 def needs_for(stay_party: int | None, one_night_assumed: bool) -> tuple[str, ...]:
     """What to ask before showing availability (WIZ-54, Naveen): the party size when it is
     unknown, and whether it is one night when only a check-in date was given."""
@@ -1147,14 +1160,16 @@ def availability_block(
         f"Dates asked: check-in {_day(check.check_in)}, check-out {_day(check.check_out)} "
         f"({nights} night{'s' if nights != 1 else ''})."
     ]
-    if check.one_night_assumed and "nights" not in check.needs:
+    full_on_the_day = check.status == "none_free" and check.one_night_assumed
+    if check.one_night_assumed and "nights" not in check.needs and not full_on_the_day:
         lines.append(
             "The guest gave one date, so one night was assumed: say these results are for one "
             "night and offer to check a longer stay."
         )
     if party:
         lines.append(f"Party: {party}")
-    if check.needs and check.status != "unconfirmed":
+    # WIZ-73: the people / nights questions only when something is free on the date.
+    if check.needs and check.status == "free":
         lines.extend(_needs_lines(check))
         return "<availability>\n" + "\n".join(lines) + "\n</availability>"
     if check.status == "unconfirmed":
@@ -1185,6 +1200,13 @@ def availability_block(
                 )
             else:
                 lines.append(FREE_ROOMS_REPLY.format(message=free_rooms_message(check)))
+    elif full_on_the_day:
+        # WIZ-73 (Naveen): a full date gets told so, with no people / nights question.
+        lines.append(
+            "Nothing is free on that date. Reply with exactly this, word for word, and "
+            f'nothing else: "{fully_booked_message(check)}" Do not ask how many people or how '
+            "many nights, and never give any booking link."
+        )
     else:
         lines.append(
             "Nothing is free for these dates: say so in one short sentence and ask if they "
@@ -1278,4 +1300,7 @@ def availability_for(
         children=stay.children,
         chosen=stay.rooms,
     )
+    if check.status != "free":
+        # WIZ-73: the date is checked first; a full (or unchecked) date asks nothing more.
+        return check
     return replace(check, needs=needs_for(stay.party_size, stay.one_night_assumed))
