@@ -52,7 +52,7 @@ examples:
   - turns:
       - customer: I want to book a room for Christmas.
         still_to_ask: arrival date and number of nights, how many people are coming
-        reply: Lovely! What date would you like to arrive, and how many nights are you planning to stay?
+        reply: Okay. What date would you like to arrive, and how many nights are you planning to stay?
   - turns:
       - customer: Can I book a room for two adults?
         still_to_ask: arrival date and number of nights

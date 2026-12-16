@@ -1234,3 +1234,105 @@ def test_the_answer_prompt_lists_prices_for_a_cost_question():
     messages = ans.build_messages("Is wifi free?", [], availability=check)
     assert "Here are the prices" not in messages[1][1]
 
+
+
+# ----- WIZ-74: the party is remembered, adults asked only above 2, never "Lovely" -----
+
+
+def _stay_15_to_17(**extra):
+    return ExtractLLM({"about_availability": True, "check_in": "2026-12-15",
+                       "check_out": "2026-12-17", "year_stated": True, **extra})
+
+
+def test_the_summary_party_is_never_asked_again():
+    """The party message has scrolled out of the extract's turns; the summary still has it."""
+    customer = {"party": {"adults": 2, "children": None, "notes": None}}
+    check = av.availability_for("Is 15 to 17 Dec free?", snapshot=ROOMS, config=ON,
+                                llm=_stay_15_to_17(), customer=customer, today=TODAY)
+    assert check.needs == () and (check.party_size, check.adults) == (2, 2)
+    block = av.availability_block(check)
+    assert "Party: 2 adults" in block and "How many people?" not in block
+
+
+def test_the_extract_prompt_carries_the_summary_party():
+    messages = av.build_extract_messages(
+        "free 15 Dec?", [], {"party": {"adults": 3, "children": 1}}, TODAY)
+    assert "<customer>Party mentioned earlier: 3 adults, 1 child</customer>" in messages[1][1]
+    assert "<customer> party" in messages[0][1]
+
+
+def test_a_party_over_two_asks_once_if_all_are_adults():
+    check = av.availability_for("We are 3, free 15 to 17 Dec?", snapshot=ROOMS, config=ON,
+                                llm=_stay_15_to_17(party_size=3), today=TODAY)
+    assert check.needs == ("adults",) and check.adults is None
+    block = av.availability_block(check)
+    assert '"Are all 3 adults, or is there a child?"' in block
+    assert "How many people?" not in block and "- Room 1" not in block
+    assert "Lovely" not in block.split("never")[0]
+
+
+def test_a_total_kept_in_the_summary_notes_asks_about_adults_too():
+    customer = {"party": {"adults": None, "children": None, "notes": "3 people"}}
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15", "year_stated": True})
+    check = av.availability_for("Is 15 Dec free?", snapshot=ROOMS, config=ON, llm=llm,
+                                customer=customer, today=TODAY)
+    assert check.needs == ("adults", "nights")
+    assert '"Are all 3 adults, or is there a child? Is it only 1 night?"' in (
+        av.availability_block(check))
+
+
+@pytest.mark.parametrize("party", [1, 2])
+def test_a_party_of_one_or_two_is_all_adults(party):
+    check = av.availability_for("free 15 to 17 Dec?", snapshot=ROOMS, config=ON,
+                                llm=_stay_15_to_17(party_size=party), today=TODAY)
+    assert check.needs == () and check.adults == party and not check.children
+
+
+def test_three_adults_get_the_extra_bed_and_a_child_does_not():
+    three = av.availability_for("all adults, Room 1", snapshot=ROOMS, config=ON,
+                                llm=_stay_15_to_17(party_size=3, adults=3, rooms=["Room 1"]),
+                                today=TODAY)
+    assert three.needs == () and three.choice.status == "quoted"
+    assert three.choice.rooms[0].extra_beds == 1
+    family = av.availability_for("2 adults and a child, Room 1", snapshot=ROOMS, config=ON,
+                                 llm=_stay_15_to_17(adults=2, children=1, rooms=["Room 1"]),
+                                 today=TODAY)
+    assert family.needs == () and family.choice.rooms[0].extra_beds == 0
+    assert three.choice.total - family.choice.total >= 2 * 500 - 50  # 2 nights, rounded
+
+
+def test_a_newer_party_wins_over_the_summary():
+    customer = {"party": {"adults": 2}}
+    check = av.availability_for("now we are 4 adults for the room", snapshot=ROOMS, config=ON,
+                                llm=_stay_15_to_17(adults=4), customer=customer, today=TODAY)
+    assert (check.party_size, check.adults) == (4, 4)
+
+
+def test_dates_needed_with_a_known_party_does_not_ask_for_people():
+    llm = ExtractLLM({"about_availability": True, "check_in": None, "year_stated": True})
+    check = av.availability_for("Any rooms?", snapshot=ROOMS, config=ON, llm=llm,
+                                customer={"party": {"adults": 2}}, today=TODAY)
+    block = av.availability_block(check)
+    assert check.status == "dates_needed" and "Party: 2 adults" in block
+    assert "never ask how many people again" in block and '"How many people?"' not in block
+
+
+def test_party_count_reads_the_summary():
+    from wizbot_admin.customer_summary import CustomerSummary
+
+    def count(party):
+        return CustomerSummary.coerce({"party": party}).party_count()
+
+    assert count({"adults": 2, "children": 1}) == (3, 2, 1)
+    assert count({"notes": "3 people"}) == (3, None, None)
+    assert count({"notes": "travelling with a dog"}) == (None, None, None)
+
+
+def test_no_prompt_says_lovely():
+    from pathlib import Path
+
+    ai = Path(av.__file__).parent / "ai"
+    for path in ai.rglob("*.yaml"):
+        text = path.read_text(encoding="utf-8")
+        assert "Lovely!" not in text and "reply: Lovely" not in text, path
+    assert not any("lovely" in w.lower() for w in av.NEED_WORDS.values())

@@ -44,6 +44,9 @@ system: |
      customer says "great, please add one"). Nothing the business said is a fact about the
      customer unless the customer confirms it.
   3. When the customer changes something ("actually there are 4 of us"), keep the newer value.
+     If they give only how many people in total ("we are 3", "3 of us"), leave party adults
+     and children null and set party notes to "3 people" (WIZ-74); fill adults and children
+     once they say them ("all adults", "2 adults and a child").
      Otherwise keep every useful value from the previous record.
   4. special_requests and other_details are the complete current lists: copy every item from
      the previous record that is still a useful fact, add new ones, and leave out any item that
