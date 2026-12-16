@@ -11,25 +11,20 @@ Purpose:
     It is hidden when CUSTOMER_STAGES_ENABLED is false. Only the admin (here) and the API's
     date job change a stage; nothing the customer writes does.
 
-    The Customer summary section (WIZ-38) shows what the customer has told the business
-    (name, travelling from, stay as mentioned, party, special requests, other facts), how
-    old the summary is and how many messages came in since. Refresh summary loads the
-    messages since the summary was made, runs the "summarise" model (customer_summary) and
-    stores the result (PUT /v1/contacts/{id}/summary); Edit sends the changed fields (PATCH,
-    they become admin-edited so a refresh never overwrites them); Clear deletes it. Hidden
-    when CUSTOMER_SUMMARY_ENABLED is false. Auto-replies (WIZ-40) also refresh it in the
-    background after each sent reply, when due.
+    The Guest details section (WIZ-75, routers/guest_details.py) is the panel's main block
+    (WIZ-76): every detail stored against the chat that each WhatsApp reply's prompt gets
+    (name, dates, party, selected rooms, special requests), "Not given yet" where unknown,
+    when they last changed, with Edit and Clear.
 
-    The Guest details section (WIZ-75, routers/guest_details.py) shows the details stored
-    against the chat that every WhatsApp reply's prompt gets (name, dates, party, selected
-    rooms, special requests), with Edit and Clear.
+    The customer summary (WIZ-38/44) is not on the panel (WIZ-76, Naveen 2026-12-16): it
+    still feeds the <customer> block of replies and auto-replies refresh it in the background
+    (routers/internal.py), but the admin no longer sees, refreshes, edits or clears it here.
 
     Auto-replies (WIZ-40): an On/Off switch at the top of the chats list turns WhatsApp
     auto-replies on or off for the whole business (PUT /v1/auto-replies; new businesses start
     off, and AUTO_REPLY_ENABLED=false in services/api overrides it), and the details panel has
     "Pause auto-replies for this chat" above Stage. Bot replies carry an "Auto-reply" tag and
-    customer messages that weren't answered say why. After each sent reply services/api asks
-    the admin to refresh the summary (routers/internal.py), with the same flow as Refresh.
+    customer messages that weren't answered say why.
 
     Welcome line (WIZ-42): under the switch, "Welcome message" opens a form for the line that
     starts the first auto-reply to a new enquirer (wizbot_admin.greeting). It is stored on the
@@ -46,11 +41,8 @@ Contents:
     /chats/{conversation_id}/_older, POST /chats/auto-replies, POST /chats/greeting (WIZ-42),
     POST /chats/{conversation_id}/
     auto-reply, POST /chats/{conversation_id}/stage, and POST
-    /chats/{conversation_id}/summary/refresh, /summary (edit) and /summary/clear, and POST
     /chats/{conversation_id}/ai-history (WIZ-43: clear or restore what the AI sees).
     parse_stage_form(form): the Stage form's values, checked.
-    parse_summary_form(form, current): the summary Edit form's changed fields, checked.
-    new_message_count(messages, through_id): inbound messages since the summary.
     chats_view(request, user, conversation_id, q): build the full three-panel page.
 """
 
@@ -66,16 +58,7 @@ from starlette.background import BackgroundTask
 
 from sqlalchemy import select
 
-from ..ai.call_log import llm_call_context
 from ..conversations import ConversationNotFound, ConversationsUnavailable, MediaNotReady
-from ..customer_summary import (
-    FIELD_LABELS,
-    MAX_ITEMS,
-    MAX_TEXT,
-    CustomerSummary,
-    SummaryConfig,
-    refresh_customer_summary,
-)
 from ..deps import current_user
 from ..greeting import MAX_GREETING_CHARS, business_greeting, clean_greeting
 from ..models import AdminUser, Business
@@ -95,16 +78,6 @@ AVAILABILITY_LABELS = {
     "none_free": "Nothing free",
     "unconfirmed": "Couldn't check (calendar data out of date)",
     "dates_needed": "Asked for dates",
-}
-# Most new messages one Refresh summary reads (the newest ones).
-SUMMARY_MAX_NEW_MESSAGES = 200
-# What the panel says after a summary action (?summary=<key>).
-SUMMARY_NOTICES = {
-    "updated": "Summary updated.",
-    "current": "No new messages from the customer since the last summary.",
-    "saved": "Summary saved.",
-    "cleared": "Summary cleared.",
-    "failed": "That didn't work, and the summary is unchanged. Try again in a minute.",
 }
 
 
@@ -323,9 +296,6 @@ def chats_view(
         "messages": None,
         "stages_enabled": stages_on,
         "stage_saved": request.query_params.get("stage") == "saved",
-        "summary_enabled": bool(request.app.state.settings.customer_summary_enabled),
-        "summary_notice": SUMMARY_NOTICES.get(request.query_params.get("summary") or ""),
-        "summary_labels": FIELD_LABELS,
         "guest_notice": GUEST_NOTICES.get(request.query_params.get("guest") or ""),
         "availability_enabled": bool(request.app.state.settings.availability_enabled),
         "availability_labels": AVAILABILITY_LABELS,
@@ -368,8 +338,6 @@ def chats_view(
         ctx.update(_stage_context(request, user, api_business, contact_id))
     if contact_id:
         ctx.update(guest_context(request, api_business, contact_id))  # WIZ-75
-    if ctx["summary_enabled"] and contact_id:
-        ctx.update(_summary_context(request, api_business, contact_id, ctx["messages"]))
     if ctx["availability_enabled"] and contact_id:
         ctx.update(_availability_context(request, api_business, contact_id))
     return _chats_render(request, status_code, **ctx)
@@ -519,36 +487,6 @@ def _stage_context(request: Request, user: AdminUser, api_business: str, contact
     return {"stage": stage, "stage_events": events, "stage_admins": admins}
 
 
-# ----- Customer summary (WIZ-38) -----
-
-
-def new_message_count(messages, through_id: str | None) -> tuple[int, bool]:
-    """Inbound messages in the loaded page after `through_id`, and whether there may be more
-    than that (the page doesn't reach back to the summary)."""
-    items = list(getattr(messages, "items", None) or [])
-    ids = [m.get("id") for m in items]
-    if through_id and through_id in ids:
-        after = items[ids.index(through_id) + 1 :]
-        more = False
-    else:
-        after = items
-        more = bool(getattr(messages, "next_cursor", None))
-    return sum(1 for m in after if m.get("direction") == "inbound"), more
-
-
-def _summary_context(request: Request, api_business: str, contact_id: str, messages) -> dict:
-    """The Customer summary section's data: the summary and how many messages came since."""
-    try:
-        stored = request.app.state.conversations.summary(api_business, contact_id)
-    except (ConversationNotFound, ConversationsUnavailable):
-        log.exception("summary API unavailable")
-        return {"summary_unavailable": True}
-    summary = CustomerSummary.from_api(stored) if stored else None
-    through = summary.summarised_through_message_id if summary else None
-    count, more = new_message_count(messages, through)
-    return {"summary": summary, "summary_new": count, "summary_new_more": more}
-
-
 def _availability_context(request: Request, api_business: str, contact_id: str) -> dict:
     """The Availability section's data: the contact's last check (WIZ-47), or None."""
     try:
@@ -557,157 +495,3 @@ def _availability_context(request: Request, api_business: str, contact_id: str) 
         log.exception("availability check API unavailable")
         return {"availability_unavailable": True}
     return {"availability_check": check}
-
-
-def _conversation_contact(request: Request, user: AdminUser, conversation_id: str):
-    """(api business, contact id) for a summary action, or an error response."""
-    api_business = _api_business(request, user)
-    if api_business is None or not request.app.state.settings.customer_summary_enabled:
-        return None, HTMLResponse("Not found.", status_code=404)
-    try:
-        conversation = request.app.state.conversations.conversation(api_business, conversation_id)
-    except ConversationNotFound:
-        return None, HTMLResponse("Conversation not found.", status_code=404)
-    except ConversationsUnavailable:
-        log.exception("conversations API unavailable conversation_id=%s", conversation_id)
-        return None, HTMLResponse("Chats are unavailable right now.", status_code=503)
-    return (api_business, conversation["contact"]["id"]), None
-
-
-def _back(conversation_id: str, notice: str) -> RedirectResponse:
-    return RedirectResponse(
-        f"/chats/{conversation_id}?summary={notice}#details", status_code=303
-    )
-
-
-@router.post("/chats/{conversation_id}/summary/refresh", response_class=HTMLResponse)
-def chat_summary_refresh(
-    request: Request, conversation_id: str, user: AdminUser = Depends(current_user)
-):
-    """Update the summary with the messages since it was made, then show the chat again."""
-    target, error = _conversation_contact(request, user, conversation_id)
-    if error:
-        return error
-    api_business, contact_id = target
-    context = llm_call_context(
-        business_id=user.business_id,
-        source="summary",
-        admin_user_id=user.id,
-        conversation_id=conversation_id,
-        contact_id=contact_id,
-    )
-    with context:
-        notice = refresh_customer_summary(
-            request.app.state.conversations,
-            request.app.state.models,
-            api_business,
-            conversation_id,
-            contact_id,
-            config=SummaryConfig.from_settings(request.app.state.settings),
-            max_messages=SUMMARY_MAX_NEW_MESSAGES,
-        )
-    return _back(conversation_id, notice)
-
-
-class SummaryFormError(ValueError):
-    """A summary Edit form value the admin needs to fix."""
-
-
-def _text(form, name: str) -> str | None:
-    value = " ".join(str(form.get(name) or "").split())
-    if len(value) > MAX_TEXT:
-        raise SummaryFormError(f"Keep each entry under {MAX_TEXT} characters.")
-    return value or None
-
-
-def _count(form, name: str, label: str) -> int | None:
-    raw = str(form.get(name) or "").strip()
-    if not raw:
-        return None
-    if not raw.isdigit() or int(raw) > 366:
-        raise SummaryFormError(f"Enter {label} as a whole number.")
-    return int(raw)
-
-
-def _lines(form, name: str) -> list[str]:
-    items = [" ".join(line.split()) for line in str(form.get(name) or "").splitlines()]
-    items = [i for i in items if i]
-    if len(items) > MAX_ITEMS:
-        raise SummaryFormError(f"Keep each list to {MAX_ITEMS} lines.")
-    if any(len(i) > MAX_TEXT for i in items):
-        raise SummaryFormError(f"Keep each entry under {MAX_TEXT} characters.")
-    return items
-
-
-def parse_summary_form(form, current: CustomerSummary | None) -> dict:
-    """The fields the Edit form changed, as PATCH values (None clears a field).
-
-    Only changed fields are sent, so only those are marked admin-edited. Raises
-    SummaryFormError for a value over the size caps or a count that isn't a number.
-    """
-    values = {
-        "name": _text(form, "name"),
-        "looking_for": _text(form, "looking_for"),
-        "address": _text(form, "address"),
-        "travelling_from": _text(form, "travelling_from"),
-        "stay": {
-            "check_in": _text(form, "stay_check_in"),
-            "check_out": _text(form, "stay_check_out"),
-            "nights": _count(form, "stay_nights", "nights"),
-        },
-        "party": {
-            "adults": _count(form, "party_adults", "adults"),
-            "children": _count(form, "party_children", "children"),
-            "notes": _text(form, "party_notes"),
-        },
-        "special_requests": _lines(form, "special_requests"),
-        "other_details": _lines(form, "other_details"),
-    }
-    edited = CustomerSummary.model_validate(values).data()
-    before = (current or CustomerSummary()).data()
-    return {k: edited[k] for k in values if edited[k] != before[k]}
-
-
-@router.post("/chats/{conversation_id}/summary", response_class=HTMLResponse)
-async def chat_summary_edit(
-    request: Request, conversation_id: str, user: AdminUser = Depends(current_user)
-):
-    """Save the admin's corrections to the summary, then show the chat again."""
-    target, error = _conversation_contact(request, user, conversation_id)
-    if error:
-        return error
-    api_business, contact_id = target
-    conversations = request.app.state.conversations
-    form = await request.form()
-    try:
-        stored = conversations.summary(api_business, contact_id)
-        current = CustomerSummary.from_api(stored) if stored else None
-        changes = parse_summary_form(form, current)
-        if changes:
-            conversations.patch_summary(api_business, contact_id, changes)
-    except SummaryFormError as e:
-        return chats_view(
-            request, user, conversation_id, "", status_code=422, summary_error=str(e),
-            summary_editing=True,
-        )
-    except (ConversationNotFound, ConversationsUnavailable):
-        log.exception("summary edit: API unavailable conversation_id=%s", conversation_id)
-        return _back(conversation_id, "failed")
-    return _back(conversation_id, "saved")
-
-
-@router.post("/chats/{conversation_id}/summary/clear", response_class=HTMLResponse)
-def chat_summary_clear(
-    request: Request, conversation_id: str, user: AdminUser = Depends(current_user)
-):
-    """Delete the summary, then show the chat again."""
-    target, error = _conversation_contact(request, user, conversation_id)
-    if error:
-        return error
-    api_business, contact_id = target
-    try:
-        request.app.state.conversations.delete_summary(api_business, contact_id)
-    except (ConversationNotFound, ConversationsUnavailable):
-        log.exception("summary clear: API unavailable conversation_id=%s", conversation_id)
-        return _back(conversation_id, "failed")
-    return _back(conversation_id, "cleared")

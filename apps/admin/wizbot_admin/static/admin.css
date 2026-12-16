@@ -336,10 +336,12 @@ main.page-chats { max-width: 1600px; padding: 0 16px 16px; }
 .ask-stage select { max-width: 320px; }
 @media (max-width: 420px) { .stage-date-row { grid-template-columns: 1fr; } }
 
-/* Customer summary (WIZ-38): the section after Stage in the details panel. */
-.summary-facts dt:first-child { margin-top: 0; }
-.summary-facts dt { display: flex; align-items: center; gap: 6px; }
-.summary-list { margin: 0; padding-left: 18px; }
+/* Guest details (WIZ-75/76), the panel's main block, and the shared panel-section bits
+   (notice, meta line, actions and Edit forms) that Guest details, AI history and the
+   Availability page use. */
+.guest-facts dt:first-child { margin-top: 0; }
+.guest-facts dt { display: flex; align-items: center; gap: 6px; }
+.guest-facts dd.guest-missing { font-style: italic; }
 .chip-edited { padding: 0 6px; font-size: 11px; color: var(--chip-pending-fg); background: var(--chip-pending-bg); }
 .summary-empty, .summary-meta, .summary-notice { margin: 0; font-size: 14px; }
 .summary-meta:empty { display: none; }

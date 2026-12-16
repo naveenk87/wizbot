@@ -7,8 +7,8 @@ Purpose:
     unavailable model, applies the size caps and treats customer text as data (tags defused);
     the answer prompt gets a <customer> block only when a summary is passed, with 4 history
     turns instead of 10, never in the retrieval query, within its token budget, and only the
-    flag is logged; the Chats panel shows the summary (empty fields hidden), "No summary yet",
-    "edited" markers, Refresh, Edit and Clear, and another business can't see it.
+    flag is logged. Since WIZ-76 the Chats panel no longer shows the summary, and its panel
+    actions (Refresh, Edit, Clear) are gone.
 
 How it is used:
     Runs with the rest of the admin tests (`pytest` in apps/admin).
@@ -31,7 +31,6 @@ from fastapi.testclient import TestClient
 from tests.conftest import make_settings
 from tests.fake_conversations_api import FakeConversationsApi
 from tests.test_answering import FakeLLM, add_item, app_db, ask, chunk, pipeline  # noqa: F401
-from tests.test_ask import use_llm
 from tests.test_chats import sign_up
 from wizbot_admin import answering as ans
 from wizbot_admin import customer_summary as cs
@@ -347,12 +346,6 @@ def chats(api):
         yield c
 
 
-def section(page: str) -> str:
-    """Only the Customer summary section's HTML."""
-    start = page.index("data-summary-section")
-    return page[start:page.index("</section>", start)]
-
-
 def priya(api, business="default"):
     """The acceptance conversation in the fake API; returns the conversation id."""
     cid = api.add_contact(business, "447700900123", "P")
@@ -362,119 +355,21 @@ def priya(api, business="default"):
 
 
 class TestChatsPanel:
-    """The Customer summary section, Refresh, Edit and Clear."""
+    """WIZ-76: the summary is off the Chats panel; it still feeds replies."""
 
-    def test_no_summary_yet(self, chats, api):
-        cid = priya(api)
-        html = section(chats.get(f"/chats/{cid}").text)
-        assert "No summary yet." in html and "Refresh summary" in html
-        assert "4 new messages since" in html
-        assert "Clear summary" not in html
-
-    def test_acceptance_refresh_fills_the_panel(self, chats, api):
-        cid = priya(api)
-        llm = FakeLLM(PRIYA_JSON)
-        use_llm(chats.app, llm)
-        resp = chats.post(f"/chats/{cid}/summary/refresh")
-        assert resp.status_code == 303
-        assert resp.headers["location"] == f"/chats/{cid}?summary=updated#details"
-        stored = api.summaries[api.contact_id(cid)]
-        assert stored["summarised_through_message_id"] == api.messages[cid][-1]["id"]
-        assert stored["data"]["name"] == "Priya" and stored["model"] == "fake-llm"
-        html = section(chats.get(resp.headers["location"]).text)
-        assert "Summary updated." in html
-        for text in ("Priya", "Manchester", "12 March to 15 March (3 nights)",
-                     "2 adults, 1 child (6 year old)", "late check-in ~10pm",
-                     "Stay (as mentioned)", "No new messages since"):
-            assert text in html
-        facts = html[html.index("summary-facts"):html.index("</dl>")]
-        assert 'data-field="address"' not in facts and 'data-field="other_details"' not in facts
-
-    def test_refresh_reads_only_new_messages(self, chats, api):
-        cid = priya(api)
-        api.set_summary(api.contact_id(cid), PRIYA, through=api.messages[cid][-1]["id"])
-        api.add_message(cid, "Actually 4 of us")
-        llm = FakeLLM(json.dumps({"party": {"adults": 4}}))
-        use_llm(chats.app, llm)
-        assert "1 new message since" in section(chats.get(f"/chats/{cid}").text)
-        chats.post(f"/chats/{cid}/summary/refresh")
-        prompt = human_of(llm.calls[0])
-        assert "Actually 4 of us" in prompt and "coming from Manchester" not in prompt
-        assert api.summaries[api.contact_id(cid)]["data"]["party"]["adults"] == 4
-
-    def test_refresh_with_nothing_new(self, chats, api):
-        cid = priya(api)
-        api.set_summary(api.contact_id(cid), PRIYA, through=api.messages[cid][-1]["id"])
-        llm = FakeLLM()
-        use_llm(chats.app, llm)
-        resp = chats.post(f"/chats/{cid}/summary/refresh")
-        assert resp.headers["location"].endswith("summary=current#details") and llm.calls == []
-
-    def test_refresh_failure_keeps_the_summary(self, chats, api):
-        cid = priya(api)
-        api.set_summary(api.contact_id(cid), {"name": "Ana"})
-        use_llm(chats.app, FakeLLM("not json"))
-        resp = chats.post(f"/chats/{cid}/summary/refresh")
-        assert resp.headers["location"].endswith("summary=failed#details")
-        assert api.summaries[api.contact_id(cid)]["data"]["name"] == "Ana"
-        assert "summary is unchanged" in section(chats.get(resp.headers["location"]).text)
-
-    def test_edit_marks_fields_and_survives_a_refresh(self, chats, api):
-        cid = priya(api)
-        contact = api.contact_id(cid)
-        api.set_summary(contact, PRIYA)
-        form = {"name": "Priya Shah", "travelling_from": "Manchester", "stay_check_in": "12 March",
-                "stay_check_out": "15 March", "stay_nights": "3", "party_adults": "2",
-                "party_children": "1", "party_notes": "6 year old",
-                "special_requests": "late check-in ~10pm\ncot", "other_details": ""}
-        resp = chats.post(f"/chats/{cid}/summary", data=form)
-        assert resp.headers["location"].endswith("summary=saved#details")
-        assert api.summaries[contact]["admin_edited_fields"] == ["name", "special_requests"]
-        html = section(chats.get(f"/chats/{cid}").text)
-        assert html.count(">edited</span>") == 2
-        use_llm(chats.app, FakeLLM(json.dumps({**PRIYA, "name": "Bob"})))
-        api.add_message(cid, "Thanks!")
-        chats.post(f"/chats/{cid}/summary/refresh")
-        assert api.summaries[contact]["data"]["name"] == "Priya Shah"
-        assert api.summaries[contact]["data"]["special_requests"] == ["late check-in ~10pm", "cot"]
-
-    def test_edit_rejects_bad_values(self, chats, api):
-        cid = priya(api)
-        resp = chats.post(f"/chats/{cid}/summary", data={"party_adults": "two"})
-        assert resp.status_code == 422 and "whole number" in resp.text
-        resp = chats.post(f"/chats/{cid}/summary", data={"name": "x" * 201})
-        assert resp.status_code == 422 and "under 200 characters" in resp.text
-        assert api.summaries == {}
-
-    def test_clear_removes_it(self, chats, api):
+    def test_no_summary_section_on_the_panel(self, chats, api):
         cid = priya(api)
         api.set_summary(api.contact_id(cid), PRIYA)
-        resp = chats.post(f"/chats/{cid}/summary/clear")
-        assert resp.headers["location"].endswith("summary=cleared#details")
-        assert api.summaries == {}
-        assert "No summary yet." in section(chats.get(f"/chats/{cid}").text)
+        page = chats.get(f"/chats/{cid}").text
+        assert "data-summary-section" not in page and "Customer summary" not in page
+        assert "Refresh summary" not in page and "data-guest-section" in page
 
-    def test_another_business_cannot_see_or_change_it(self, chats, api):
-        cid = priya(api, business="rival")
+    def test_the_panel_summary_actions_are_gone(self, chats, api):
+        cid = priya(api)
         api.set_summary(api.contact_id(cid), PRIYA)
-        assert chats.get(f"/chats/{cid}").status_code == 404
         for path in ("summary/refresh", "summary", "summary/clear"):
             assert chats.post(f"/chats/{cid}/{path}").status_code == 404
         assert api.summaries[api.contact_id(cid)]["data"]["name"] == "Priya"
-
-    def test_unavailable_api_is_friendly(self, chats, api):
-        cid = priya(api)
-        api.fail_summary = True
-        html = section(chats.get(f"/chats/{cid}").text)
-        assert "summary isn't available right now" in html
-
-    def test_disabled_hides_the_section_and_the_actions(self, api):
-        with TestClient(create_app(make_settings(customer_summary_enabled=False),
-                                   conversations=api.client()), follow_redirects=False) as c:
-            sign_up(c)
-            cid = priya(api)
-            assert "data-summary-section" not in c.get(f"/chats/{cid}").text
-            assert c.post(f"/chats/{cid}/summary/refresh").status_code == 404
 
 
 # ----- WIZ-44: only useful facts, no message recap -----

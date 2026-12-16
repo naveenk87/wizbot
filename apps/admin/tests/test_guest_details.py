@@ -17,6 +17,7 @@ How it is used:
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 import pytest
@@ -392,15 +393,44 @@ def chat(api, business="default"):
     return cid
 
 
+ALL_LABELS = ["Name", "Check-in date", "Nights", "Check-out date", "Adults", "Children",
+              "People", "Selected rooms", "Special requests"]
+
+
+def facts(html: str) -> dict[str, str]:
+    """The panel's label -> shown value, in order (chips and tags stripped)."""
+    dl = html[html.index("guest-facts"):html.index("</dl>")]
+    pairs = re.findall(r"<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>", dl, re.S)
+    return {re.sub(r"<[^>]+>|\s*edited\s*", "", dt).strip(): dd.strip() for dt, dd in pairs}
+
+
+def test_the_panel_shows_every_field_even_before_any_details(chats, api):
+    """WIZ-76: all nine fields, always, "Not given yet" where unknown."""
+    cid = chat(api)
+    html = section(chats.get(f"/chats/{cid}").text)
+    shown = facts(html)
+    assert list(shown) == ALL_LABELS
+    assert set(shown.values()) == {"Not given yet"}
+    assert "Replies fill these from the guest's messages." in html
+    assert "Clear guest details" not in html
+
+
 def test_the_panel_shows_the_stored_details(chats, api):
     cid = chat(api)
-    assert "No details yet." in section(chats.get(f"/chats/{cid}").text)
     api.set_guest_details(api.contact_id(cid), {"name": "Ana", "check_in": "2026-12-12",
-                                                "adults": 2}, edited=["adults"])
+                                                "adults": 2, "selected_rooms": ["Room 1"],
+                                                "special_requests": ["cot", "late check-in"]},
+                          edited=["adults"])
     html = section(chats.get(f"/chats/{cid}").text)
-    assert "Sat 12 Dec 2026" in html and ">Ana<" in html
-    assert html.count("chip-edited") == 1
-    assert gd.NOT_GIVEN not in html.split("<details")[0]
+    shown = facts(html)
+    assert list(shown) == ALL_LABELS
+    assert shown["Name"] == "Ana" and shown["Check-in date"] == "Sat 12 Dec 2026"
+    assert shown["Adults"] == "2" and shown["Selected rooms"] == "Room 1"
+    assert shown["Special requests"] == "cot; late check-in"
+    for label in ("Nights", "Check-out date", "Children", "People"):
+        assert shown[label] == "Not given yet"
+    assert html.count("chip-edited") == 1 and 'data-field="adults"' in html
+    assert "Last updated" in html and "Clear guest details" in html
 
 
 def test_edit_patches_only_changed_fields_and_marks_them(chats, api):
@@ -447,3 +477,13 @@ def test_an_unavailable_api_is_friendly(chats, api):
     cid = chat(api)
     api.fail_guest_details = True
     assert "guest details aren't available" in section(chats.get(f"/chats/{cid}").text)
+
+
+def test_from_api_reads_updated_at_and_survives_a_bad_one():
+    body = {"data": {"name": "Ana"}, "admin_edited_fields": [],
+            "updated_at": "2026-12-16T19:00:00Z"}
+    details = gd.GuestDetails.from_api(body)
+    assert details.updated_at.isoformat() == "2026-12-16T19:00:00+00:00"
+    assert "updated_at" not in details.data()
+    junk = gd.GuestDetails.from_api({**body, "updated_at": "yesterday"})
+    assert junk.name == "Ana" and junk.updated_at is None

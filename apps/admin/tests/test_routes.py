@@ -11,8 +11,8 @@ How it is used:
 Contents:
     EXPECTED_ROUTES: (path, methods, name) in registration order, captured from main before WIZ-30,
     plus routes added on purpose since (the Knowledge page, WIZ-6; POST /theme, WIZ-31; the Ask page, WIZ-34;
-    the Chats Stage form, WIZ-39; the Chats summary actions, WIZ-38; the auto-reply switch,
-    pause and internal endpoints, WIZ-40; the LLM call log, WIZ-41; Resend on an LLM call, WIZ-66).
+    the Chats Stage form, WIZ-39; the Chats summary actions, WIZ-38, gone since WIZ-76;
+    the auto-reply switch, pause and internal endpoints, WIZ-40; the LLM call log, WIZ-41; Resend on an LLM call, WIZ-66).
     test_route_list_unchanged, test_chats_static_paths_match_before_conversation_id,
     test_main_has_no_route_handlers.
 """
@@ -40,9 +40,6 @@ EXPECTED_ROUTES = [
     ("/chats/{conversation_id}/auto-reply", ("POST",), "chat_auto_reply_submit"),  # WIZ-40
     ("/chats/{conversation_id}/ai-history", ("POST",), "chat_ai_history_submit"),  # WIZ-43
     ("/chats/{conversation_id}/stage", ("POST",), "chat_stage_submit"),  # WIZ-39
-    ("/chats/{conversation_id}/summary/refresh", ("POST",), "chat_summary_refresh"),  # WIZ-38
-    ("/chats/{conversation_id}/summary", ("POST",), "chat_summary_edit"),
-    ("/chats/{conversation_id}/summary/clear", ("POST",), "chat_summary_clear"),
     ("/chats/{conversation_id}/guest-details", ("POST",), "chat_guest_details_edit"),  # WIZ-75
     ("/chats/{conversation_id}/guest-details/clear", ("POST",), "chat_guest_details_clear"),
     ("/webhook-log", ("GET",), "webhook_log_page"),

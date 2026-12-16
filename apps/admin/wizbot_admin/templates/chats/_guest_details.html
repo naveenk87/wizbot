@@ -1,7 +1,8 @@
-{#- The Guest details section of the details panel (WIZ-75): the details stored against the chat
-    that every WhatsApp reply's prompt gets (name, dates, party, selected rooms, special
-    requests). Auto-replies fill them from the guest's messages; a field an admin corrected
-    shows "edited" and replies never overwrite it. Edit sends the changed fields (POST
+{#- The Guest details section of the details panel (WIZ-75, WIZ-76): the details stored against
+    the chat that every WhatsApp reply's prompt gets. It is the panel's main block: every field,
+    always, in the prompt's order, "Not given yet" where nothing is known, and when they last
+    changed. Auto-replies fill them from the guest's messages; a field an admin corrected shows
+    "edited" and replies never overwrite it. Edit sends the changed fields (POST
     /chats/{id}/guest-details); Clear deletes them (POST .../guest-details/clear). -#}
 {%- set g = guest -%}
 {%- macro edited(name) -%}
@@ -13,18 +14,20 @@
   <p class="alert" role="alert">The guest details aren't available right now.</p>
   {% else %}
   {% if guest_notice %}<p class="summary-notice" role="status">{{ guest_notice }}</p>{% endif %}
-  {% if g and not g.is_blank() %}
   <dl class="details-facts guest-facts">
     {%- for label, value in guest_lines(g) %}
-    {%- if value != not_given %}
-    <dt data-field="{{ label }}">{{ label }}{{ edited(guest_field_for[label]) }}</dt>
+    <dt data-field="{{ guest_field_for[label] }}">{{ label }}{{ edited(guest_field_for[label]) }}</dt>
+    {%- if value == not_given %}
+    <dd class="muted guest-missing">Not given yet</dd>
+    {%- else %}
     <dd>{{ value }}</dd>
     {%- endif %}
     {%- endfor %}
   </dl>
-  {% else %}
-  <p class="muted summary-empty">No details yet. Replies fill them from the guest's messages.</p>
-  {% endif %}
+  <p class="muted summary-meta guest-meta">
+    {%- if g and g.updated_at %}Last updated <span title="{{ g.updated_at | short_time }} UTC">{{ g.updated_at | ago }}</span>
+    {%- else %}Replies fill these from the guest's messages.{% endif -%}
+  </p>
   {% if g %}
   <div class="summary-actions">
     <form method="post" action="/chats/{{ conversation.id }}/guest-details/clear" data-guest-clear>
