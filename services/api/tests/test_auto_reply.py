@@ -19,7 +19,7 @@ Contents:
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -41,11 +41,12 @@ from app.models import (
     StageSource,
     StoredMessageType,
 )
+from app.schemas.guest_details import GuestDetailsRead
 from app.schemas.whatsapp_webhook import WebhookPayload
 from app.services.admin_client import AdminAnswer
 from app.services.auto_reply import AutoReplyConfig, ReplyWorker, UnavailableSender
 from app.services.chat_history import HistoryClearer
-from app.services.customer_summaries import SummaryStore
+from app.services.guest_details import GuestDetailsStore
 from app.services.message_store import MessageStore
 from app.services.whatsapp_webhook import Business, SettingsBusinessResolver, route_payload
 from tests.conftest import make_settings
@@ -879,40 +880,53 @@ async def test_the_admin_client_reads_the_welcome_sentence():
     assert (answer.status, answer.greeting) == ("no_answer", "Welcome to X.")
 
 
-async def test_guest_details_are_merged_into_the_summary_before_sending(sessionmaker):
-    # WIZ-75: the dates, party and rooms the admin read are kept in the customer summary at
-    # once, so the next reply's Guest details section has them; admin edits stay locked.
-    conversation, _, _ = await chat(sessionmaker, [Msg(0, "Room 2 for 12-14 Dec, 2 adults")])
+async def test_guest_details_are_sent_and_recorded_before_sending(sessionmaker):
+    # WIZ-75: the body carries the stored details; what the admin read is stored against the
+    # chat before the reply goes, latest wins, admin edits locked.
+    conversation, [message], _ = await chat(
+        sessionmaker, [Msg(0, "I'm Priya, Room 2 for 12-14 Dec, 2 adults, a cot please")]
+    )
     async with sessionmaker() as session:
-        store = SummaryStore(session, "shop")
-        await store.patch(conversation.contact_id, {"name": "Priya"})
-        await store.patch(conversation.contact_id, {"party": {"adults": 4}})
+        store = GuestDetailsStore(session, "shop")
+        await store.record(conversation.contact_id, GuestDetailsRead(name="P", adults=4))
+        await store.patch(conversation.contact_id, {"adults": 4})
     details = {
+        "name": "Priya",
         "check_in": "2026-12-12",
         "check_out": "2026-12-14",
         "nights": 2,
         "adults": 2,
         "children": 0,
         "selected_rooms": ["Room 2"],
+        "special_requests": ["cot"],
     }
     answer = AdminAnswer(status="answered", reply_text="Room 2 is free.", guest_details=details)
-    worker, _, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
+    worker, admin, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
 
     assert await worker.run_once() == 1
 
+    [body] = admin.bodies
+    assert body["guest_details"]["data"]["name"] == "P"
+    assert body["guest_details"]["admin_edited_fields"] == ["adults"]
     assert [r.text for r in sender.sent] == ["Room 2 is free."]
     async with sessionmaker() as session:
-        row = await SummaryStore(session, "shop").get(conversation.contact_id)
-    assert row.data["stay"] == {
-        "check_in": "Sat 12 Dec 2026",
-        "check_out": "Mon 14 Dec 2026",
-        "nights": 2,
-        "check_in_date": "2026-12-12",
-        "check_out_date": "2026-12-14",
-    }
-    assert row.data["party"]["adults"] == 4  # an admin set it: never overwritten
-    assert row.data["selected_rooms"] == ["Room 2"] and row.data["name"] == "Priya"
-    assert row.admin_edited_fields == ["name", "party"]
+        row = await GuestDetailsStore(session, "shop").get(conversation.contact_id)
+    assert (row.name, row.check_in, row.nights, row.adults, row.children) == (
+        "Priya",
+        date(2026, 12, 12),
+        2,
+        4,
+        0,
+    )
+    assert (row.selected_rooms, row.special_requests) == (["Room 2"], ["cot"])
+    assert row.updated_through_message_id == message.id
+
+
+async def test_a_new_contact_sends_no_guest_details(sessionmaker):
+    await chat(sessionmaker, [Msg(0, "Hi")])
+    worker, admin, _, _ = worker_for(sessionmaker, 3, CONFIG, ANSWERED)
+    assert await worker.run_once() == 1
+    assert admin.bodies[0]["guest_details"] is None
 
 
 async def test_bad_guest_details_never_stop_the_reply(sessionmaker):

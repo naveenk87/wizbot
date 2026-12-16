@@ -9,10 +9,10 @@ How it is used:
     main.create_app includes every router in ROUTERS, in order.
 
 Contents:
-    ROUTERS: dashboard, auth pages, chats, webhook log, LLM call log (WIZ-41), knowledge, ask,
+    ROUTERS: dashboard, auth pages, chats, guest details (WIZ-75), webhook log, LLM call log (WIZ-41), knowledge, ask,
     availability (WIZ-47), internal (WIZ-40), auth JSON API, theme fallback.
-    ask, auth, availability, dashboard, chats, internal, knowledge, llm_log, theme, webhook_log:
-    the feature modules.
+    ask, auth, availability, dashboard, chats, guest_details, internal, knowledge, llm_log,
+    theme, webhook_log: the feature modules.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from . import (
     availability,
     chats,
     dashboard,
+    guest_details,
     internal,
     knowledge,
     llm_log,
@@ -36,6 +37,7 @@ ROUTERS = (
     auth.pages_router,
     dashboard.router,
     chats.router,
+    guest_details.router,  # WIZ-75: the Chats panel's Guest details actions
     webhook_log.router,
     llm_log.router,  # WIZ-41
     knowledge.router,  # WIZ-6

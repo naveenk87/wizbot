@@ -99,8 +99,10 @@ other media.</li>
 </ul>
 <p>We also keep a short summary of what you tell the business about yourself and your stay,
 such as the name you give, the dates you mention, who is coming and any special requests, so
-replies don't have to ask again. {summary_retention}, and you can ask for it to be deleted at
-any time.</p>
+replies don't have to ask again. We also keep the details of the stay you are asking about
+(your name, dates, who is coming, the rooms you chose and any special requests) so every
+reply uses the latest ones. {summary_retention} (the stay details go with it), and you can ask
+for both to be deleted at any time.</p>
 <p>We do not ask for passwords, payment card numbers or other sensitive details. Please don't
 send them in a chat.</p>
 
@@ -134,7 +136,8 @@ kept {llm_retention} for quality checks and troubleshooting.</p>
 <h2>Your choices and rights</h2>
 <p>You can delete your stored chat yourself: send the message <strong>RESET CHAT</strong> (in
 capitals) to the business. We then delete your messages, any photos or files you sent, the
-summary and your booking status, and reply to confirm; your next message starts a new chat.
+summary, your stay details and your booking status, and reply to confirm; your next message
+starts a new chat.
 Raw webhook deliveries and the copies kept from the AI model are not deleted by this, and are
 removed when their retention period above ends. The chat on your own phone is not changed.</p>
 <p>You can stop messaging the business at any time. You can ask for a copy of your information,

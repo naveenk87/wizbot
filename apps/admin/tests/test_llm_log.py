@@ -46,6 +46,7 @@ from wizbot_admin.ai import LLMError, load_registry
 from wizbot_admin.ai.call_log import capture, llm_call_context
 from wizbot_admin.ai.llm import LangChainChatModel, safe_params
 from wizbot_admin.config import parse_prices
+from wizbot_admin.ai.registry import ModelConfigError
 from wizbot_admin.db import make_engine
 from wizbot_admin.llm_log import (
     LLMCallRecorder,
@@ -113,6 +114,8 @@ class LCRegistry:
         return list(self.models)
 
     def llm(self, task):
+        if task not in self.models:  # like the real registry (WIZ-75 asks for "extract")
+            raise ModelConfigError(f"no model for {task}")
         return self.models[task]
 
     def close(self):
@@ -450,13 +453,17 @@ class TestCoverage:
         }
         resp = client.post("/internal/replies", json=body, headers=AUTH)
         assert resp.status_code == 200, resp.text
-        [row] = db_rows(client)
+        # WIZ-75: every reply is read once for guest details (the extract call) before answering.
+        extract, row = db_rows(client)
+        assert extract.source == "availability" and extract.conversation_id == conversation_id
         assert (row.source, row.model_task, row.stage) == ("auto_reply", "chat_reply", "booked")
         assert (row.conversation_id, row.contact_id) == (conversation_id, contact_id)
         assert row.business_id == client.business_id
         assert row.knowledge_question_id == resp.json()["question_id"]
         sent = json.dumps(full(client.app.state.session_factory, row.id).request_messages)
-        assert "Ana Quokka" in sent and "<customer>" in sent and "We arrive on the 12th" in sent
+        # The scripted extract read the name "Ana", which replaces the summary's name.
+        assert "<guest_details>" in sent and "Name: Ana" in sent and "Ana Quokka" not in sent
+        assert "We arrive on the 12th" in sent
 
     def test_post_reply_summary_refresh_row(self, client, api):
         cid = api.add_contact("default", "447700900001", "Ana")
@@ -499,7 +506,7 @@ class TestCoverage:
             )
             client.get("/llm-log")
             client.get(f"/llm-log/{db_rows(client)[0].id}")
-        assert len(db_rows(client)) == 2
+        assert len(db_rows(client)) == 3  # ask + the reply's extract and answer (WIZ-75)
         assert "zebra" not in caplog.text and "Quokka" not in caplog.text
 
 

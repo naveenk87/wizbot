@@ -20,6 +20,7 @@ from app.models.customer_stage import (
     StageSource,
 )
 from app.models.customer_summary import CustomerSummary
+from app.models.guest_details import GuestDetails
 from app.models.messaging import (
     MEDIA_MESSAGE_TYPES,
     Contact,
@@ -54,6 +55,7 @@ __all__ = [
     "CustomerStageKey",
     "CustomerSummary",
     "DeliveryStatus",
+    "GuestDetails",
     "Media",
     "MediaStatus",
     "Message",

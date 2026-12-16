@@ -43,6 +43,8 @@ EXPECTED_ROUTES = [
     ("/chats/{conversation_id}/summary/refresh", ("POST",), "chat_summary_refresh"),  # WIZ-38
     ("/chats/{conversation_id}/summary", ("POST",), "chat_summary_edit"),
     ("/chats/{conversation_id}/summary/clear", ("POST",), "chat_summary_clear"),
+    ("/chats/{conversation_id}/guest-details", ("POST",), "chat_guest_details_edit"),  # WIZ-75
+    ("/chats/{conversation_id}/guest-details/clear", ("POST",), "chat_guest_details_clear"),
     ("/webhook-log", ("GET",), "webhook_log_page"),
     ("/webhook-log/{event_id}", ("GET",), "webhook_event_page"),
     ("/api/webhook-events", ("GET",), "api_webhook_events"),

@@ -15,7 +15,8 @@ Contents:
     /v1/conversations/{id}, /v1/conversations/{id}/messages, /v1/media/{id} and its content,
     and the customer stage routes GET/PUT /v1/contacts/{id}/stage and .../stage/events
     (WIZ-39; contact.stage in conversation items), and GET/PUT/PATCH/DELETE
-    /v1/contacts/{id}/summary (WIZ-38: PUT keeps admin-edited fields, PATCH marks them), and
+    /v1/contacts/{id}/summary (WIZ-38: PUT keeps admin-edited fields, PATCH marks them),
+    /v1/contacts/{id}/guest-details (WIZ-75: GET, PATCH marks fields edited, DELETE), and
     GET/PUT /v1/auto-replies and PUT /v1/conversations/{id}/auto-reply (WIZ-40), and
     PUT /v1/conversations/{id}/ai-history (WIZ-43).
 """
@@ -53,6 +54,8 @@ class FakeConversationsApi:
         self.stage_events: dict[str, list[dict]] = {}
         self.summaries: dict[str, dict] = {}  # contact id -> stored summary (WIZ-38)
         self.fail_summary = False  # only the summary routes return 500
+        self.guest_details: dict[str, dict] = {}  # contact id -> stored details (WIZ-75)
+        self.fail_guest_details = False  # only the guest details routes return 500
         self.now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
         self._clock = BASE
         self.auto_replies: dict[str, dict] = {}  # business -> switch (WIZ-40)
@@ -249,6 +252,8 @@ class FakeConversationsApi:
                 return httpx.Response(200, json=self._page(msgs, params))
         if parts[:2] == ["v1", "contacts"] and len(parts) == 4 and parts[3] == "summary":
             return self._summary(request, parts[2], business)
+        if parts[:2] == ["v1", "contacts"] and len(parts) == 4 and parts[3] == "guest-details":
+            return self._guest_details(request, parts[2], business)
         if parts[:2] == ["v1", "contacts"] and len(parts) >= 4 and parts[3] == "stage":
             if self.fail_stage:
                 return httpx.Response(500, json={"detail": "boom"})
@@ -285,7 +290,7 @@ class FakeConversationsApi:
     # ----- Customer summaries (WIZ-38) -----
 
     FIELDS = ("name", "looking_for", "address", "travelling_from", "stay", "party", "special_requests",
-              "other_details", "language", "selected_rooms")
+              "other_details", "language")
 
     def contact_id(self, conversation_id: str) -> str:
         """The contact id of a seeded conversation."""
@@ -294,7 +299,7 @@ class FakeConversationsApi:
     def set_summary(self, contact_id: str, data: dict, *, through: str | None = None,
                     edited: list[str] | None = None, at: datetime | None = None) -> None:
         """Store a summary directly, as the API would after a PUT."""
-        full = {f: ([] if f in ("special_requests", "other_details", "selected_rooms") else None)
+        full = {f: ([] if f in ("special_requests", "other_details") else None)
                 for f in self.FIELDS}
         full.update(data)
         self.summaries[contact_id] = {
@@ -303,6 +308,48 @@ class FakeConversationsApi:
             "admin_edited_fields": list(edited or []),
             "created_at": _iso(self.now), "updated_at": _iso(self.now),
         }
+
+    # ----- Guest details (WIZ-75) -----
+
+    GUEST_FIELDS = ("name", "check_in", "check_out", "nights", "adults", "children",
+                    "party_size", "selected_rooms", "special_requests")
+
+    def set_guest_details(self, contact_id: str, data: dict,
+                          edited: list[str] | None = None) -> None:
+        """Store guest details directly, as the API would after a reply recorded them."""
+        full = {f: ([] if f in ("selected_rooms", "special_requests") else None)
+                for f in self.GUEST_FIELDS}
+        full.update(data)
+        self.guest_details[contact_id] = {
+            "data": full, "admin_edited_fields": list(edited or []),
+            "updated_through_message_id": None,
+            "created_at": _iso(self.now), "updated_at": _iso(self.now),
+        }
+
+    def _guest_details(self, request: httpx.Request, contact_id: str,
+                       business: str) -> httpx.Response:
+        if self.fail_guest_details:
+            return httpx.Response(500, json={"detail": "boom"})
+        owned = any(c["contact"]["id"] == contact_id and c["business"] == business
+                    for c in self.conversations.values())
+        if not owned:
+            return httpx.Response(404, json={"detail": "Contact not found"})
+        row = self.guest_details.get(contact_id)
+        if request.method == "GET":
+            if row is None:
+                return httpx.Response(404, json={"detail": "No guest details yet"})
+            return httpx.Response(200, json=row)
+        if request.method == "DELETE":
+            self.guest_details.pop(contact_id, None)
+            return httpx.Response(204)
+        body = json.loads(request.content)  # PATCH
+        if row is None:
+            self.set_guest_details(contact_id, {})
+            row = self.guest_details[contact_id]
+        row["data"].update(body)
+        row["admin_edited_fields"] += [f for f in self.GUEST_FIELDS
+                                       if f in body and f not in row["admin_edited_fields"]]
+        return httpx.Response(200, json=row)
 
     def _summary(self, request: httpx.Request, contact_id: str, business: str) -> httpx.Response:
         if self.fail_summary:

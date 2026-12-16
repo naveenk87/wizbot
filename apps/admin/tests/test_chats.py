@@ -369,7 +369,8 @@ class TestDetailsPanel:
         assert re.findall(r"<dt>([^<]+)</dt>", contact_info) == ["Name", "Phone number"]
         sections = details[details.index('class="details-sections"'):]
         assert re.findall(r'<section class="details-section ([\w-]+)', sections) == [
-            "auto-reply-section", "stage-section", "summary-section", "ai-history-section"
+            "auto-reply-section", "stage-section", "guest-section", "summary-section",
+            "ai-history-section",
         ]
 
     def test_no_details_without_a_selection(self, signed_in, api):

@@ -15,10 +15,12 @@ Purpose:
     reply (wizbot_admin.greeting): its welcome sentence goes in front of an answer, and the
     response's `greeting` carries it for services/api to put in front of its fallback when
     there is no answer. Only a bare "Hi" gets the whole line alone, with status "greeted".
-    WIZ-75: the details that check read (dates, party, the rooms the guest chose) are merged
-    into the customer summary before answering (wizbot_admin.guest_details), the prompt gets
-    the Guest details section, and the response's `guest_details` carries them for
-    services/api to store in the summary.
+    WIZ-75: every message is read first, in one extract call (availability.read_stay), for
+    the guest's details (name, dates, nights, party, chosen rooms, special requests). The read
+    is merged into the stored details services/api sent (`guest_details`, latest wins, admin
+    edits locked), the prompt gets the Guest details section, the availability check reuses
+    the same read, and the response's `guest_details` carries the read for services/api to
+    store against the chat.
     After a sent reply, POST /internal/contacts/{id}/summary/
     refresh refreshes the customer summary in the background when refresh_due() says so, with
     the same flow as the Chats Refresh button, and answers 202 straight away.
@@ -107,6 +109,8 @@ class ReplyRequest(BaseModel):
     # WIZ-47/49: services/api's cached MeruSync rooms and rates (GET /v1/availability's JSON),
     # when the business has a property.
     availability: dict[str, Any] | None = None
+    # WIZ-75: the guest details stored against the chat ({data, admin_edited_fields}).
+    guest_details: dict[str, Any] | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -166,18 +170,31 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             stored = business.greeting if business is not None else None
             greeting = business_greeting(stored, settings.reply_greeting)
         history = [ans.ChatTurn(t.role, t.text, t.at) for t in body.history]
+        config = av.AvailabilityConfig.from_settings(settings)
+        # WIZ-75: read the guest's details from this message first (one extract call, also
+        # used by the availability check); what they just said wins, on this very reply.
+        known = gd.GuestDetails.from_api(body.guest_details)
+        stay = av.read_stay(
+            body.question,
+            config=config,
+            history=history,
+            customer=customer,
+            guest=known,
+            snapshot=body.availability,
+            registry=request.app.state.models,
+        )
+        read = gd.read_from_stay(stay, av.snapshot_units(body.availability))
+        guest = gd.merge_read(known, read)
         availability = av.availability_for(
             body.question,
             snapshot=body.availability,
-            config=av.AvailabilityConfig.from_settings(settings),
+            config=config,
             history=history,
             customer=customer,
             registry=request.app.state.models,
+            stay=stay,
+            guest=guest,
         )
-        # WIZ-75: what the guest just said wins, on this very reply.
-        details = gd.from_availability(availability)
-        if settings.customer_summary_enabled:
-            customer = gd.apply_guest_details(customer, details)
         answer = ans.answer_question(
             db,
             business_id,
@@ -191,7 +208,7 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             customer=customer,
             greeting=short_welcome(greeting) if greeting else "",
             availability=availability,
-            guest_details=True,
+            guest_details=guest,
         )
         row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
         # WIZ-67: no [n] citation marks in WhatsApp replies.
@@ -210,8 +227,8 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             ],
             # WIZ-47: services/api keeps it as the contact's last check (Chats panel).
             "availability": answer.availability,
-            # WIZ-75: services/api merges them into the customer summary.
-            "guest_details": details.to_json() if details is not None else None,
+            # WIZ-75: what this message said, for services/api to store against the chat.
+            "guest_details": None if read.is_empty() else read.to_json(),
         }
 
 

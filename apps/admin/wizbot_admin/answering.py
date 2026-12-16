@@ -434,7 +434,7 @@ def build_messages(
     discount: str = "",
     customer_tokens: int = 300,
     tokenizer: Tokenizer | None = None,
-    guest_details: bool = False,
+    guest_details: gd.GuestDetails | None = None,
 ) -> list[tuple[str, str]]:
     """The grounded prompt: system rules (after the stage section, if any), the earlier chat
     turns (customer as human, business as ai), then the <customer> block (if there is a
@@ -444,17 +444,19 @@ def build_messages(
     `availability` check (WIZ-47) adds the <availability> block after the <customer> block;
     with none the human message is exactly as before. `discount` (WIZ-58/59: "first", "again" or
     "given", see discount_round) adds the discount and deposit notes to that block and drops
-    the Book Now links when a price was quoted. `guest_details` (WIZ-75, WhatsApp replies)
-    adds the Guest details section to the system message after the stage section and opening
-    note, every field listed ("not given yet" when unknown), and leaves those fields out of
-    the <customer> block; without it the prompt is exactly as before."""
+    the Book Now links when a price was quoted. `guest_details` (WIZ-75, WhatsApp replies:
+    the stored details with this message's read merged in) adds the Guest details section to
+    the system message after the stage section and opening note, every field listed ("not
+    given yet" when unknown); the <customer> block then leaves those fields out and the
+    enquirer's <still_to_ask> takes the stay and party from it. Without it the prompt is
+    exactly as before."""
     prompt = load_prompt()
     summary = CustomerSummary.coerce(customer)
     block = customer_block(
         summary,
         customer_tokens,
         tokenizer or ApproxTokenizer(),
-        exclude=gd.SUMMARY_FIELDS_SHOWN if guest_details else (),
+        exclude=guest_details.summary_fields_shown() if guest_details is not None else (),
     )
     context = "\n\n".join(
         f'<chunk n="{s.number}" source="{_label(s)}">\n{_clean(s.text.strip())}\n</chunk>'
@@ -472,11 +474,13 @@ def build_messages(
         .replace("{context}", context)
         .replace("{question}", _clean(question))
     )
-    section = stage_section(stage, customer) + opening_note(greeting)
+    ask_view = customer if guest_details is None else guest_details.ask_view(summary)
+    section = stage_section(stage, ask_view) + opening_note(greeting)
+    guest = gd.guest_details_section(guest_details) if guest_details is not None else ""
     system = (
         prompt["system"]
         .replace("{stage_instructions}", section)
-        .replace("{guest_details}", gd.guest_details_section(summary) if guest_details else "")
+        .replace("{guest_details}", guest)
     )
     return [("system", system), *_history_messages(history), ("human", user)]
 
@@ -647,7 +651,7 @@ def answer_question(
     customer: Any = None,
     greeting: str = "",
     availability: Availability | None = None,
-    guest_details: bool = False,
+    guest_details: gd.GuestDetails | None = None,
 ) -> Answer:
     """Answer `question` from this business's knowledge, whole, in one result.
 
@@ -669,9 +673,9 @@ def answer_question(
     the <availability> block, and the model is asked even when no knowledge chunk passes the
     cutoff. An "unconfirmed" check (stale or missing calendar data) returns
     availability_unconfirmed at once, without searching or calling the model.
-    `guest_details` (WIZ-75, the WhatsApp reply) adds the Guest details section built from
-    `customer` (the caller has merged this reply's details into it, guest_details.py); it is
-    off, like the summary, when config.summary_enabled is False.
+    `guest_details` (WIZ-75, the WhatsApp reply) is the guest's stored details with this
+    message's read merged in (guest_details.py): the Guest details section of the system
+    message. It doesn't depend on config.summary_enabled.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
@@ -682,20 +686,20 @@ def answer_question(
         embedder = getattr(retriever, "embedder", None)
         tokenizer = getattr(embedder, "tokenizer", None) or ApproxTokenizer()
     if not config.summary_enabled:
-        customer, guest_details = None, False
+        customer = None
     summary = CustomerSummary.coerce(customer)
     block = customer_block(
         summary,
         config.summary_tokens,
         tokenizer,
-        exclude=gd.SUMMARY_FIELDS_SHOWN if guest_details else (),
+        exclude=guest_details.summary_fields_shown() if guest_details is not None else (),
     )
-    # The history window shrinks when the summary is used, in the block or the section.
-    summary_used = bool(block) or (guest_details and gd.has_values(summary))
+    # The history window shrinks when the summary or the guest details carry what is known.
+    shrink = bool(block) or (guest_details is not None and not guest_details.is_blank())
     turns = trim_history(
         history,
         max_messages=(
-            config.history_messages_with_summary if summary_used else config.history_messages
+            config.history_messages_with_summary if shrink else config.history_messages
         ),
         max_tokens=config.history_tokens,
         tokenizer=tokenizer,
@@ -719,7 +723,7 @@ def answer_question(
         history_count=len(turns),
         retrieval_query=query,
         stage=stage,
-        customer_summary_used=summary_used,
+        customer_summary_used=bool(block),
         availability=availability.to_json() if availability is not None else None,
     )
 

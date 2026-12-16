@@ -220,8 +220,7 @@ class TestHelpers:
                 "summarised_at": "2026-12-04T10:00:00Z", "admin_edited_fields": ["name", "bogus"]}
         s = cs.CustomerSummary.from_api(body)
         assert s.admin_edited_fields == ["name"] and s.summarised_through_message_id == "m"
-        assert cs.summariser_view(s) == PRIYA  # WIZ-75 reply-path fields aside
-        assert s.api_data()["selected_rooms"] == []
+        assert s.api_data() == PRIYA
 
     def test_block_lines_and_hidden_empty_fields(self):
         s = cs.CustomerSummary.model_validate(PRIYA)
@@ -480,8 +479,7 @@ class TestChatsPanel:
 
 # ----- WIZ-44: only useful facts, no message recap -----
 
-BLANK_JSON = json.dumps({f: ([] if f in cs.LIST_FIELDS else None) for f in cs.SUMMARY_FIELDS
-                         if f not in cs.REPLY_PATH_FIELDS})  # the model's keys (WIZ-75)
+BLANK_JSON = json.dumps({f: ([] if f in cs.LIST_FIELDS else None) for f in cs.SUMMARY_FIELDS})
 GREETINGS_CHAT = [
     ChatTurn("customer", "Hi there!"),
     ChatTurn("business", "Hello! How can we help?"),
@@ -537,7 +535,7 @@ class TestUsefulFactsOnly:
         assert s.party_text() == "2 adults, 1 child (6 year old)"
         assert s.stay_text() == "from 12 March"
         assert s.other_details == ["arriving by car", "anniversary trip"]
-        assert cs.summariser_view(s) == ANNIVERSARY  # WIZ-75 reply-path fields aside
+        assert s.data() == ANNIVERSARY
 
     def test_recap_items_in_the_previous_summary_are_removed_on_refresh(self):
         previous = cs.CustomerSummary(

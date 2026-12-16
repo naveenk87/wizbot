@@ -35,9 +35,9 @@ Purpose:
     6. After a sent reply, asks the admin to refresh the customer summary when due. A failed
        refresh never touches the job. An availability check the admin made (WIZ-47) is kept
        as the contact's last check; availability_unconfirmed sends the fallback. The guest
-       details the admin read for the reply (WIZ-75: dates, party, chosen rooms) are merged
-       into the customer summary straight away (SummaryStore.record_guest_details), before
-       sending, so the next reply's Guest details section has them.
+       details the admin read for the reply (WIZ-75: name, dates, party, chosen rooms,
+       special requests) are stored against the chat straight away
+       (GuestDetailsStore.record), before sending, so every later reply has them.
 
     The switches are checked again just before sending, so turning auto-replies off or pausing
     a chat stops a reply that is still being written. Nothing here logs message or reply text:
@@ -90,12 +90,13 @@ from app.models.messaging import (
     StoredMessageType,
 )
 from app.schemas.conversations import utc
-from app.schemas.customer_summaries import GuestDetails
+from app.schemas.guest_details import GuestDetailsRead
 from app.services.admin_client import AdminAnswer, AdminUnavailable, AnswerSource
 from app.services.availability import AvailabilityService
 from app.services.chat_history import history_cutoff, recent_history
 from app.services.customer_stages import ContactNotFound
 from app.services.customer_summaries import SummaryStore
+from app.services.guest_details import GuestDetailsStore, as_json
 
 logger = logging.getLogger(__name__)
 
@@ -424,15 +425,13 @@ class ReplyWorker:
         await self._decide(work, answer, error)
 
     async def _record_guest_details(self, work: _Work, details: dict[str, Any]) -> None:
-        """Merge the admin's guest details into the customer summary (WIZ-75). A bad body or
-        a failure is logged (never the values) and never stops the reply."""
-        if not self.config.summary_enabled:
-            return
+        """Store what the admin read from the guest's messages (WIZ-75), latest wins. A bad
+        body or a failure is logged (never the values) and never stops the reply."""
         try:
-            parsed = GuestDetails.model_validate(details)
+            read = GuestDetailsRead.model_validate(details)
             async with self.sessionmaker() as session:
-                await SummaryStore(session, work.business_id).record_guest_details(
-                    work.contact_id, parsed
+                await GuestDetailsStore(session, work.business_id).record(
+                    work.contact_id, read, through_message_id=work.burst[-1].id
                 )
         except Exception:
             logger.warning(
@@ -715,13 +714,18 @@ class ReplyWorker:
     async def _body(
         self, session: AsyncSession, job: ReplyJob, burst: list[Message]
     ) -> dict[str, Any]:
-        """The POST /internal/replies body: the question, history, stage, summary and whether
+        """The POST /internal/replies body: the question, history, stage, summary, the stored
+        guest details (WIZ-75) and whether
         this is the conversation's first reply (no outbound message yet, WIZ-42, or none since
         the AI history was cleared, WIZ-43)."""
         question = "\n".join(" ".join((m.text_body or "").split()) for m in burst)
         stage: str | None = None
         customer: dict[str, Any] | None = None
+        guest: dict[str, Any] | None = None
         try:
+            # WIZ-75: the guest's details stored against the chat, for the Guest details
+            # section; the admin returns what this reply read, recorded before sending.
+            guest = as_json(await GuestDetailsStore(session, job.business_id).get(job.contact_id))
             if self.config.stages_enabled:
                 # Read-only: nothing on the reply path may write a stage (WIZ-39).
                 stored = await session.scalar(
@@ -748,7 +752,7 @@ class ReplyWorker:
                         "admin_edited_fields": list(row.admin_edited_fields or []),
                     }
         except ContactNotFound:
-            stage, customer = None, None
+            stage, customer, guest = None, None, None
         history = await recent_history(
             session,
             job.business_id,
@@ -785,6 +789,7 @@ class ReplyWorker:
             ],
             "stage": stage,
             "customer": customer,
+            "guest_details": guest,
         }
         # WIZ-47/49: the cached MeruSync units and rates, when the business has a property.
         # The admin decides whether the message is about availability, reads the dates and

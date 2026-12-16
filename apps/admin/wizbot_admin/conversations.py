@@ -22,8 +22,9 @@ Contents:
         customer summary calls summary(), put_summary(), patch_summary(), delete_summary()
         and messages_since() (WIZ-38), and the auto-reply switch calls auto_replies(),
         set_auto_replies() and set_auto_reply_paused() (WIZ-40), set_ai_history_cleared()
-        (WIZ-43), and availability(), refresh_availability() and availability_check()
-        (WIZ-47).
+        (WIZ-43), availability(), refresh_availability() and availability_check()
+        (WIZ-47), and guest_details(), patch_guest_details() and delete_guest_details()
+        (WIZ-75).
     is_uuid(value): whether a path segment is a UUID, checked before it goes into an API URL.
 """
 
@@ -278,6 +279,33 @@ class ConversationsClient:
         if not is_uuid(contact_id):
             raise ConversationNotFound(contact_id)
         self._send("DELETE", business_id, f"/v1/contacts/{contact_id}/summary")
+
+    # ----- Guest details (WIZ-75) -----
+
+    def guest_details(self, business_id: str, contact_id: str) -> dict | None:
+        """The contact's guest details ({data, admin_edited_fields, ...}), or None when there
+        are none yet."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        try:
+            return self._get(business_id, f"/v1/contacts/{contact_id}/guest-details")
+        except ConversationNotFound:
+            return None
+
+    def patch_guest_details(
+        self, business_id: str, contact_id: str, changes: dict[str, Any]
+    ) -> dict:
+        """Apply an admin's corrections (they become admin-edited). Returns the details."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        path = f"/v1/contacts/{contact_id}/guest-details"
+        return self._send("PATCH", business_id, path, changes)
+
+    def delete_guest_details(self, business_id: str, contact_id: str) -> None:
+        """Clear the contact's guest details."""
+        if not is_uuid(contact_id):
+            raise ConversationNotFound(contact_id)
+        self._send("DELETE", business_id, f"/v1/contacts/{contact_id}/guest-details")
 
     # ----- Availability (WIZ-47) -----
 

@@ -63,7 +63,9 @@ Purpose:
 
 How it is used:
     routers/internal.py and routers/ask.py call availability_for(...) and pass the result to
-    answering.answer_question(availability=...). routers/availability.py shows the units.
+    answering.answer_question(availability=...). On WhatsApp replies routers/internal.py
+    first calls read_stay(...) for every message (WIZ-75: the guest details) and passes the
+    result to availability_for(stay=...), so there is one extract call per reply. routers/availability.py shows the units.
 
 Contents:
     STATUSES: free, none_free, unconfirmed, dates_needed.
@@ -76,9 +78,10 @@ Contents:
     Availability, check_stay(snapshot, check_in, check_out, ...): the check.
     money(amount, currency): "5,192 INR".
     availability_block(check): the prompt block.
-    availability_for(...): steps 1 to 3 together.
+    availability_for(...): steps 1 to 3 together (stay=NOT_READ: read the message itself).
+    snapshot_units(snapshot), read_stay(...), NOT_READ: the reply's one extract call (WIZ-75).
     needs_for(party, one_night_assumed, adults), NEED_WORDS: what to ask first (WIZ-54, WIZ-74).
-    remembered_party(stay, customer): the summary's party when the chat no longer shows it.
+    remembered_party(stay, customer, guest): the guest details' or summary's party when the chat no longer shows it.
     fully_booked_message(check), FULLY_BOOKED: the reply for a full single date (WIZ-73).
     today_in(timezone): today's date at the property.
     DateError, parse_dates(check_in, check_out, max_nights): dates typed by an admin.
@@ -103,6 +106,7 @@ from .ai.call_log import llm_call_context
 from .ai.llm import LLMError
 from .ai.registry import ModelConfigError
 from .customer_summary import CustomerSummary
+from .guest_details import GuestDetails
 from .prompting import THINK, clean, invoke_with_timeout
 
 if TYPE_CHECKING:
@@ -222,6 +226,10 @@ class StayRequest:
     children: int | None = None
     rooms: tuple[str, ...] = ()  # the rooms the guest chose, as the model named them
     detail: str = ""  # why dates were thrown away, for the log only
+    # WIZ-75: the guest's name and their whole current list of special requests (None: not
+    # said), read in the same call for the Guest details section.
+    name: str | None = None
+    special_requests: tuple[str, ...] | None = None
 
     @property
     def nights(self) -> int | None:
@@ -238,9 +246,30 @@ def load_prompt() -> dict[str, str]:
     return {"system": data["system"].strip(), "user": data["user"].strip()}
 
 
-def _stay_line(customer: Any) -> str:
-    """The <customer> lines for the extract prompt: the summary's stay, (WIZ-74) party and
-    (WIZ-75) the rooms the guest chose, so they are remembered past HISTORY_TURNS."""
+def _guest_lines(guest: Any) -> str:
+    """WIZ-75: the stored guest details for the extract prompt, one <guest> line, so the
+    model keeps them (and the rooms and requests) past HISTORY_TURNS until the guest changes
+    them."""
+    details = GuestDetails.coerce(guest)
+    if details is None or details.is_blank():
+        return ""
+    parts = []
+    for name in ("name", "check_in", "check_out", "nights", "adults", "children", "party_size"):
+        value = getattr(details, name)
+        if value is not None:
+            parts.append(f"{name} {value.isoformat() if isinstance(value, date) else value}")
+    if details.selected_rooms:
+        parts.append(f"rooms {', '.join(details.selected_rooms)}")
+    if details.special_requests:
+        parts.append(f"special requests {'; '.join(details.special_requests)}")
+    return f"<guest>Details given earlier: {clean(', '.join(parts))}</guest>\n"
+
+
+def _stay_line(customer: Any, guest: Any = None) -> str:
+    """The extract prompt's lines on what is already known: the stored guest details
+    (WIZ-75) when the caller has them, else the summary's stay and (WIZ-74) party."""
+    if guest is not None:
+        return _guest_lines(guest)
     summary = CustomerSummary.coerce(customer)
     if summary is None:
         return ""
@@ -251,22 +280,15 @@ def _stay_line(customer: Any) -> str:
     party = summary.party_text()
     if party:
         lines.append(f"<customer>Party mentioned earlier: {clean(party)}</customer>\n")
-    if summary.selected_rooms:
-        rooms = ", ".join(summary.selected_rooms)
-        lines.append(f"<customer>Rooms chosen earlier: {clean(rooms)}</customer>\n")
     return "".join(line for line in lines if line)
 
 
 def _stay_text(stay: Any) -> str:
     parts = []
-    # WIZ-75: the real dates an earlier check read, when there are any (ISO, so the model
-    # can copy them).
-    check_in = getattr(stay, "check_in_date", None)
-    check_out = getattr(stay, "check_out_date", None)
-    if check_in or stay.check_in:
-        parts.append(f"check-in {check_in.isoformat() if check_in else stay.check_in}")
-    if check_out or stay.check_out:
-        parts.append(f"check-out {check_out.isoformat() if check_out else stay.check_out}")
+    if stay.check_in:
+        parts.append(f"check-in {stay.check_in}")
+    if stay.check_out:
+        parts.append(f"check-out {stay.check_out}")
     if stay.nights:
         parts.append(f"{stay.nights} nights")
     if not parts:
@@ -280,10 +302,12 @@ def build_extract_messages(
     customer: Any,
     today: date,
     units: Sequence[str] = (),
+    guest: Any = None,
 ) -> list[tuple[str, str]]:
     """The extract prompt: rules, then today's date, our room names (WIZ-53, from the
-    admin's own config), the summary's stay, the last HISTORY_TURNS turns and the message
-    (guest text defused with prompting.clean)."""
+    admin's own config), what is already known (the stored guest details, WIZ-75, else the
+    summary's stay and party), the last HISTORY_TURNS turns and the message (guest text
+    defused with prompting.clean)."""
     prompt = load_prompt()
     turns = [t for t in history if str(getattr(t, "text", "") or "").strip()][-HISTORY_TURNS:]
     lines = []
@@ -295,7 +319,7 @@ def build_extract_messages(
         prompt["user"]
         .replace("{today}", today.strftime("%A %-d %B %Y"))
         .replace("{rooms}", ", ".join(clean(u) for u in units) or "(none listed)")
-        .replace("{stay}", _stay_line(customer))
+        .replace("{stay}", _stay_line(customer, guest))
         .replace("{history}", history_text)
         .replace("{message}", clean(" ".join(question.split())))
     )
@@ -355,8 +379,21 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
     if year_assumed and check_in and check_out and check_in < today:
         # WIZ-56 (Naveen): no year given means the nearest upcoming one, never a past date.
         check_in, check_out = _next_year(check_in), _next_year(check_out)
+    name = data.get("name") if isinstance(data.get("name"), str) else None
+    raw_requests = data.get("special_requests")
+    requests = (
+        tuple(str(r).strip()[:200] for r in raw_requests if isinstance(r, str) and r.strip())[:10]
+        if isinstance(raw_requests, list)
+        else None
+    )
     base = StayRequest(
-        about, party_size=party, adults=adults, children=children, rooms=rooms[:10]
+        about,
+        party_size=party,
+        adults=adults,
+        children=children,
+        rooms=rooms[:10],
+        name=" ".join(name.split())[:200] or None if name else None,
+        special_requests=requests,
     )
     if check_in is None or check_out is None:
         return base
@@ -387,10 +424,12 @@ def extract_stay(
     timeout: float = 15.0,
     max_nights: int = 30,
     units: Sequence[str] = (),
+    guest: Any = None,
 ) -> StayRequest | None:
     """Ask the extract model for the stay; None when the model fails or its reply isn't JSON
-    (the reply then goes ahead without availability)."""
-    messages = build_extract_messages(question, history, customer, today, units)
+    (the reply then goes ahead without availability). `guest` (WIZ-75) is the stored guest
+    details, given to the model as what is already known."""
+    messages = build_extract_messages(question, history, customer, today, units, guest)
     try:
         with llm_call_context(source="availability"):
             reply = invoke_with_timeout(llm, messages, timeout, name="availability")
@@ -458,9 +497,6 @@ class Choice:
     unmatched: tuple[str, ...] = ()  # names the guest used that are not our rooms
     capacity: int | None = None
     currency: str = "INR"
-    # WIZ-75: every room the guest picked, by our names, whatever the status (the guest
-    # details keep them as the selected rooms).
-    picked: tuple[str, ...] = ()
 
     @property
     def total(self) -> float | None:
@@ -792,9 +828,7 @@ def _choose(
         return None
     feeds = [free_feeds[n] for n in picked if n in free_feeds]
     currency = str((feeds[0].get("currency") if feeds else None) or "INR")[:8]
-    base = Choice(
-        "quoted", unmatched=tuple(unmatched), currency=currency, picked=tuple(picked)
-    )
+    base = Choice("quoted", unmatched=tuple(unmatched), currency=currency)
     not_free = tuple(n for n in picked if n not in free_feeds)
     if not_free:
         return replace(base, status="not_free", not_free=not_free)
@@ -1279,6 +1313,52 @@ def _extract_llm(registry: ModelRegistry | None) -> ChatModel | None:
     return None
 
 
+def snapshot_units(snapshot: dict[str, Any] | None) -> list[str]:
+    """Our unit (room) names in a services/api availability snapshot."""
+    return [
+        str(f.get("unit") or f.get("key"))
+        for f in (snapshot or {}).get("feeds") or []
+        if isinstance(f, dict) and (f.get("unit") or f.get("key"))
+    ]
+
+
+def read_stay(
+    question: str,
+    *,
+    config: AvailabilityConfig,
+    history: Sequence[Any] = (),
+    customer: Any = None,
+    guest: Any = None,
+    snapshot: dict[str, Any] | None = None,
+    registry: ModelRegistry | None = None,
+    llm: ChatModel | None = None,
+    today: date | None = None,
+) -> StayRequest | None:
+    """WIZ-75: the one extract call of a WhatsApp reply, made for every message (not only
+    availability ones): the stay, party, chosen rooms, name and special requests, read with
+    the stored guest details. None when no extract model is configured or the call fails.
+    availability_for(stay=...) reuses it, so there is no second call."""
+    model = llm or _extract_llm(registry)
+    if model is None:
+        log.warning("guest details: no extract model configured")
+        return None
+    return extract_stay(
+        question,
+        history,
+        customer,
+        llm=model,
+        today=today or today_in(config.timezone),
+        timeout=config.extract_timeout_seconds,
+        max_nights=config.max_nights,
+        units=snapshot_units(snapshot),
+        guest=guest,
+    )
+
+
+# availability_for's `stay` when the caller hasn't read the message yet.
+NOT_READ: Any = object()
+
+
 def availability_for(
     question: str,
     *,
@@ -1290,12 +1370,16 @@ def availability_for(
     llm: ChatModel | None = None,
     test_dates: tuple[date, date] | None = None,
     today: date | None = None,
+    stay: Any = NOT_READ,
+    guest: Any = None,
 ) -> Availability | None:
     """The availability check for this message, or None when there is none to make.
 
     None when the feature is off, there is no snapshot (the business has no MeruSync
     property), the message isn't about availability, or the dates couldn't be read. `test_dates` (the Ask
-    page's preview) skips the gate and the model.
+    page's preview) skips the gate and the model. `stay` (WIZ-75) is the caller's read_stay()
+    result (None: the read failed), used instead of calling the model again; `guest` is the
+    stored guest details, which fill a party the read missed.
     """
     if not config.enabled or not snapshot or snapshot.get("status") == "not_configured":
         return None
@@ -1305,28 +1389,25 @@ def availability_for(
         return check_stay(snapshot, check_in, check_out, source="test")
     if not looks_like_availability(question, history):
         return None
-    units = [
-        str(f.get("unit") or f.get("key"))
-        for f in snapshot.get("feeds") or []
-        if isinstance(f, dict) and (f.get("unit") or f.get("key"))
-    ]
-    model = llm or _extract_llm(registry)
-    if model is None:
-        log.warning("availability: no extract model configured")
-        return None
-    stay = extract_stay(
-        question,
-        history,
-        customer,
-        llm=model,
-        today=today,
-        timeout=config.extract_timeout_seconds,
-        max_nights=config.max_nights,
-        units=units,
-    )
+    if stay is NOT_READ:
+        model = llm or _extract_llm(registry)
+        if model is None:
+            log.warning("availability: no extract model configured")
+            return None
+        stay = extract_stay(
+            question,
+            history,
+            customer,
+            llm=model,
+            today=today,
+            timeout=config.extract_timeout_seconds,
+            max_nights=config.max_nights,
+            units=snapshot_units(snapshot),
+            guest=guest,
+        )
     if stay is None or not stay.about_availability:
         return None
-    stay = remembered_party(stay, customer)
+    stay = remembered_party(stay, customer, guest)
     if stay.check_in is None or stay.check_out is None:
         if stay.detail:
             log.info("availability dates dropped: %s", stay.detail)
@@ -1355,17 +1436,23 @@ def availability_for(
     )
 
 
-def remembered_party(stay: StayRequest, customer: Any) -> StayRequest:
+def remembered_party(stay: StayRequest, customer: Any, guest: Any = None) -> StayRequest:
     """WIZ-74 (Naveen): the party, once said, is never asked again.
 
     When the extract found no party (the message saying it is older than the turns it reads),
-    the customer summary's party is used. A party of 1 or 2 with no split is taken as all
+    the stored guest details' party (WIZ-75) is used, else the customer summary's. A party of 1 or 2 with no split is taken as all
     adults (no extra bed is possible); a bigger one keeps adults unknown, so needs_for() asks.
     """
     party, adults, children = stay.party_size, stay.adults, stay.children
     summary = CustomerSummary.coerce(customer)
-    if summary is not None:
-        known, known_adults, known_children = summary.party_count()
+    details = GuestDetails.coerce(guest)
+    remembered = None
+    if details is not None and details.people() is not None:
+        remembered = (details.people(), details.adults, details.children)
+    elif summary is not None:
+        remembered = summary.party_count()
+    if remembered is not None:
+        known, known_adults, known_children = remembered
         if party is None:
             party, adults, children = known, known_adults, known_children
         elif adults is None and known_adults is not None and known == party:

@@ -19,6 +19,7 @@
   <div class="details-sections">
     {%- if auto_replies %}{% include "chats/_auto_reply_pause.html" %}{% endif %}
     {%- if stages_enabled %}{% include "chats/_stage.html" %}{% endif %}
+    {%- include "chats/_guest_details.html" %}
     {%- if summary_enabled %}{% include "chats/_summary.html" %}{% endif %}
     {%- if availability_enabled %}{% include "chats/_availability.html" %}{% endif %}
     {%- include "chats/_ai_history.html" %}

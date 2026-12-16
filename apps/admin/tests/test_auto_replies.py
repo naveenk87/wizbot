@@ -30,6 +30,7 @@ from tests.fake_knowledge_pipeline import FakeKnowledgePipeline
 from tests.test_answering import FakeLLM
 from tests.test_knowledge import add_text, sign_up
 from wizbot_admin import knowledge as kb
+from wizbot_admin.ai.registry import ModelConfigError
 from wizbot_admin.chats import reply_note
 from wizbot_admin.config import Settings
 from wizbot_admin.main import create_app
@@ -51,6 +52,8 @@ class Registry:
 
     def llm(self, task):
         self.asked.append(task)
+        if task not in self.models:  # like the real registry (WIZ-75 asks for "extract")
+            raise ModelConfigError(f"no model for {task}")
         return self.models[task]
 
     def close(self):
@@ -161,7 +164,9 @@ class TestReplies:
         assert body["reply_text"] == "Yes, there is free parking behind the house."
         assert body["model"] == "fake-llm"
         assert body["sources"][0]["title"] == "Parking"
-        assert client.app.state.models.asked == ["chat_reply"]
+        # WIZ-75: every reply first reads the guest's details with the extract model (here
+        # none is configured, so it falls back to "summarise", whose reply isn't JSON).
+        assert client.app.state.models.asked == ["extract", "summarise", "chat_reply"]
         with client.app.state.session_factory() as db:
             row = db.scalars(select(KnowledgeQuestion)).one()
         assert row.id == body["question_id"]

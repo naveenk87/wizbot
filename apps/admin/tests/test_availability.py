@@ -785,12 +785,15 @@ def test_internal_reply_with_stale_data_is_unconfirmed(api, monkeypatch):
     client.__exit__(None, None, None)
 
 
-def test_internal_reply_ignores_availability_when_off(api):
+def test_internal_reply_ignores_availability_when_off(api, monkeypatch):
+    monkeypatch.setattr(av, "today_in", lambda tz, now=None: TODAY)
     extract = ExtractLLM(DATES)
     client, _ = _client(api, FakeLLM(), extract, availability_enabled=False)
     resp = client.post("/internal/replies", json=reply_body(), headers=AUTH)
     assert resp.json()["availability"] is None
-    assert extract.calls == []
+    # WIZ-75: the message is still read once, for the guest details.
+    assert len(extract.calls) == 1
+    assert resp.json()["guest_details"]["check_in"] == "2026-12-12"
     client.__exit__(None, None, None)
 
 
