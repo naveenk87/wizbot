@@ -41,6 +41,13 @@ llm:
     provider: ollama
     model: qwen3:4b-instruct
     temperature: 0
+  # Whether a WhatsApp customer needs a person: asked for one, rude, agitated or unhappy with
+  # the last answer (WIZ-77, wizbot_admin.handoff). JSON out; temperature 0 so the same message
+  # gets the same verdict. Falls back to the extract model when this task isn't configured.
+  handoff_check:
+    provider: ollama
+    model: qwen3:4b-instruct
+    temperature: 0
   # Short summaries, e.g. of a conversation or a knowledge item.
   summarise:
     provider: ollama

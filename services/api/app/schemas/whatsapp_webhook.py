@@ -2,7 +2,10 @@
 
 Purpose:
     Shape: payload > entry[] > changes[] > value, where value carries metadata.phone_number_id
-    plus any of contacts[], messages[] and statuses[]. Only the fields we route on are required.
+    plus any of contacts[], messages[] and statuses[] (field "messages"), or message_echoes[]
+    (field "smb_message_echoes", WIZ-77: messages the business typed in the WhatsApp Business
+    app, on a number that is on both the app and the Cloud API). Only the fields we route on
+    are required.
     Newer or undocumented fields Meta sends (user_id, country_code, from_user_id,
     from_logical_id) are optional, and anything we don't model (such as internal_1p_only_data)
     is ignored rather than rejected, so a change on Meta's side doesn't make deliveries fail
@@ -128,6 +131,10 @@ class Message(_Model):
 
     id: str = Field(description="WhatsApp message ID (wamid…).")
     from_: str = Field(alias="from", description="The sender's WhatsApp number.")
+    to: str | None = Field(
+        default=None,
+        description="smb_message_echoes only (WIZ-77): the customer the business wrote to.",
+    )
     timestamp: UnixTimestamp = Field(description="When it was sent, parsed to a UTC datetime.")
     type: str = Field(
         description="Message type as Meta sent it. Use `kind` for the enum with a fallback."
@@ -210,10 +217,17 @@ class ChangeValue(_Model):
     contacts: list[Contact] = Field(default_factory=list)
     messages: list[Message] = Field(default_factory=list)
     statuses: list[Status] = Field(default_factory=list)
+    message_echoes: list[Message] = Field(
+        default_factory=list,
+        description=(
+            "smb_message_echoes (WIZ-77): messages sent from the WhatsApp Business app; "
+            "`from` is the business number and `to` the customer."
+        ),
+    )
 
 
 class Change(_Model):
-    """One change notification. We only act on field == "messages"."""
+    """One change notification. We act on field "messages" and "smb_message_echoes"."""
 
     field: str
     value: ChangeValue

@@ -69,7 +69,9 @@ class ReplyInfo(BaseModel):
     answer_status: str | None = Field(
         description="The admin's answer status: answered, no_answer, nothing_relevant, ..."
     )
-    reply_kind: ReplyKind | None = Field(description="answer or fallback, once sent.")
+    reply_kind: ReplyKind | None = Field(
+        description="answer, fallback or handoff (WIZ-77), once sent."
+    )
     outbound_message_id: uuid.UUID | None
 
     @classmethod

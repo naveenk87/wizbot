@@ -12,6 +12,8 @@
       </span>
       <span class="chat-row-bottom">
         <span class="chat-row-preview">{{ c.last_message | preview }}</span>
+        {%- if c | needs_person %}
+        <span class="chip chip-needs-person" title="Auto-replies paused: {{ c.auto_reply_paused_reason | pause_reason }}">Needs a person</span>{% endif %}
         {%- if stages_enabled is not defined or stages_enabled %}{% set st = c.contact.stage or "enquirer" %}
         <span class="chip chip-stage chip-stage-{{ st }}" data-stage="{{ st }}">{{ st | stage_label }}</span>{% endif %}
       </span>

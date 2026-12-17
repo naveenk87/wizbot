@@ -235,6 +235,11 @@ run "plan" {
   }
 
   assert {
+    condition     = local.admin_environment.AUTO_REPLY_HANDOFF_ENABLED == "true" && local.admin_environment.MODEL_LLM_HANDOFF_CHECK == "anthropic:claude-haiku-5-5" && local.api_environment.AUTO_REPLY_HANDOFF_TEXT == "One of our team members will get back to you shortly." && !contains(keys(local.api_environment), "AUTO_REPLY_HANDOFF_ENABLED")
+    error_message = "The handoff check (WIZ-77) runs in the admin on Claude, and the API sends the handoff text."
+  }
+
+  assert {
     condition     = local.api_secrets.ADMIN_INTERNAL_KEY == aws_secretsmanager_secret.admin_internal_key.arn && local.admin_secrets.ADMIN_INTERNAL_KEYS == aws_secretsmanager_secret.admin_internal_key.arn && !contains(keys(local.api_environment), "ADMIN_INTERNAL_KEY")
     error_message = "The internal key is a secret shared by the API (ADMIN_INTERNAL_KEY) and the admin (ADMIN_INTERNAL_KEYS)."
   }

@@ -1,0 +1,30 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "102290129340398",
+      "changes": [
+        {
+          "field": "smb_message_echoes",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550783881",
+              "phone_number_id": "106540352242922"
+            },
+            "message_echoes": [
+              {
+                "from": "15550783881",
+                "to": "447700900123",
+                "id": "wamid.HBgMNDQ3NzAwOTAwMTIzFQIAERgSRUNITzAwMDAwMDAwMDEA",
+                "timestamp": "1763640180",
+                "type": "text",
+                "text": { "body": "Hi, this is Priya from the front desk. Happy to help." }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

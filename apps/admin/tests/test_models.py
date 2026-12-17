@@ -80,7 +80,13 @@ class TestDefaults:
         reply = registry.spec("llm", "chat_reply")
         assert (reply.provider, reply.model) == ("ollama", "qwen3:4b-instruct")
         assert reply.options["temperature"] == 0.2
-        assert registry.tasks("llm") == ["answer", "chat_reply", "extract", "summarise"]
+        assert registry.tasks("llm") == [
+            "answer",
+            "chat_reply",
+            "extract",
+            "handoff_check",
+            "summarise",
+        ]
 
     def test_default_embedder_is_prefixed_ollama(self):
         embedder = load_registry(settings()).embedder("knowledge")
@@ -96,7 +102,7 @@ class TestDefaults:
 
     def test_unknown_task_names_the_configured_ones(self):
         registry = load_registry(settings())
-        with pytest.raises(ModelConfigError, match="answer, chat_reply, extract, summarise"):
+        with pytest.raises(ModelConfigError, match="answer, chat_reply, extract, handoff_check, summarise"):
             registry.llm("nope")
 
     def test_ollama_base_url_setting(self, fake):

@@ -1,0 +1,45 @@
+# Real-style WhatsApp messages for the handoff check (WIZ-77), and a seed for the LLM eval set
+# (WIZ-72). tests/test_handoff.py checks the keyword step against them: keyword_handoff must
+# be caught by keywords alone, and the keyword step must leave the other two lists to the model.
+# model_handoff and no_handoff are what the "handoff_check" model should decide; run them
+# against a real model in the eval set, not in CI.
+
+keyword_handoff:
+  - {text: "Can I speak to a real person?", reason: asked_for_human}
+  - {text: "I want to talk to someone please", reason: asked_for_human}
+  - {text: "Are you a human?", reason: asked_for_human}
+  - {text: "Am I talking to a bot?", reason: asked_for_human}
+  - {text: "Please connect me with your team", reason: asked_for_human}
+  - {text: "Get me a manager", reason: asked_for_human}
+  - {text: "Can you call me? 9876543210", reason: asked_for_human}
+  - {text: "call me back asap", reason: asked_for_human}
+  - {text: "Put me through to reception", reason: asked_for_human}
+  - {text: "talk with the owner", reason: asked_for_human}
+  - {text: "you idiots, I booked last week", reason: rude}
+  - {text: "This is a scam", reason: rude}
+  - {text: "shut up and answer", reason: rude}
+
+model_handoff:
+  - {text: "That's not what I asked", reason: unhappy_with_reply}
+  - {text: "You are not answering my question!!", reason: unhappy_with_reply}
+  - {text: "useless reply", reason: unhappy_with_reply}
+  - {text: "I ASKED ABOUT PARKING. WHY IS NOBODY ANSWERING", reason: agitated}
+  - {text: "This is ridiculous, I've been waiting all day for a confirmation", reason: agitated}
+  - {text: "I will post a review about how bad this is", reason: agitated}
+  - {text: "Is this an automated reply? I'd rather deal with a person", reason: asked_for_human}
+
+no_handoff:
+  - {text: "Do you have parking?"}
+  - {text: "no thanks"}
+  - {text: "No"}
+  - {text: "Not now, maybe later"}
+  - {text: "Any discount?"}
+  - {text: "That's too expensive"}
+  - {text: "Can you do a better price?"}
+  - {text: "Oh, that's a shame it's full"}
+  - {text: "Is the manager there today? We'd like to say thanks"}
+  - {text: "I need someone to pick us up from the station"}
+  - {text: "We are 4 people, 2 adults and 2 children"}
+  - {text: "Call me Raj"}
+  - {text: "Thanks a lot!"}
+  - {text: "Hi"}

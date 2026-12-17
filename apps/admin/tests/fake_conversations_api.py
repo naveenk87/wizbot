@@ -152,6 +152,8 @@ class FakeConversationsApi:
             "contact": {**contact, "stage": self._stage_out(contact["id"])["stage"]},
             "last_message_at": conv["last_message_at"],
             "auto_reply_paused": bool(conv.get("auto_reply_paused")),
+            "auto_reply_paused_reason": conv.get("auto_reply_paused_reason"),
+            "auto_reply_paused_at": conv.get("auto_reply_paused_at"),
             "history_cleared_at": conv.get("history_cleared_at"),
             "created_at": conv["created_at"],
             "last_message": (
@@ -228,6 +230,10 @@ class FakeConversationsApi:
                 if self.fail_auto_reply:
                     return httpx.Response(500, json={"detail": "boom"})
                 conv["auto_reply_paused"] = bool(json.loads(request.content)["paused"])
+                # WIZ-77: an admin's pause has reason admin; Resume clears the reason.
+                conv["auto_reply_paused_reason"] = "admin" if conv["auto_reply_paused"] else None
+                conv["auto_reply_paused_at"] = (
+                    "2026-11-24T12:00:00Z" if conv["auto_reply_paused"] else None)
                 return httpx.Response(
                     200, json={"conversation_id": conv["id"], "paused": conv["auto_reply_paused"]})
             if parts[3] == "ai-history" and request.method == "PUT":

@@ -28,6 +28,11 @@ Purpose:
        at most once per chat per AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES (else skipped,
        fallback_cooldown). timeout / unavailable / admin down: retried with backoff up to
        AUTO_REPLY_MAX_ATTEMPTS, then the fallback (same cooldown) and the job is failed.
+       handoff (WIZ-77: the admin's handoff check found the customer asked for a person, or
+       was rude, agitated or unhappy with the last answer): sends AUTO_REPLY_HANDOFF_TEXT
+       (after the welcome on a first reply) and pauses the chat, with reason
+       handoff:<reason>, in the transaction that commits the send (app.services.handoff). It
+       has no cooldown; later messages are skipped (paused) until Resume on the Chats page.
     5. Sends through a ReplySender: by default WIZ-12's SendService
        (app.services.whatsapp_send), which saves the outbound message first (WIZ-28), checks
        the 24-hour window and calls the Graph API. UnavailableSender, which refuses, is kept
@@ -97,6 +102,7 @@ from app.services.chat_history import history_cutoff, recent_history
 from app.services.customer_stages import ContactNotFound
 from app.services.customer_summaries import SummaryStore
 from app.services.guest_details import GuestDetailsStore, as_json
+from app.services.handoff import ADMIN, handoff_reason, pause_conversation
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +136,8 @@ _DISCOUNT = re.compile(
 # availability_unconfirmed (WIZ-47): the guest asked about dates while the MeruSync data was
 # missing or stale, so the fallback ("we'll get back to you shortly") goes out.
 FALLBACK_STATUSES = ("no_answer", "nothing_relevant", "availability_unconfirmed")
+# WIZ-77: the customer needs a person; the handoff text goes out and the chat is paused.
+HANDOFF_STATUS = "handoff"
 RETRY_BACKOFF_SECONDS = 2.0
 
 
@@ -153,6 +161,9 @@ class AutoReplyConfig:
     deposit_ack_text: str = (
         "Thank you for sending the transfer. The team will block the room and confirm shortly."
     )
+    # WIZ-77: the reply when the admin's handoff check says the customer needs a person
+    # (the check itself is switched by the admin's AUTO_REPLY_HANDOFF_ENABLED).
+    handoff_text: str = "One of our team members will get back to you shortly."
     poll_interval_seconds: float = 1.0
     lease_seconds: int = 120
     retry_backoff_seconds: float = RETRY_BACKOFF_SECONDS
@@ -173,6 +184,7 @@ class AutoReplyConfig:
             fallback_text=settings.auto_reply_fallback_text,
             fallback_cooldown_minutes=settings.auto_reply_fallback_cooldown_minutes,
             deposit_ack_text=settings.auto_reply_deposit_ack_text,
+            handoff_text=settings.auto_reply_handoff_text,
             poll_interval_seconds=settings.auto_reply_poll_interval_seconds,
             lease_seconds=settings.auto_reply_lease_seconds,
             stages_enabled=settings.customer_stages_enabled,
@@ -245,8 +257,9 @@ class AutoReplyStore:
         return row
 
     async def set_paused(self, conversation_id: uuid.UUID, paused: bool) -> bool:
-        """Pause or resume auto-replies for one conversation, and commit. Raises
-        ConversationNotFound for another business's (or no) conversation."""
+        """Pause (reason admin) or resume auto-replies for one conversation, and commit.
+        Resuming clears the reason and time (WIZ-77). Raises ConversationNotFound for another
+        business's (or no) conversation."""
         conversation = (
             await self.session.execute(
                 select(Conversation).where(
@@ -257,7 +270,12 @@ class AutoReplyStore:
         ).scalar_one_or_none()
         if conversation is None:
             raise ConversationNotFound(str(conversation_id))
-        conversation.auto_reply_paused = paused
+        if paused:
+            await pause_conversation(self.session, conversation, ADMIN, _now())
+        else:
+            conversation.auto_reply_paused = False
+            conversation.auto_reply_paused_reason = None
+            conversation.auto_reply_paused_at = None
         await self.session.commit()
         return paused
 
@@ -810,7 +828,11 @@ class ReplyWorker:
             job.answer_status = status
             job.question_id = answer.question_id if answer else job.question_id
             final = ReplyJobStatus.SENT
-            if status in REPLY_STATUSES and answer and answer.reply_text.strip():
+            if status == HANDOFF_STATUS and answer is not None:
+                text, kind = self.config.handoff_text, ReplyKind.HANDOFF
+                if answer.greeting.strip():
+                    text = f"{answer.greeting.strip()}\n\n{text}"
+            elif status in REPLY_STATUSES and answer and answer.reply_text.strip():
                 text, kind = answer.reply_text, ReplyKind.ANSWER
             elif status in FALLBACK_STATUSES:
                 text, kind = self.config.fallback_text, ReplyKind.FALLBACK
@@ -852,6 +874,8 @@ class ReplyWorker:
                 await self._finish(session, job, ReplyJobStatus.SKIPPED, skip_reason=reason)
                 return
             job.lease_expires_at = now + timedelta(seconds=self.config.lease_seconds)
+            if kind == ReplyKind.HANDOFF:
+                await self._pause_for_handoff(session, job, answer, now)
             await session.commit()
             reply = OutgoingReply(
                 business_id=job.business_id,
@@ -881,6 +905,32 @@ class ReplyWorker:
             )
         if work.fixed_answer is None:
             await self._refresh_summary(work)
+
+    async def _pause_for_handoff(
+        self, session: AsyncSession, job: ReplyJob, answer: AdminAnswer | None, now: datetime
+    ) -> None:
+        """WIZ-77: pause the chat (handoff:<reason>) in the caller's transaction, before the
+        handoff text is sent, so no other job of this chat answers in the meantime. The pause
+        stays even if the send then fails: the customer still needs a person."""
+        conversation = await session.scalar(
+            select(Conversation).where(
+                Conversation.business_id == job.business_id,
+                Conversation.id == job.conversation_id,
+            )
+        )
+        if conversation is None:
+            return
+        reason = handoff_reason(answer.handoff_reason if answer else None)
+        await pause_conversation(session, conversation, reason, now)
+        logger.info(
+            "auto-replies paused: handoff",
+            extra={
+                "reply_job_id": str(job.id),
+                "business_id": job.business_id,
+                "conversation_id": str(job.conversation_id),
+                "pause_reason": reason,
+            },
+        )
 
     async def _fallback_cooling_down(self, session: AsyncSession, job: ReplyJob) -> bool:
         """Whether the chat got the fallback within AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES."""

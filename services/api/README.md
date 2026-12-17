@@ -133,6 +133,12 @@ Every new inbound message gets a `reply_jobs` row in the same transaction as the
 
 For each job it skips (and records why) when auto-replies are off for the business or paused for the chat, the message has no text, it is older than `AUTO_REPLY_MAX_AGE_SECONDS`, a newer message in the same burst will answer it (`superseded`), or the chat reached `AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR`. Otherwise it builds the context here (the burst joined as the question, the stage, the summary and `recent_history`), asks the admin for the reply with `POST /internal/replies` (`ADMIN_BASE_URL`, `ADMIN_INTERNAL_KEY`), and sends the answer, or `AUTO_REPLY_FALLBACK_TEXT` for `no_answer` / `nothing_relevant` (once per chat per `AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES`). Timeouts and an unreachable admin are retried with backoff up to `AUTO_REPLY_MAX_ATTEMPTS`, then get the fallback. After a sent reply it asks the admin to refresh the customer summary. Logs carry ids and statuses, never message or reply text.
 
+#### Handoff to a person (WIZ-77)
+
+When the admin's handoff check says the customer needs a person (status `handoff`, with `handoff_reason` `asked_for_human`, `rude`, `agitated` or `unhappy_with_reply`), the worker sends `AUTO_REPLY_HANDOFF_TEXT` (default "One of our team members will get back to you shortly.", after the short welcome on a first reply) and pauses the chat in the same transaction, with `conversations.auto_reply_paused_reason` = `handoff:<reason>` and `auto_reply_paused_at`. It has no cooldown. Later messages are skipped (`paused`) and get no reply at all until a team member presses Resume on the Chats page, which clears the reason. Pausing also skips the chat's queued jobs. The check itself runs in the admin (`AUTO_REPLY_HANDOFF_ENABLED` there). There is no notification yet.
+
+A team member replying from the WhatsApp Business app pauses the chat too (reason `team_replied`). Meta sends those messages as `smb_message_echoes` webhooks, only for a number on both the app and the Cloud API ("coexistence"): subscribe to that field (step 5 below). The echo is stored as an outbound message, so Chats and the chat history show it. As a fallback, a status for a wamid WizBot never sent pauses the chat the same way (`TEAM_REPLY_PAUSE_ON_UNKNOWN_STATUS`, default `true`). WizBot's own sends never count: their wamids are stored, and the RESET CHAT confirmation, which has no row, is remembered in memory. An echo or status older than the customer's first message (a chat started again after RESET CHAT) is ignored. The admin's own Pause has reason `admin`.
+
 Sending goes through a `ReplySender` (`create_app(reply_sender=...)`), by default WIZ-12's send service (below). Auto-replies still start off: set `AUTO_REPLY_ENABLED=true` and turn them on for the business on the admin's Chats page.
 
 | Route | What it does |
@@ -196,7 +202,7 @@ The reply worker adds the snapshot to the `POST /internal/replies` body when the
 2. Start the API with `WHATSAPP_WEBHOOK_VERIFY_TOKEN` and `WHATSAPP_APP_SECRET` set.
 3. In the Meta developer dashboard, open your app, then **WhatsApp > Configuration > Webhook > Edit**.
 4. Set **Callback URL** to `https://<your-host>/webhooks/whatsapp` and **Verify token** to your `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, then click **Verify and save**. Meta sends the GET handshake, and the API echoes the challenge back.
-5. Under **Webhook fields**, click **Subscribe** next to `messages`. That one field carries both incoming messages and delivery statuses.
+5. Under **Webhook fields**, click **Subscribe** next to `messages`. That one field carries both incoming messages and delivery statuses. On a number that is also in the WhatsApp Business app, also subscribe to `smb_message_echoes`, so a team member's reply from the app pauses that chat's auto-replies (WIZ-77).
 6. Send a WhatsApp message to your business number. The API logs `whatsapp webhook accepted` and `whatsapp message received`.
 
 To try it without Meta, sign a sample payload yourself:

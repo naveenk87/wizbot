@@ -79,6 +79,8 @@ locals {
     AUTO_REPLY_FALLBACK_COOLDOWN_MINUTES     = tostring(var.auto_reply_fallback_cooldown_minutes)
     AUTO_REPLY_POLL_INTERVAL_SECONDS         = tostring(var.auto_reply_poll_interval_seconds)
     ADMIN_BASE_URL                           = "https://${local.admin_fqdn}"
+    # WIZ-77: the reply when a customer needs a person; the chat is then paused until Resume.
+    AUTO_REPLY_HANDOFF_TEXT = var.auto_reply_handoff_text
   }
 
   # Room availability and rates from MeruSync's Book Now endpoint (WIZ-49, replacing WIZ-47's
@@ -147,6 +149,8 @@ locals {
     local.llm_call_log_environment,
     local.availability_environment,
     { AVAILABILITY_TIMEZONE = var.availability_timezone },
+    # WIZ-77: check each WhatsApp message for a customer who needs a person.
+    { AUTO_REPLY_HANDOFF_ENABLED = tostring(var.auto_reply_handoff_enabled) },
   )
 
   admin_secrets = {

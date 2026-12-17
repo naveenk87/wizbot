@@ -24,7 +24,8 @@ How it is used:
 Contents:
     ReplyJobStatus: queued, running, sent, skipped, failed.
     SkipReason: why a job was skipped (or why a failed job's fallback wasn't sent).
-    ReplyKind: what was sent: the model's answer or the fallback text.
+    ReplyKind: what was sent: the model's answer, the fallback text or the handoff text
+        (WIZ-77).
     ReplyJob: one inbound message's auto-reply.
     AutoReplySetting: one business's switch.
 """
@@ -79,10 +80,12 @@ class SkipReason(StrEnum):
 
 
 class ReplyKind(StrEnum):
-    """What a sent job sent: the model's answer, or AUTO_REPLY_FALLBACK_TEXT."""
+    """What a sent job sent: the model's answer, AUTO_REPLY_FALLBACK_TEXT, or
+    AUTO_REPLY_HANDOFF_TEXT (WIZ-77: the customer needs a person; the chat is paused)."""
 
     ANSWER = "answer"
     FALLBACK = "fallback"
+    HANDOFF = "handoff"
 
 
 def _enum(enum: type[StrEnum], name: str, length: int = 16) -> Enum:
@@ -130,7 +133,7 @@ class ReplyJob(Base):
         String(32), comment="The admin's answer status: answered, no_answer, nothing_relevant..."
     )
     reply_kind: Mapped[ReplyKind | None] = mapped_column(
-        _enum(ReplyKind, "reply_kind"), comment="What was sent: answer or fallback."
+        _enum(ReplyKind, "reply_kind"), comment="What was sent: answer, fallback or handoff."
     )
     question_id: Mapped[str | None] = mapped_column(
         String(64), comment="The admin's knowledge_questions id for the answer."

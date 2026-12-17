@@ -48,6 +48,7 @@ class RecordingProcessor:
         self.fail = fail
         self.messages = []
         self.statuses = []
+        self.echoes = []
 
     async def process_message(self, item):
         """Record the message, or raise."""
@@ -58,6 +59,10 @@ class RecordingProcessor:
     async def process_status(self, item):
         """Record the status."""
         self.statuses.append(item)
+
+    async def process_echo(self, item):
+        """Record the echo (WIZ-77)."""
+        self.echoes.append(item)
 
 
 @pytest.fixture

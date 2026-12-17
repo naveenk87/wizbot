@@ -49,6 +49,8 @@ for _name in (
     "nice_date",
     "age_words",
     "reply_note",
+    "pause_reason",  # WIZ-77
+    "needs_person",  # WIZ-77
 ):
     templates.env.filters[_name] = getattr(chats, _name)
 templates.env.filters["stage_label"] = stage_label  # WIZ-39

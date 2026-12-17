@@ -79,6 +79,17 @@ class ConversationOut(BaseModel):
     auto_reply_paused: bool = Field(
         default=False, description="Auto-replies are paused for this conversation (WIZ-40)."
     )
+    auto_reply_paused_reason: str | None = Field(
+        default=None,
+        description=(
+            "Why auto-replies are paused (WIZ-77): handoff:asked_for_human, handoff:rude, "
+            "handoff:agitated, handoff:unhappy_with_reply, team_replied or admin. Null when "
+            "not paused."
+        ),
+    )
+    auto_reply_paused_at: datetime | None = Field(
+        default=None, description="When auto-replies were paused (WIZ-77)."
+    )
     history_cleared_at: datetime | None = Field(
         default=None,
         description=(
@@ -118,6 +129,14 @@ class ConversationOut(BaseModel):
             last_message_at=utc(conversation.last_message_at),
             last_message=preview,
             auto_reply_paused=bool(conversation.auto_reply_paused),
+            auto_reply_paused_reason=(
+                conversation.auto_reply_paused_reason if conversation.auto_reply_paused else None
+            ),
+            auto_reply_paused_at=(
+                utc(conversation.auto_reply_paused_at)
+                if conversation.auto_reply_paused and conversation.auto_reply_paused_at
+                else None
+            ),
             history_cleared_at=(
                 utc(conversation.history_cleared_at) if conversation.history_cleared_at else None
             ),
