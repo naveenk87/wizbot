@@ -21,6 +21,12 @@ Purpose:
     edits locked), the prompt gets the Guest details section, the availability check reuses
     the same read, and the response's `guest_details` carries the read for services/api to
     store against the chat.
+    WIZ-77: when AUTO_REPLY_HANDOFF_ENABLED, the message is checked first for a customer who
+    needs a person (wizbot_admin.handoff: keywords, then the "handoff_check" model, which runs
+    alongside the guest details read). On a handoff answer_question is not called and nothing
+    goes to knowledge_questions: the response has status "handoff", its handoff_reason
+    (asked_for_human, rude, agitated, unhappy_with_reply) and, on a first reply, the short
+    welcome in `greeting`; services/api sends its handoff text and pauses the chat.
     After a sent reply, POST /internal/contacts/{id}/summary/
     refresh refreshes the customer summary in the background when refresh_due() says so, with
     the same flow as the Chats Refresh button, and answers 202 straight away.
@@ -43,6 +49,8 @@ Contents:
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
 import hmac
 import logging
 import uuid
@@ -58,6 +66,7 @@ from starlette.concurrency import run_in_threadpool
 from .. import answering as ans
 from .. import availability as av
 from .. import guest_details as gd
+from .. import handoff as hf
 from ..ai.call_log import llm_call_context, with_llm_call_context
 from ..customer_summary import CustomerSummary, SummaryConfig, refresh_if_due
 from ..greeting import (
@@ -170,6 +179,24 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             stored = business.greeting if business is not None else None
             greeting = business_greeting(stored, settings.reply_greeting)
         history = [ans.ChatTurn(t.role, t.text, t.at) for t in body.history]
+        # WIZ-77: does the customer need a person? An obvious ask or abuse is answered at once;
+        # otherwise the model check runs alongside the guest details read below.
+        handoff_check: concurrent.futures.Future[hf.Handoff] | None = None
+        pool: concurrent.futures.ThreadPoolExecutor | None = None
+        if settings.auto_reply_handoff_enabled:
+            reason = hf.keyword_reason(body.question)
+            if reason is not None:
+                log.info("handoff by keyword reason=%s", reason)
+                return _handoff(hf.Handoff(True, reason, "keyword"), greeting)
+            pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="handoff")
+            handoff_check = pool.submit(
+                contextvars.copy_context().run,
+                hf.check_handoff,
+                body.question,
+                history,
+                registry=request.app.state.models,
+                timeout=settings.handoff_timeout_seconds,
+            )
         config = av.AvailabilityConfig.from_settings(settings)
         # WIZ-75: read the guest's details from this message first (one extract call, also
         # used by the availability check); what they just said wins, on this very reply.
@@ -184,6 +211,16 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             registry=request.app.state.models,
         )
         read = gd.read_from_stay(stay, av.snapshot_units(body.availability))
+        if handoff_check is not None and pool is not None:
+            try:
+                verdict = handoff_check.result()
+            except Exception:  # noqa: BLE001 - a failed check never stops the reply
+                log.exception("handoff check crashed")
+                verdict = hf.NO_HANDOFF
+            finally:
+                pool.shutdown(wait=False)
+            if verdict.handoff:
+                return _handoff(verdict, greeting, read)
         guest = gd.merge_read(known, read)
         availability = av.availability_for(
             body.question,
@@ -232,10 +269,28 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
         }
 
 
+def _handoff(verdict: hf.Handoff, greeting: str, read: gd.GuestRead | None = None) -> dict:
+    """The response for a customer who needs a person (WIZ-77): no answer, no question row."""
+    return {
+        "status": "handoff",
+        "handoff_reason": verdict.reason,
+        "reply_text": "",
+        # A first reply opens with the short welcome, as the fallback does (WIZ-52).
+        "greeting": short_welcome(greeting) if greeting else "",
+        "question_id": None,
+        "model": None,
+        "sources": [],
+        "availability": None,
+        # The guest details read alongside the check, still worth keeping.
+        "guest_details": None if read is None or read.is_empty() else read.to_json(),
+    }
+
+
 @router.post("/internal/replies", dependencies=[Internal])
 async def internal_reply(request: Request, body: ReplyRequest):
     """The reply text for a burst of customer messages: {status, reply_text, question_id,
-    model, sources, availability, greeting, guest_details}. Nothing is sent from here."""
+    model, sources, availability, greeting, guest_details, handoff_reason}. Nothing is sent
+    from here."""
     business_id = await run_in_threadpool(_admin_business, request, body.business_id)
     if business_id is None:
         return JSONResponse({"detail": "Unknown business."}, status_code=404)

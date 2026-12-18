@@ -163,6 +163,7 @@ def create_app(
                 auto_reply=auto_reply,
                 chat_reset=chat_reset,
                 status_match_wait_seconds=settings.whatsapp_status_match_wait_seconds,
+                team_reply_on_unknown_status=settings.team_reply_pause_on_unknown_status,
             )
         purge_task: asyncio.Task[None] | None = None
         if settings.webhook_log_enabled:

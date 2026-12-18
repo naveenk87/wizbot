@@ -25,6 +25,13 @@ Purpose:
     and get their wamid from its answer; a status that beats that answer waits briefly for it
     (status_match_wait_seconds) instead of being dropped.
 
+    WIZ-77: a message a team member typed in the WhatsApp Business app arrives as an echo
+    (smb_message_echoes). It pauses the customer's chat (reason team_replied, which also skips
+    queued reply jobs, app.services.handoff) and is stored as an outbound message, so Chats and
+    the chat history show it. With team_reply_on_unknown_status, a status for a wamid we never
+    sent (after the wait above) is taken as a team reply too. Our own sends never count: their
+    wamids are stored, or remembered by app.services.handoff when they have no row.
+
 How it is used:
     The lifespan in app.main sets MessageStore(app.state.sessionmaker, media=MediaDownloader(...))
     as app.state.webhook_processor, and app.services.whatsapp_webhook.run_processor calls it
@@ -34,7 +41,8 @@ How it is used:
 
 Contents:
     MessageStore: the WebhookProcessor; store(item) saves one message, False if already stored;
-        apply_status(item) records a status and moves the message forward.
+        apply_status(item) records a status and moves the message forward; process_echo(item)
+        pauses the chat for a team reply and stores it (WIZ-77).
     STATUS_RANK, statuses_before(status): the forward-only ordering of statuses.
     media_content(message, stored): the media object of a media message, if it has one.
     stored_type(message): the StoredMessageType to save for a webhook message.
@@ -71,11 +79,14 @@ from app.schemas.whatsapp_webhook import MediaContent, MessageType
 from app.schemas.whatsapp_webhook import Message as WebhookMessage
 from app.services.auto_reply import AutoReplyConfig, queue_reply_job
 from app.services.chat_reset import ChatResetter, is_reset_command
+from app.services.handoff import is_own_send, pause_for_team_reply
 from app.services.media import MediaDownloader
-from app.services.whatsapp_webhook import InboundMessage, StatusUpdate
+from app.services.whatsapp_webhook import InboundMessage, MessageEcho, StatusUpdate
 
 logger = logging.getLogger(__name__)
 
+# Echo types that change an earlier message rather than send one: they pause, but aren't stored.
+_ECHO_CHANGE_TYPES = ("revoke", "edit")
 # How often a status for an unknown wamid looks again while a send is in flight.
 STATUS_POLL_SECONDS = 0.25
 
@@ -165,6 +176,7 @@ class MessageStore:
         auto_reply: AutoReplyConfig | None = None,
         chat_reset: ChatResetter | None = None,
         status_match_wait_seconds: float = 0.0,
+        team_reply_on_unknown_status: bool = False,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.sessionmaker = sessionmaker
@@ -172,6 +184,7 @@ class MessageStore:
         self.auto_reply = auto_reply
         self.chat_reset = chat_reset
         self.status_match_wait_seconds = status_match_wait_seconds
+        self.team_reply_on_unknown_status = team_reply_on_unknown_status
         self.sleep = sleep
 
     async def process_message(self, item: InboundMessage) -> None:
@@ -183,6 +196,61 @@ class MessageStore:
     async def process_status(self, item: StatusUpdate) -> None:
         """Record the status and move the message forward (see apply_status())."""
         await self.apply_status(item)
+
+    async def process_echo(self, item: MessageEcho) -> None:
+        """A team member wrote to the customer from the WhatsApp Business app (WIZ-77): pause
+        the chat (team_replied) and store the message as outbound, in one transaction. A
+        repeated delivery, or an echo of one of our own sends, changes nothing."""
+        echo = item.message
+        business_id = item.business.id
+        log_extra = {"business_id": business_id, "wa_message_id": echo.id}
+        if not echo.to or is_own_send(echo.id):
+            return
+        async with self.sessionmaker() as session, session.begin():
+            known = await session.scalar(
+                select(Message.id).where(Message.wa_message_id == echo.id).limit(1)
+            )
+            if known is not None:
+                logger.info("whatsapp message echo already known", extra=log_extra)
+                return
+            conversation_id = await pause_for_team_reply(
+                session, business_id, echo.to, echo.timestamp, source="echo"
+            )
+            if conversation_id is None or echo.type in _ECHO_CHANGE_TYPES:
+                return
+            insert = _insert_for(session)
+            stored = await session.scalar(
+                insert(Message)
+                .values(
+                    business_id=business_id,
+                    conversation_id=conversation_id,
+                    direction=MessageDirection.OUTBOUND,
+                    wa_message_id=echo.id,
+                    type=stored_type(echo),
+                    text_body=text_body(echo),
+                    raw_payload=echo.raw,
+                    sent_at=echo.timestamp,
+                    status=MessageStatus.SENT,
+                )
+                .on_conflict_do_nothing(index_elements=[Message.wa_message_id])
+                .returning(Message.id)
+            )
+            if stored is not None:
+                await session.execute(
+                    update(Conversation)
+                    .where(
+                        Conversation.business_id == business_id,
+                        Conversation.id == conversation_id,
+                    )
+                    .values(
+                        last_message_at=_later(echo.timestamp, Conversation.last_message_at),
+                        updated_at=func.now(),
+                    )
+                )
+        logger.info(
+            "whatsapp message echo stored",
+            extra={**log_extra, "message_type": echo.type, "conversation_id": str(conversation_id)},
+        )
 
     async def store(self, item: InboundMessage) -> bool:
         """Store one inbound message. Returns False if it was already stored."""
@@ -335,6 +403,16 @@ class MessageStore:
             )
             if message_id is None:
                 logger.warning("ignoring status for unknown whatsapp message", extra=log_extra)
+                if self.team_reply_on_unknown_status and not is_own_send(status.id):
+                    # WIZ-77: not one of ours, so a team member sent it from the WhatsApp
+                    # Business app. Committed when the block ends.
+                    await pause_for_team_reply(
+                        session,
+                        business_id,
+                        status.recipient_id,
+                        status.timestamp,
+                        source="unknown_status",
+                    )
                 return False
 
             insert = _insert_for(session)

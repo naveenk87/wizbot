@@ -191,6 +191,12 @@ class Settings:
     # Welcome line (WIZ-42, wizbot_admin.greeting): the default opening of the first reply to a
     # new enquirer, for businesses that haven't set their own on the Chats page.
     reply_greeting: str = DEFAULT_GREETING
+    # Handoff to a person (WIZ-77, wizbot_admin.handoff): every WhatsApp message is checked
+    # first (keywords, then the "handoff_check" model within HANDOFF_TIMEOUT_SECONDS) for a
+    # customer who asks for a person, is rude or agitated, or is unhappy with the bot's answer.
+    # services/api then sends its AUTO_REPLY_HANDOFF_TEXT and pauses the chat. False skips it.
+    auto_reply_handoff_enabled: bool = True
+    handoff_timeout_seconds: float = 8.0
     # Room availability in replies (WIZ-47, WIZ-49, wizbot_admin.availability). services/api
     # caches MeruSync's rooms and rates (its AVAILABILITY_* settings) and sends them with each
     # reply; false here ignores them. Dates are read from the chat by the "extract" model within
@@ -326,6 +332,10 @@ class Settings:
                 k.strip() for k in os.environ.get("ADMIN_INTERNAL_KEYS", "").split(",") if k.strip()
             ),
             reply_greeting=os.environ.get("REPLY_GREETING", cls.reply_greeting),
+            auto_reply_handoff_enabled=_bool(os.environ.get("AUTO_REPLY_HANDOFF_ENABLED"), True),
+            handoff_timeout_seconds=float(
+                os.environ.get("HANDOFF_TIMEOUT_SECONDS") or cls.handoff_timeout_seconds
+            ),
             availability_enabled=_bool(os.environ.get("AVAILABILITY_ENABLED"), False),
             availability_timezone=os.environ.get("AVAILABILITY_TIMEZONE")
             or cls.availability_timezone,

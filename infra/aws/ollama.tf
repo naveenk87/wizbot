@@ -33,6 +33,8 @@ locals {
     MODEL_LLM_ANSWER          = var.answer_model
     # Reading stay dates for availability checks (WIZ-47).
     MODEL_LLM_EXTRACT = var.extract_model
+    # Whether a WhatsApp customer needs a person (WIZ-77).
+    MODEL_LLM_HANDOFF_CHECK = var.handoff_check_model
     # Claude's per-request timeout (WIZ-35), below the admin's 30s ANSWER_TIMEOUT_SECONDS.
     ANTHROPIC_TIMEOUT_SECONDS = tostring(var.anthropic_timeout_seconds)
     # Reply cap (thinking included) and WhatsApp reply effort.

@@ -154,6 +154,14 @@ class Settings(BaseSettings):
     auto_reply_deposit_ack_text: str = (
         "Thank you for sending the transfer. The team will block the room and confirm shortly."
     )
+    # WIZ-77: sent when the admin's handoff check says the customer needs a person (asked for
+    # one, rude, agitated or unhappy with the answer); the chat is then paused until a team
+    # member presses Resume on the Chats page. The check itself is the admin's
+    # AUTO_REPLY_HANDOFF_ENABLED. Any wording with the same meaning works.
+    auto_reply_handoff_text: str = "One of our team members will get back to you shortly."
+    # WIZ-77: a status for a wamid WizBot never sent is taken as a team member's reply from
+    # the WhatsApp Business app and pauses the chat, like an smb_message_echoes webhook.
+    team_reply_pause_on_unknown_status: bool = True
     auto_reply_poll_interval_seconds: float = 1.0
     # A running job whose worker went away is retried after this long.
     auto_reply_lease_seconds: int = 120

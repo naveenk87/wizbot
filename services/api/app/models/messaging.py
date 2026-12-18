@@ -17,7 +17,8 @@ Contents:
     MessageDirection, StoredMessageType, MessageStatus: enums stored as checked VARCHAR columns.
     Contact: a customer, one row per (business, WhatsApp number).
     Conversation: a business's conversation with one contact (auto_reply_paused: WIZ-40,
-        migration 0008; history_cleared_at/by: WIZ-43, migration 0010).
+        migration 0008; history_cleared_at/by: WIZ-43, migration 0010;
+        auto_reply_paused_reason/at: WIZ-77, migration 0015).
     Message: one inbound or outbound message, with Meta's raw JSON (outbound: the request we
         sent). wa_message_id is null and status pending while an outbound send is in flight
         (WIZ-12/WIZ-28, migration 0009).
@@ -187,6 +188,17 @@ class Conversation(Base):
         default=False,
         server_default=false(),
         comment="An admin paused auto-replies for this conversation (WIZ-40).",
+    )
+    auto_reply_paused_reason: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        comment=(
+            "Why auto-replies are paused (WIZ-77): handoff:<reason>, team_replied or admin. "
+            "Null when not paused."
+        ),
+    )
+    auto_reply_paused_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="When auto-replies were paused (WIZ-77)."
     )
     history_cleared_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),

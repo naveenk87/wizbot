@@ -227,6 +227,12 @@ variable "extract_model" {
   default     = "anthropic:claude-haiku-5-5"
 }
 
+variable "handoff_check_model" {
+  description = "MODEL_LLM_HANDOFF_CHECK for the admin (provider:model): decides whether a WhatsApp customer needs a person (WIZ-77). Claude by default, like extract."
+  type        = string
+  default     = "anthropic:claude-haiku-5-5"
+}
+
 variable "answer_model" {
   description = "MODEL_LLM_ANSWER for the admin's Ask page (provider:model). Claude by default (WIZ-35): the local 4B model is too slow on CPU. ollama:qwen3:4b-instruct keeps answers on our own servers."
   type        = string
@@ -379,6 +385,18 @@ variable "auto_reply_fallback_text" {
   description = "AUTO_REPLY_FALLBACK_TEXT (WIZ-40): sent when the knowledge base has no answer."
   type        = string
   default     = "Thanks for your message. I'll check with the team and get back to you shortly."
+}
+
+variable "auto_reply_handoff_enabled" {
+  description = "AUTO_REPLY_HANDOFF_ENABLED for the admin (WIZ-77): check each WhatsApp message for a customer who asks for a person, is rude or agitated, or is unhappy with the answer. The API then sends auto_reply_handoff_text and pauses the chat until Resume on the Chats page."
+  type        = bool
+  default     = true
+}
+
+variable "auto_reply_handoff_text" {
+  description = "AUTO_REPLY_HANDOFF_TEXT (WIZ-77): sent when a customer needs a person. Any wording with the same meaning works."
+  type        = string
+  default     = "One of our team members will get back to you shortly."
 }
 
 variable "auto_reply_fallback_cooldown_minutes" {

@@ -181,6 +181,9 @@ def test_real_sample_is_accepted_by_the_endpoint():
         async def process_status(self, item):
             pass
 
+        async def process_echo(self, item):
+            pass
+
     settings = make_settings(
         whatsapp_app_secret=TEST_APP_SECRET, whatsapp_phone_number_id="1000000000000002"
     )

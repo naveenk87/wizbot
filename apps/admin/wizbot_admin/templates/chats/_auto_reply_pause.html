@@ -1,13 +1,22 @@
 {#- "Pause auto-replies for this chat" in the details panel (WIZ-40), above Stage
-    (PUT /v1/conversations/{id}/auto-reply). Paused chats get no auto-replies until resumed. -#}
+    (PUT /v1/conversations/{id}/auto-reply). Paused chats get no auto-replies until resumed.
+    WIZ-77: a paused chat says why and when (handoff to the team, a team reply from WhatsApp,
+    or an admin); Resume is the only way back. -#}
 {%- set paused = conversation.auto_reply_paused -%}
 <section class="details-section auto-reply-section" aria-labelledby="auto-reply-heading" data-auto-reply-section>
   <h3 class="details-section-title" id="auto-reply-heading">Auto-replies</h3>
   <p class="auto-reply-state">
     {%- if not auto_replies.enabled %}Off for this business.
-    {%- elif paused %}Paused for this chat.
+    {%- elif paused %}
+      {%- set why = conversation.auto_reply_paused_reason | pause_reason %}
+      {%- if why %}Paused: {{ why }}
+        {%- if conversation.auto_reply_paused_at %}, <time datetime="{{ conversation.auto_reply_paused_at | iso }}" data-format="message">{{ conversation.auto_reply_paused_at | short_time }}</time>{% endif %}.
+      {%- else %}Paused for this chat.{% endif %}
     {%- else %}On for this chat.{% endif %}
   </p>
+  {%- if paused and auto_replies.enabled and (conversation.auto_reply_paused_reason or '').startswith('handoff:') %}
+  <p class="auto-reply-hint muted">The bot told the customer a team member will get back to them. Reply from WhatsApp, then resume when the bot can take over again.</p>
+  {%- endif %}
   <form method="post" action="/chats/{{ conversation.id }}/auto-reply">
     <input type="hidden" name="paused" value="{{ '0' if paused else '1' }}">
     <button type="submit" class="btn btn-small">{{ 'Resume auto-replies for this chat' if paused else 'Pause auto-replies for this chat' }}</button>

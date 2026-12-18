@@ -166,7 +166,10 @@ class TestReplies:
         assert body["sources"][0]["title"] == "Parking"
         # WIZ-75: every reply first reads the guest's details with the extract model (here
         # none is configured, so it falls back to "summarise", whose reply isn't JSON).
-        assert client.app.state.models.asked == ["extract", "summarise", "chat_reply"]
+        # WIZ-77: the handoff check (handoff_check, else extract) runs alongside, in a thread.
+        asked = client.app.state.models.asked
+        assert asked[-1] == "chat_reply"
+        assert set(asked) == {"handoff_check", "extract", "summarise", "chat_reply"}
         with client.app.state.session_factory() as db:
             row = db.scalars(select(KnowledgeQuestion)).one()
         assert row.id == body["question_id"]

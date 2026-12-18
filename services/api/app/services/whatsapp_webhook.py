@@ -14,7 +14,9 @@ Contents:
     signature_is_valid(app_secret, body, header): check X-Hub-Signature-256 in constant time.
     verify_token_matches(configured, received): check the GET handshake's verify token.
     Business, BusinessResolver, SettingsBusinessResolver: map a phone_number_id to a business.
-    InboundMessage, StatusUpdate, RoutedDelivery: one delivery split into per-business items.
+    InboundMessage, StatusUpdate, MessageEcho, RoutedDelivery: one delivery split into
+        per-business items (MessageEcho, WIZ-77: a message the business sent from the WhatsApp
+        Business app, field smb_message_echoes).
     WebhookProcessor, LoggingProcessor: the background work for each item, and a logging default.
     route_payload(payload, resolver): split a delivery into messages and statuses.
     run_processor(processor, routed): process each item, so one failure doesn't stop the rest;
@@ -35,6 +37,9 @@ from app.schemas.whatsapp_webhook import Contact, Message, Metadata, Status, Web
 logger = logging.getLogger(__name__)
 
 SIGNATURE_PREFIX = "sha256="
+# The webhook fields we act on: customer messages and statuses, and messages the business sent
+# from the WhatsApp Business app (WIZ-77, numbers on both the app and the Cloud API).
+ROUTED_FIELDS = ("messages", "smb_message_echoes")
 
 
 def signature_is_valid(app_secret: str, body: bytes, header: str | None) -> bool:
@@ -113,6 +118,16 @@ class StatusUpdate:
     status: Status
 
 
+@dataclass(frozen=True)
+class MessageEcho:
+    """A message the business typed in the WhatsApp Business app (smb_message_echoes, WIZ-77):
+    `message.to` is the customer."""
+
+    business: Business
+    metadata: Metadata
+    message: Message
+
+
 class WebhookProcessor(Protocol):
     """Background work for each delivery item. Runs after the 200 has been sent."""
 
@@ -122,6 +137,10 @@ class WebhookProcessor(Protocol):
 
     async def process_status(self, item: StatusUpdate) -> None:
         """Handle one status update."""
+        ...
+
+    async def process_echo(self, item: MessageEcho) -> None:
+        """Handle one message sent from the WhatsApp Business app (WIZ-77)."""
         ...
 
 
@@ -153,19 +172,36 @@ class LoggingProcessor:
             },
         )
 
+    async def process_echo(self, item: MessageEcho) -> None:
+        """Log the echo's business, number, ID and type."""
+        logger.info(
+            "whatsapp message echo received",
+            extra={
+                "business_id": item.business.id,
+                "phone_number_id": item.metadata.phone_number_id,
+                "wa_message_id": item.message.id,
+                "message_type": item.message.type,
+            },
+        )
+
 
 @dataclass
 class RoutedDelivery:
-    """The messages and statuses of one delivery that belong to a known business."""
+    """The messages, statuses and echoes of one delivery that belong to a known business."""
 
     messages: list[InboundMessage] = field(default_factory=list)
     statuses: list[StatusUpdate] = field(default_factory=list)
+    echoes: list[MessageEcho] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.messages or self.statuses or self.echoes)
 
 
 async def route_payload(payload: WebhookPayload, resolver: BusinessResolver) -> RoutedDelivery:
-    """Split a delivery into per-business messages and statuses.
+    """Split a delivery into per-business messages, statuses and echoes.
 
-    Changes for an unknown phone_number_id are logged and dropped, as are non-"messages" fields.
+    Changes for an unknown phone_number_id are logged and dropped, as are fields other than
+    "messages" and "smb_message_echoes".
     """
     routed = RoutedDelivery()
     if payload.object != "whatsapp_business_account":
@@ -174,7 +210,7 @@ async def route_payload(payload: WebhookPayload, resolver: BusinessResolver) -> 
 
     for entry in payload.entry:
         for change in entry.changes:
-            if change.field != "messages":
+            if change.field not in ROUTED_FIELDS:
                 logger.info("ignoring webhook field", extra={"field": change.field})
                 continue
             value = change.value
@@ -201,6 +237,11 @@ async def route_payload(payload: WebhookPayload, resolver: BusinessResolver) -> 
                 routed.statuses.append(
                     StatusUpdate(business=business, metadata=value.metadata, status=status)
                 )
+            for echo in value.message_echoes:
+                if echo.to:
+                    routed.echoes.append(
+                        MessageEcho(business=business, metadata=value.metadata, message=echo)
+                    )
     return routed
 
 
@@ -227,4 +268,13 @@ async def run_processor(processor: WebhookProcessor, routed: RoutedDelivery) -> 
                 "failed to process whatsapp status", extra={"wa_message_id": status.status.id}
             )
             errors.append(f"status {status.status.id}: {type(exc).__name__}: {exc}")
+    for echo in routed.echoes:
+        try:
+            await processor.process_echo(echo)
+        except Exception as exc:
+            logger.exception(
+                "failed to process whatsapp message echo",
+                extra={"wa_message_id": echo.message.id},
+            )
+            errors.append(f"echo {echo.message.id}: {type(exc).__name__}: {exc}")
     return errors

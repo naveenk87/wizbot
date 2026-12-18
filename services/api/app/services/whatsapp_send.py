@@ -62,6 +62,7 @@ from app.models.messaging import (
 )
 from app.schemas.conversations import utc
 from app.services.auto_reply import OutgoingReply
+from app.services.handoff import remember_own_send
 from app.services.media import AccessTokenProvider
 
 logger = logging.getLogger(__name__)
@@ -371,6 +372,9 @@ class SendService:
         }
         log_extra: dict[str, Any] = {"business_id": business_id, "unstored": True}
         wamid = await self._call_with_retries(phone_number_id, token, payload, log_extra)
+        # WIZ-77: no messages row knows this wamid, so its statuses must not look like a
+        # team member's reply.
+        remember_own_send(wamid)
         logger.info("whatsapp send accepted", extra={**log_extra, "wa_message_id": wamid})
         return wamid
 

@@ -197,6 +197,37 @@ FALLBACK_NOTES = {
 }
 
 
+# WIZ-77: why a chat's auto-replies are paused (services/api auto_reply_paused_reason).
+PAUSE_REASONS = {
+    "handoff:asked_for_human": "customer asked for a person",
+    "handoff:rude": "customer was rude",
+    "handoff:agitated": "customer was upset or angry",
+    "handoff:unhappy_with_reply": "customer was unhappy with a reply",
+    "handoff:other": "customer needs a person",
+    "team_replied": "team replied from WhatsApp",
+    "admin": "by an admin",
+}
+
+
+def pause_reason(reason: str | None) -> str:
+    """Why a chat is paused, in words: "customer asked for a person"; "" when not known (a
+    chat paused before WIZ-77, or an unknown reason)."""
+    if not reason:
+        return ""
+    if reason in PAUSE_REASONS:
+        return PAUSE_REASONS[reason]
+    return PAUSE_REASONS["handoff:other"] if reason.startswith("handoff:") else ""
+
+
+def needs_person(conversation: dict[str, Any] | None) -> bool:
+    """Whether the chat is paused because the bot handed it to the team (WIZ-77), for the
+    "Needs a person" marker on the chat list."""
+    conversation = conversation or {}
+    return bool(conversation.get("auto_reply_paused")) and str(
+        conversation.get("auto_reply_paused_reason") or ""
+    ).startswith("handoff:")
+
+
 def reply_note(message: dict[str, Any] | None) -> str:
     """Why a customer message got no auto-reply, or got the fallback; "" when it was answered,
     is still waiting, or was answered together with a later message (superseded)."""
@@ -204,6 +235,8 @@ def reply_note(message: dict[str, Any] | None) -> str:
     status = reply.get("status")
     if status == "skipped":
         return SKIP_NOTES.get(reply.get("skip_reason") or "", "")
+    if reply.get("reply_kind") == "handoff":
+        return "Handed to the team: auto-replies paused for this chat"
     if reply.get("reply_kind") == "fallback":
         return FALLBACK_NOTES.get(
             reply.get("answer_status") or "", "Sent fallback: answers were unavailable"

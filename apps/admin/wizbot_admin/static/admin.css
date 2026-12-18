@@ -310,6 +310,8 @@ main.page-chats { max-width: 1600px; padding: 0 16px 16px; }
 .chip-stage-booked { color: var(--chip-pending-fg); background: var(--chip-pending-bg); }
 .chip-stage-staying { color: var(--chip-ok-fg); background: var(--accent-soft); }
 .chip-stage-enquirer, .chip-stage-past { color: var(--muted); background: var(--canvas); }
+/* WIZ-77: a chat the bot handed to the team (paused until Resume). */
+.chat-row-bottom .chip-needs-person { flex: none; padding: 0 8px; font-size: 11px; color: var(--error-fg); background: var(--error-bg); }
 .details-section { display: grid; gap: 12px; padding: 20px 24px; border-bottom: 1px solid var(--line); }
 .details-section-title { margin: 0; font-size: 13px; font-weight: 500; color: var(--accent); }
 .stage-current { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
@@ -540,6 +542,7 @@ details.ask-source-text p { margin: 0; }
 .auto-reply-global { flex-basis: 100%; font-size: 12px; }
 .auto-reply-notice { flex-basis: 100%; font-size: 12px; color: var(--chip-ok-fg); }
 .auto-reply-state { margin: 0; font-size: 14px; color: var(--fg); }
+.auto-reply-hint { margin: 0; font-size: 13px; }
 .chip-auto-reply { padding: 0 6px; font-size: 10px; color: var(--chip-ok-fg); background: var(--accent-soft); }
 .msg-out .chip-auto-reply { background: var(--panel); }
 .msg-reply-note { margin-top: 2px !important; font-size: 12px; font-style: italic; color: var(--muted); }

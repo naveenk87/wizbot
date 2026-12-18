@@ -41,6 +41,7 @@ from app.services.webhook_log import (
     signature_result,
 )
 from app.services.whatsapp_webhook import (
+    ROUTED_FIELDS,
     BusinessResolver,
     RoutedDelivery,
     WebhookProcessor,
@@ -89,19 +90,23 @@ def _ignored_reason(payload: WebhookPayload) -> str:
     if payload.object != "whatsapp_business_account":
         return f"unexpected object {payload.object!r}"
     fields = {change.field for entry in payload.entry for change in entry.changes}
-    if fields - {"messages"} and "messages" not in fields:
+    if not fields & set(ROUTED_FIELDS):
         return f"ignored field {', '.join(sorted(fields))}"
     for entry in payload.entry:
         for change in entry.changes:
-            if change.field == "messages" and (change.value.messages or change.value.statuses):
+            value = change.value
+            if change.field in ROUTED_FIELDS and (
+                value.messages or value.statuses or value.message_echoes
+            ):
                 return "unknown phone_number_id"
     return "no messages or statuses"
 
 
 def _business_id(routed: RoutedDelivery) -> str | None:
-    if routed.messages:
-        return routed.messages[0].business.id
-    return routed.statuses[0].business.id if routed.statuses else None
+    for items in (routed.messages, routed.statuses, routed.echoes):
+        if items:
+            return items[0].business.id
+    return None
 
 
 @router.get(
@@ -216,9 +221,13 @@ async def receive_webhook(
     routed = await route_payload(payload, resolver)
     logger.info(
         "whatsapp webhook accepted",
-        extra={"messages": len(routed.messages), "statuses": len(routed.statuses)},
+        extra={
+            "messages": len(routed.messages),
+            "statuses": len(routed.statuses),
+            "echoes": len(routed.echoes),
+        },
     )
-    if not (routed.messages or routed.statuses):
+    if not routed:
         call.error = _ignored_reason(payload)
         return answer(status.HTTP_200_OK)
 

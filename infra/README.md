@@ -61,6 +61,8 @@ Rough cost at the defaults: about $90 to $110 a month, plus about $170 for Ollam
 | `ollama_models` | `["nomic-embed-text:latest", "qwen3:4b-instruct"]` | Pulled on every start (a no-op once on EFS); the health check waits for all of them |
 | `knowledge_embedding_model` | `ollama:nomic-embed-text:latest` | Passed to the admin as `MODEL_EMBEDDING_KNOWLEDGE` |
 | `answer_model`, `chat_reply_model` | `anthropic:claude-haiku-5-5` | Passed to the admin as `MODEL_LLM_ANSWER` and `MODEL_LLM_CHAT_REPLY` (WIZ-35). Set them to `ollama:qwen3:4b-instruct` to keep answers on our own servers |
+| `handoff_check_model` | `anthropic:claude-haiku-5-5` | `MODEL_LLM_HANDOFF_CHECK`: decides whether a WhatsApp customer needs a person (WIZ-77) |
+| `auto_reply_handoff_enabled`, `auto_reply_handoff_text` | `true`, "One of our team members will get back to you shortly." | WIZ-77: the admin gets `AUTO_REPLY_HANDOFF_ENABLED` (the check), the API `AUTO_REPLY_HANDOFF_TEXT` (the reply before the chat is paused) |
 | `anthropic_timeout_seconds` | `20` | `ANTHROPIC_TIMEOUT_SECONDS`, below the admin's 30 second answer timeout |
 | `anthropic_max_tokens`, `anthropic_chat_reply_effort` | `2048`, `low` | `ANTHROPIC_MAX_TOKENS` (Claude's reply cap, thinking included) and `ANTHROPIC_CHAT_REPLY_EFFORT` (thinking effort for WhatsApp replies; empty uses the model's default) |
 | `ollama_keep_alive`, `ollama_timeout_seconds` | `24h`, `120` | How long a model stays loaded; the admin's request timeout |

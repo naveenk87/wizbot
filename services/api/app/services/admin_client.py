@@ -16,7 +16,7 @@ How it is used:
 
 Contents:
     AdminUnavailable: the admin can't be reached, refused the key, or answered badly.
-    AdminAnswer: the admin's answer: status, reply_text, question_id, model.
+    AdminAnswer: the admin's answer: status, reply_text, question_id, model, handoff_reason.
     AnswerSource: what the worker needs (reply, refresh_summary); AdminClient implements it.
     AdminClient: the httpx implementation.
     TIMEOUT_MARGIN_SECONDS: added to ANSWER_TIMEOUT_SECONDS for the reply call.
@@ -50,6 +50,9 @@ class AdminAnswer:
     greeting: str = ""
     # WIZ-75: the guest details the admin read for this reply (dates, party, chosen rooms).
     guest_details: dict[str, Any] | None = None
+    # WIZ-77: with status "handoff", why the customer needs a person (asked_for_human, rude,
+    # agitated, unhappy_with_reply).
+    handoff_reason: str | None = None
 
 
 class AnswerSource(Protocol):
@@ -90,7 +93,7 @@ class AdminClient:
 
     async def reply(self, body: dict[str, Any]) -> AdminAnswer:
         """POST /internal/replies and read {status, reply_text, question_id, model,
-        availability, greeting, guest_details}."""
+        availability, greeting, guest_details, handoff_reason}."""
         resp = await self._post("/internal/replies", body, self.timeout)
         if resp.status_code != 200:
             raise AdminUnavailable(f"POST /internal/replies returned {resp.status_code}")
@@ -107,6 +110,9 @@ class AdminClient:
                 greeting=str(data.get("greeting") or ""),
                 guest_details=(
                     data["guest_details"] if isinstance(data.get("guest_details"), dict) else None
+                ),
+                handoff_reason=(
+                    str(data["handoff_reason"]) if data.get("handoff_reason") else None
                 ),
             )
         except (ValueError, KeyError, TypeError) as exc:
