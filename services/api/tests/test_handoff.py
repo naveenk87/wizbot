@@ -455,3 +455,23 @@ async def test_reply_jobs_of_other_chats_are_left_alone(sessionmaker):
     async with sessionmaker() as session:
         row = await session.get(ReplyJob, other_job.id)
     assert row is not None and row.status == ReplyJobStatus.QUEUED
+
+
+@pytest.mark.parametrize("how", ["team_replied", "admin"])  # handoff: see above
+async def test_a_paused_chat_never_reaches_the_admin_so_no_handoff_check_runs(sessionmaker, how):
+    """The handoff check (keywords and model) runs in the admin's /internal/replies, which a
+    paused chat's jobs never call: they are skipped (paused) first, so no model cost."""
+    conversation, _, _ = await chat(sessionmaker, [Msg(0, "Hello")])
+    if how == "team_replied":
+        await deliver(MessageStore(sessionmaker), echo_payload(minute=1))
+    else:
+        async with sessionmaker() as session:
+            await AutoReplyStore(session, "shop").set_paused(conversation.id, True)
+    from tests.support.auto_reply import add_inbound
+
+    await add_inbound(sessionmaker, conversation, "Can I get a human?", T0 + timedelta(minutes=2))
+    worker, admin, sender, _ = worker_for(sessionmaker, 3, CONFIG, HANDOFF)
+    await worker.run_once()
+    assert admin.bodies == []
+    assert sender.sent == []
+    assert {j.skip_reason for j in await jobs(sessionmaker)} == {SkipReason.PAUSED}
