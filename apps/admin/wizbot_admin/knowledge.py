@@ -454,6 +454,33 @@ def catalog_link(db: Session, business_id: str) -> str | None:
     return None
 
 
+# WIZ-78 (Naveen): the message to add when nothing is free for the guest's dates lives in the
+# business's own knowledge, as a text item titled "Booking full message" (any title with
+# "booking full" in it). Its body is sent word for word after the "fully booked" line.
+_BOOKING_FULL_TITLE = re.compile(r"booking[\s_-]*full", re.IGNORECASE)
+BOOKING_FULL_MAX_CHARS = 1000
+
+
+def booking_full_message(db: Session, business_id: str) -> str | None:
+    """The "Booking full message" from this business's knowledge (WIZ-78), or None.
+
+    The newest text item whose title contains "booking full" and whose body is not blank. Its
+    ingestion status doesn't matter: the admin's own words are the message. Never anything
+    from another business; cut at BOOKING_FULL_MAX_CHARS."""
+    stmt = (
+        select(KnowledgeItem)
+        .where(KnowledgeItem.business_id == business_id, KnowledgeItem.kind == "text")
+        .order_by(KnowledgeItem.updated_at.desc(), KnowledgeItem.created_at.desc())
+    )
+    for item in db.scalars(stmt):
+        if not _BOOKING_FULL_TITLE.search(item.title or ""):
+            continue
+        text = (item.text or "").replace("\r\n", "\n").strip()
+        if text:
+            return text[:BOOKING_FULL_MAX_CHARS].strip()
+    return None
+
+
 def item_json(item: KnowledgeItem, include_text: bool = False) -> dict:
     """An item as JSON for /api/knowledge (file bytes are never included)."""
     out = {

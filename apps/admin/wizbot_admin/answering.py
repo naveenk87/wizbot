@@ -710,6 +710,11 @@ def answer_question(
         # the guest's own words; a question about one room names it. WIZ-64: send the room catalog link from the knowledge, if there is one, and ask
         # the guest to pick from it (availability_block falls back to the room list).
         availability = replace(availability, catalog_url=kb.catalog_link(db, business_id))
+    elif availability is not None and availability.status == "none_free":
+        # WIZ-78: nothing free: add the "Booking full message" from the knowledge, if any.
+        availability = replace(
+            availability, full_message=kb.booking_full_message(db, business_id)
+        )
     elif availability is not None and availability.choice and len(availability.choice.rooms) > 1:
         # WIZ-60: several chosen rooms: search for them so the reply can see their floors.
         query = f"{query} {' '.join(r.name for r in availability.choice.rooms)}"
