@@ -1339,3 +1339,53 @@ def test_no_prompt_says_lovely():
         text = path.read_text(encoding="utf-8")
         assert "Lovely!" not in text and "reply: Lovely" not in text, path
     assert not any("lovely" in w.lower() for w in av.NEED_WORDS.values())
+
+
+# ----- WIZ-78: the "Booking full message" from the knowledge when nothing is free -----
+
+FULL_MSG = "We have a sister property nearby.\nCall us on +91 99999 99999 to check."
+
+
+def test_booking_full_message_comes_from_a_booking_full_item(app_db):
+    client, business_id, db, _ = app_db
+    assert kb.booking_full_message(db, business_id) is None
+    add_text(client, "We are open 9 to 5.", title="Opening hours")  # not the item
+    assert kb.booking_full_message(db, business_id) is None
+    add_text(client, f"  {FULL_MSG}\r\n", title="Booking full message")
+    assert kb.booking_full_message(db, business_id) == FULL_MSG
+    assert kb.booking_full_message(db, "another-business") is None
+
+
+def test_a_full_single_date_adds_the_booking_full_message():
+    stay = av.check_stay(ROOMS, date(2026, 12, 20), date(2026, 12, 21))
+    check = replace(stay, one_night_assumed=True, full_message=FULL_MSG)
+    assert av.fully_booked_message(check) == f"Sorry, we're fully booked on 20 Dec.\n{FULL_MSG}"
+    block = av.availability_block(check)
+    assert f'"Sorry, we\'re fully booked on 20 Dec.\n{FULL_MSG}"' in block
+    # No item: WIZ-73's line alone.
+    plain = av.availability_block(replace(check, full_message=None))
+    assert '"Sorry, we\'re fully booked on 20 Dec."' in plain and FULL_MSG not in plain
+
+
+def test_a_full_range_adds_the_booking_full_message_instead_of_asking():
+    stay = av.check_stay(ROOMS, date(2026, 12, 20), date(2026, 12, 22))
+    block = av.availability_block(replace(stay, full_message=FULL_MSG))
+    assert f'"{FULL_MSG}"' in block and "try other dates" not in block
+    assert "try other dates" in av.availability_block(stay)
+
+
+def test_answer_adds_the_booking_full_message_only_when_nothing_is_free(app_db):
+    client, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    add_text(client, FULL_MSG, title="Booking full message")
+    full = av.check_stay(ROOMS, date(2026, 12, 20), date(2026, 12, 22))
+    assert full.status == "none_free"
+    llm = FakeLLM(reply="Sorry, nothing is free.")
+    answer = ans.answer_question(db, business_id, "Free 20-22 Dec?", retriever=pipeline,
+                                 llm=llm, availability=full)
+    assert FULL_MSG in llm.prompt and answer.availability["full_message"] is True
+    llm = FakeLLM(reply="Rooms.")
+    free = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
+    ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline, llm=llm,
+                        availability=free)
+    assert FULL_MSG not in llm.prompt

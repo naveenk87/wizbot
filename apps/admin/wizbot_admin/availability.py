@@ -643,6 +643,9 @@ class Availability:
     # WIZ-64: the room catalog link from the business's knowledge (knowledge.catalog_link),
     # added by answer_question when the reply lists the free rooms.
     catalog_url: str | None = None
+    # WIZ-78: the "Booking full message" from the business's knowledge
+    # (knowledge.booking_full_message), added by answer_question when nothing is free.
+    full_message: str | None = None
     # WIZ-68: units that are the whole property (scope full_house), never named in the
     # free-rooms message: free only when every room is, booked whenever any room is.
     whole_units: tuple[str, ...] = ()
@@ -680,6 +683,7 @@ class Availability:
             "currency": priced[0].currency if priced else None,
             "price_from": any(u.price_from for u in priced),
             "catalog_url": self.catalog_url,
+            "full_message": bool(self.full_message),
             "data_status": self.data_status,
             "data_age_seconds": self.data_age_seconds,
             "source": self.source,
@@ -1149,9 +1153,11 @@ FULLY_BOOKED = "Sorry, we're fully booked on {day}."
 
 
 def fully_booked_message(check: Availability) -> str:
-    """The reply for a single date with nothing free (WIZ-73), sent word for word."""
+    """The reply for a single date with nothing free (WIZ-73), sent word for word. WIZ-78:
+    the business's "Booking full message" from the knowledge follows on its own line."""
     day = check.check_in.strftime("%-d %b") if check.check_in else "that date"
-    return FULLY_BOOKED.format(day=day)
+    message = FULLY_BOOKED.format(day=day)
+    return f"{message}\n{check.full_message}" if check.full_message else message
 
 
 def needs_for(
@@ -1283,9 +1289,16 @@ def availability_block(
     elif full_on_the_day:
         # WIZ-73 (Naveen): a full date gets told so, with no people / nights question.
         lines.append(
-            "Nothing is free on that date. Reply with exactly this, word for word, and "
-            f'nothing else: "{fully_booked_message(check)}" Do not ask how many people or how '
-            "many nights, and never give any booking link."
+            "Nothing is free on that date. Reply with exactly this, word for word, keeping its "
+            f'line breaks, and nothing else: "{fully_booked_message(check)}" Do not ask how '
+            "many people or how many nights, and never give any booking link."
+        )
+    elif check.full_message:
+        # WIZ-78 (Naveen): the business's "Booking full message" instead of our own question.
+        lines.append(
+            "Nothing is free for these dates: say so in one short sentence, then add exactly "
+            "this on a new line, word for word, keeping its line breaks: "
+            f'"{check.full_message}" Ask nothing else. Never give any booking link.'
         )
     else:
         lines.append(
