@@ -15,6 +15,10 @@ keyword_handoff:
   - {text: "call me back asap", reason: asked_for_human}
   - {text: "Put me through to reception", reason: asked_for_human}
   - {text: "talk with the owner", reason: asked_for_human}
+  # Seen live 2026-12-18 (before PR #89 was deployed, the bot gave out the host's number).
+  - {text: "Can I get a human?", reason: asked_for_human}
+  - {text: "can i get a person", reason: asked_for_human}
+  - {text: "I want to speak to the host", reason: asked_for_human}
   - {text: "you idiots, I booked last week", reason: rude}
   - {text: "This is a scam", reason: rude}
   - {text: "shut up and answer", reason: rude}
@@ -27,6 +31,7 @@ model_handoff:
   - {text: "This is ridiculous, I've been waiting all day for a confirmation", reason: agitated}
   - {text: "I will post a review about how bad this is", reason: agitated}
   - {text: "Is this an automated reply? I'd rather deal with a person", reason: asked_for_human}
+  - {text: "How can I contact the host?", reason: asked_for_human}
 
 no_handoff:
   - {text: "Do you have parking?"}
@@ -41,5 +46,7 @@ no_handoff:
   - {text: "I need someone to pick us up from the station"}
   - {text: "We are 4 people, 2 adults and 2 children"}
   - {text: "Call me Raj"}
+  - {text: "Can I get the host's number for check-in?"}
+  - {text: "We need a room for one person"}
   - {text: "Thanks a lot!"}
   - {text: "Hi"}

@@ -12,8 +12,8 @@ system: |
    "unhappy_with_reply" | null}
 
   handoff is true, with that reason, when the latest message:
-  - asked_for_human: asks to talk to a person, a real human, staff, the owner, a manager or
-    an agent, asks to be called, or asks whether they are talking to a bot because they want
+  - asked_for_human: asks to talk to or get a person, a real human, staff, the host, the
+    owner, a manager or an agent, asks how to reach the host or owner, asks to be called, or asks whether they are talking to a bot because they want
     a person instead.
   - rude: insults or swears at us or the assistant, or is abusive.
   - agitated: is angry, shouting (many capitals or exclamation marks), threatening, or very

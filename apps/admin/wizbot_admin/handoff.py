@@ -72,7 +72,7 @@ _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 # less clear ("is the manager there today?") goes to the model.
 _WHO = (
     r"(?:a\s+|an\s+|the\s+|your\s+|some\s+|real\s+|actual\s+|live\s+)*"
-    r"(?:human|person|people|someone|somebody|agent|manager|owner|staff|team(?:\s+member)?|"
+    r"(?:human|person|people|someone|somebody|agent|manager|owner|host|staff|team(?:\s+member)?|"
     r"representative|reception(?:ist)?|front\s+desk|operator|"
     r"customer\s+(?:care|service|support))"
 )
@@ -81,8 +81,8 @@ _ASKED_FOR_HUMAN = re.compile(
     r"humans?"
     r"|(?:real|actual|live)\s+(?:person|people|agent)"
     r"|(?:speak|talk|chat|connect|transfer|put)\s+(?:me\s+)?(?:to|with|through\s+to)\s+" + _WHO
-    + r"|(?:want|need|get\s+me|give\s+me)\s+(?:a\s+|an\s+|the\s+|your\s+)?"
-    r"(?:human|real\s+person|manager|owner)"
+    + r"|(?:want|need|get|get\s+me|give\s+me)\s+(?:a\s+|an\s+|the\s+|your\s+)?"
+    r"(?:human|real\s+person|person|manager|owner|host)\b(?!\s*(?:'s|number|no\b|contact))"
     + r"|(?:can|could|would|will|pls|please)\s+(?:you\s+|someone\s+|somebody\s+)?"
     r"(?:call|ring|phone)\s+me"
     r"|call\s+me\s+(?:back|now|asap|please|pls|urgently)"
