@@ -285,7 +285,6 @@ def test_ask_page_test_dates_need_nothing():
         {"check_in": "2026-12-01", "check_out": "2026-12-03"},  # past
         {"check_in": "2026-12-14", "check_out": "2026-12-12"},  # backwards
         {"check_in": "2026-12-12", "check_out": "2027-02-12"},  # too long
-        {"check_in": "2028-12-12", "check_out": "2028-12-14"},  # too far ahead
         {"check_in": "sometime in March", "check_out": None},
         {"check_in": None, "check_out": None},
         {"check_in": None, "check_out": None, "nights": 3},
@@ -488,7 +487,7 @@ def test_a_follow_up_party_size_keeps_the_dates_and_suggests_rooms():
     assert check is not None and check.status == "free" and check.choice is None
     assert "Our rooms: Room 1, Room 2, Full House" in llm.prompt
     block = av.availability_block(check)
-    assert '"Which room would you like?"' in block  # WIZ-68: all rooms free
+    assert '"All our rooms are available. Which room would you like?"' in block  # WIZ-79
     assert "Do not recommend, suggest or single out any room" in block
     assert "INR" not in block
 
@@ -578,7 +577,7 @@ def test_the_block_lists_free_rooms_without_prices():
     assert "what all the rooms have in common" not in block  # the WIZ-60 list is gone
     assert "different floors" not in block
     assert "INR" not in block and "book.example.test" not in block
-    assert "Not available: Room 1, Full House" in block
+    assert "Room 1" not in block and "Not available" not in block  # WIZ-79: never the booked
     assert "Calendar checked 2 minutes ago." in block
 
 
@@ -1057,13 +1056,15 @@ def test_the_free_rooms_block_sends_the_catalog_and_asks_to_select():
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     block = av.availability_block(replace(check, catalog_url=CATALOG))
     # WIZ-68: Naveen's wording, word for word.
-    assert f'"Have a look at our rooms here: {CATALOG}. Which room would you like?"' in block
+    assert (f'"All our rooms are available. Have a look at them here: {CATALOG}. '
+            'Which room would you like?"') in block
     assert "Do not recommend, suggest or single out any room" in block
     assert "only if the guest asks about it" in block
     assert "how many adults" not in block and "INR" not in block
     # No catalog item: the same message without the link.
     plain = av.availability_block(check)
-    assert '"Which room would you like?"' in plain and CATALOG not in plain
+    assert '"All our rooms are available. Which room would you like?"' in plain
+    assert CATALOG not in plain
     # Rooms chosen: the price flow, no catalog.
     assert CATALOG not in av.availability_block(replace(_quoted(), catalog_url=CATALOG))
 
@@ -1077,7 +1078,7 @@ def test_answer_sends_the_catalog_link_from_the_knowledge(app_db):
     answer = ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline,
                                  llm=llm, availability=check)
     assert answer.status == "answered"
-    assert f"Have a look at our rooms here: {CATALOG}." in llm.prompt
+    assert f"Have a look at them here: {CATALOG}." in llm.prompt
     assert answer.availability["catalog_url"] == CATALOG
     # Rooms chosen: no catalog lookup, the price split as before.
     llm = FakeLLM(reply="ok")
@@ -1100,7 +1101,7 @@ def test_the_prompt_asks_for_short_whatsapp_replies():
 def test_the_free_rooms_block_names_rooms_and_asks_one_question():
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     block = av.availability_block(check)
-    assert "word for word" in block and '"Which room would you like?"' in block
+    assert "word for word" in block and 'Which room would you like?"' in block
     assert "floor" in block and "only if the guest asks about it" in block
 
 
@@ -1153,24 +1154,35 @@ def _seven(taken=(), url=CATALOG):
     )
 
 
-@pytest.mark.parametrize(("taken", "message"), [
-    ((), "Which room would you like?"),
-    (("Room 2",), "Which room would you like? Room 2 is already booked."),
-    (("Room 3", "Room 4"), "Which room would you like? Rooms 3 and 4 are already booked."),
-    (("Room 1", "Room 2", "Room 3", "Room 4", "Room 7"),
-     "Which room would you like? Rooms 5 and 6 are available."),
-    (("Room 1", "Room 2", "Room 3", "Room 5", "Room 6", "Room 7"), "Only Room 4 is available."),
+LOOK = f" Have a look at our rooms here: {CATALOG}."
+WHICH = " Which room would you like?"
+
+
+@pytest.mark.parametrize(("taken", "says", "look", "ask"), [
+    ((), "All our rooms are available.", f" Have a look at them here: {CATALOG}.", WHICH),
+    (("Room 2",), "Rooms 1, 3, 4, 5, 6 and 7 are available.", LOOK, WHICH),
+    (("Room 1", "Room 2", "Room 3", "Room 4", "Room 7"), "Rooms 5 and 6 are available.",
+     LOOK, WHICH),
+    (("Room 1", "Room 2", "Room 3", "Room 5", "Room 6", "Room 7"), "Only Room 4 is available.",
+     LOOK, ""),
 ])
-def test_free_rooms_message_patterns(taken, message):
-    look = f"Have a look at our rooms here: {CATALOG}. "
-    assert av.free_rooms_message(_seven(taken)) == look + message
-    assert av.free_rooms_message(_seven(taken, url=None)) == message
+def test_free_rooms_message_patterns(taken, says, look, ask):
+    """WIZ-79 (Naveen): always say what is available, never what is booked."""
+    assert av.free_rooms_message(_seven(taken)) == says + look + ask
+    assert av.free_rooms_message(_seven(taken, url=None)) == says + ask
 
 
-def test_booked_and_free_split_evenly_names_the_booked():
-    taken = ("Room 1", "Room 2", "Room 3")  # 3 booked, 4 free: the booked are named
-    assert av.free_rooms_message(_seven(taken, url=None)).endswith(
-        "Rooms 1, 2 and 3 are already booked.")
+def test_the_free_rooms_block_never_names_a_booked_room():
+    block = av.availability_block(_seven(("Room 2",)))
+    assert "Room 2" not in block and "Not available" not in block
+
+
+def test_a_room_that_was_not_checked_means_not_all_are_available():
+    check = replace(_seven(url=None), unknown=("Room 7",))
+    check = replace(check, free=tuple(u for u in check.free if u.name != "Room 7"))
+    assert av.free_rooms_message(check) == "Rooms 1, 2, 3, 4, 5 and 6 are available." + WHICH
+    one = replace(check, free=(av.FreeUnit("Room 3"),))
+    assert av.free_rooms_message(one) == "Room 3 is available."  # not "Only": others unchecked
 
 
 def test_room_list_joins_names():
@@ -1389,3 +1401,238 @@ def test_answer_adds_the_booking_full_message_only_when_nothing_is_free(app_db):
     ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline, llm=llm,
                         availability=free)
     assert FULL_MSG not in llm.prompt
+
+
+# ----- WIZ-79: a party the free rooms can't take -----
+
+BOOKED = [("2026-12-15", "2026-12-16")]
+
+
+def _villa(free=range(1, 8), stale=(), capacity=3, **snap):
+    """Rooms 1 to 7 (Room 7 takes 2) and the Full House over Rooms 1 to 6, on 15 Dec."""
+    feeds = [
+        feed(f"room-{n}", f"Room {n}", () if n in free else BOOKED, stale=n in stale,
+             capacity=2 if n == 7 else capacity, max_adults=None)
+        for n in range(1, 8)
+    ]
+    house_free = all(n in free for n in range(1, 7))
+    feeds.append(feed("full-house", "Full House", () if house_free else BOOKED,
+                      scope="full_house", covers=[f"room-{n}" for n in range(1, 7)],
+                      capacity=18, max_adults=18, adults_in_price=12))
+    return {**snapshot(*feeds, status="stale" if stale else "ok"), **snap}
+
+
+def _asked(snap, question="Any rooms on 15 Dec?", today=TODAY, config=ON, history=(), **data):
+    llm = ExtractLLM({"about_availability": True, "check_in": "2026-12-15",
+                      "year_stated": True, **data})
+    return av.availability_for(question, snapshot=snap, config=config, llm=llm, today=today,
+                               history=history)
+
+
+NO_ASKS = ("How many people?", "Is it only 1 night?", "or is there a child?", "INR", "deposit",
+           "Which room would you like?", "catalog", "https://")
+
+
+def _only_says(check, message, **kwargs):
+    block = av.availability_block(check, **kwargs)
+    assert f'"{message}"' in block, block
+    for words in NO_ASKS:
+        assert words not in block, words
+
+
+def test_one_free_room_too_small_for_the_party():
+    # Neither "all adults?" nor "only 1 night?" is asked first.
+    check = _asked(_villa(free=[3]), party_size=5)
+    assert (check.status, check.party_fit, check.needs) == ("free", "too_big", ())
+    message = ("Only Room 3 is available on 15 Dec. It takes up to 3 people, so it won't "
+               "accommodate your whole party of 5.")
+    _only_says(check, message)
+    _only_says(check, message, price_asked=True)
+    _only_says(check, message, discount="first")
+
+
+def test_two_free_rooms_are_counted_together():
+    snap = _villa(free=[3, 4])
+    _only_says(_asked(snap, party_size=8, nights=1),
+               "Only Rooms 3 and 4 are available on 15 Dec. Together they take up to 6 people, "
+               "so they won't accommodate your whole party of 8.")
+    fits = _asked(snap, adults=5, children=0, nights=1)
+    assert fits.party_fit == "" and fits.needs == ()
+    assert "Rooms 3 and 4 are available. Which room" in av.availability_block(fits)
+
+
+def test_children_count_towards_the_party():
+    snap = _villa(free=[3, 7])  # takes 5
+    check = _asked(snap, adults=4, children=2, nights=1)
+    assert (check.party_size, check.party_fit) == (6, "too_big")
+    assert _asked(snap, adults=4, children=1, nights=1).party_fit == ""
+
+
+def test_the_full_house_is_not_counted_on_top_of_its_rooms():
+    assert _asked(_villa(), party_size=20).party_fit == ""
+    _only_says(_asked(_villa(), party_size=25),
+               "Our rooms take up to 20 people in total, so we can't accommodate your whole "
+               "party of 25.")
+    # Room 7 booked: the Full House alone (18), never named.
+    check = _asked(_villa(free=range(1, 7)), party_size=19)
+    assert check.free_capacity == 18
+    assert "Only Rooms 1, 2, 3, 4, 5 and 6 are available" in av.availability_block(check)
+    assert "Full House" not in av.availability_block(check)
+    # The larger way of counting wins: here the Full House takes more than its rooms.
+    assert _asked(_villa(capacity=2), party_size=20).party_fit == ""
+
+
+def test_several_nights_name_both_dates():
+    check = _asked(_villa(free=[3]), party_size=5, check_out="2026-12-18")
+    assert "Only Room 3 is available from 15 Dec to 18 Dec." in av.availability_block(check)
+
+
+def test_stale_or_missing_capacity_is_left_to_the_team():
+    message = ("The team will confirm whether we can accommodate your whole party of 8 on "
+               "15 Dec and get back to you.")
+    stale = _asked(_villa(free=[3, 4], stale=[4]), party_size=8)
+    assert stale.party_fit == "unsure"
+    _only_says(stale, message)
+    unknown = _asked(_villa(free=[3, 4], capacity=None), party_size=8)
+    assert unknown.party_fit == "unsure"
+    _only_says(unknown, message)
+    # Enough room among those we do know: the normal reply.
+    assert _asked(_villa(free=[3, 4, 5], stale=[5]), party_size=6).party_fit == ""
+
+
+def test_capacity_falls_back_to_max_adults():
+    snap = snapshot(feed("room-1", "Room 1"))  # max_adults 3, no capacity
+    assert _asked(snap, party_size=4).party_fit == "too_big"
+
+
+def test_chosen_rooms_too_small_while_others_would_help_say_add_another():
+    check = _asked(_villa(free=[3, 4]), adults=5, children=0, nights=1, rooms=["Room 3"])
+    assert check.choice.status == "too_many_adults"
+    assert "adding one of the other free rooms" in av.availability_block(check)
+    # Too many for every free room: that message, and no quote.
+    assert _asked(_villa(free=[3, 4]), adults=8, nights=1, rooms=["Room 3"]).choice is None
+
+
+def test_a_full_date_with_a_big_party_is_still_just_full():
+    check = _asked(_villa(free=[]), party_size=30)
+    assert check.status == "none_free" and check.party_fit == ""
+    assert "fully booked on 15 Dec" in av.availability_block(check)
+
+
+def test_a_too_big_party_gets_no_catalog_link(app_db):
+    client, business_id, db, pipeline = app_db
+    pipeline.chunks = []
+    add_text(client, f"Our rooms: {CATALOG}", title="Room catalog")
+    llm = FakeLLM(reply="Only Room 3 is available on 15 Dec.")
+    answer = ans.answer_question(db, business_id, "Rooms for 5?", retriever=pipeline, llm=llm,
+                                 availability=_asked(_villa(free=[3]), party_size=5))
+    assert answer.status == "answered" and CATALOG not in llm.prompt
+    assert answer.availability["party_fit"] == "too_big"
+
+
+# ----- WIZ-79: dates months ahead go to the team -----
+
+FAR = ("Since your booking date is well ahead in the future, I'll let someone from the team get "
+       "back to you.")
+
+
+@pytest.mark.parametrize(("day", "months", "later"), [
+    (date(2026, 12, 23), 3, date(2027, 3, 23)),
+    (date(2026, 11, 30), 3, date(2027, 2, 28)),
+    (date(2027, 11, 30), 3, date(2028, 2, 29)),
+    (date(2026, 9, 30), 3, date(2026, 12, 30)),
+])
+def test_add_months(day, months, later):
+    assert av.add_months(day, months) == later
+
+
+@pytest.mark.parametrize("check_in", ["2027-03-08", "2027-06-08", "2028-02-08"])
+def test_far_dates_go_to_the_team_before_anything_else(check_in):
+    check = _asked(_villa(), check_in=check_in)
+    assert (check.status, check.needs, check.free) == ("too_far_ahead", (), ())
+    assert check.to_json()["check_in"] == check_in
+    _only_says(check, FAR)
+    _only_says(check, FAR, price_asked=True)
+    assert "Room" not in av.availability_block(check)
+    # Even for a party of 25, or with stale data.
+    assert _asked(_villa(), check_in=check_in, party_size=25).status == "too_far_ahead"
+    assert _asked(_villa(stale=range(1, 8)), check_in=check_in).status == "too_far_ahead"
+
+
+def test_the_day_before_the_limit_is_checked_as_usual():
+    check = _asked(_villa(known_until="2027-04-07"), check_in="2027-03-07", party_size=2)
+    assert check.status == "free" and check.needs == ("nights",)
+
+
+def test_the_limit_is_a_setting():
+    config = av.AvailabilityConfig.from_settings(
+        make_settings(availability_enabled=True, availability_max_months_ahead=1))
+    assert _asked(_villa(), check_in="2027-01-08", config=config).status == "too_far_ahead"
+    assert _asked(_villa(), check_in="2027-01-07", config=config).status == "free"
+
+
+def test_a_far_stay_that_is_too_long_still_goes_to_the_team():
+    check = _asked(_villa(), check_in="2027-06-01", check_out="2027-08-01")
+    assert check.status == "too_far_ahead" and check.check_in == date(2027, 6, 1)
+    near = _asked(_villa(), check_out="2027-02-15")
+    assert near.status == "dates_needed"  # as before
+
+
+def test_a_past_date_with_no_year_goes_to_the_team():
+    check = _asked(_villa(), check_in="2026-12-01", check_out="2026-12-03", year_stated=False)
+    assert check.status == "too_far_ahead" and check.check_in == date(2027, 12, 1)
+
+
+def test_a_stay_past_the_fetched_nights_is_never_free():
+    snap = _villa(known_until="2027-01-10")
+    assert av.check_stay(snap, date(2027, 1, 8), date(2027, 1, 10)).status == "free"
+    past = av.check_stay(snap, date(2027, 1, 8), date(2027, 1, 11))
+    assert past.status == "too_far_ahead" and past.free == ()
+    _only_says(past, FAR)
+    assert _asked(snap, check_in="2027-01-08", nights=3).status == "too_far_ahead"
+
+
+def test_test_dates_on_the_ask_page_preview_the_team_reply():
+    check = av.availability_for("x", snapshot=ROOMS, config=ON, today=TODAY,
+                                test_dates=(date(2027, 3, 8), date(2027, 3, 9)))
+    assert (check.status, check.source) == ("too_far_ahead", "test")
+
+
+def test_after_the_team_reply_a_nearer_date_is_answered(api, monkeypatch):
+    """A normal answer, not a handoff (which pauses the chat), and the next message works."""
+    monkeypatch.setattr(av, "today_in", lambda tz, now=None: TODAY)
+    answer = FakeLLM(reply=FAR)
+    extract = ExtractLLM({**DATES, "check_in": "2027-06-08", "check_out": "2027-06-10"})
+    client, app = _client(api, answer, extract)
+    resp = client.post("/internal/replies", json=reply_body(question="Rooms for 8 June?"),
+                       headers=AUTH).json()
+    assert resp["status"] == "answered" and "handoff_reason" not in resp
+    assert resp["reply_text"].endswith(FAR)
+    assert resp["availability"]["status"] == "too_far_ahead"
+    app.state.models = Registry(FakeLLM(reply="Only Room 2 is available."), ExtractLLM(DATES))
+    history = [{"role": "customer", "text": "Rooms for 8 June?"},
+               {"role": "business", "text": FAR}]
+    resp = client.post("/internal/replies", json=reply_body(history=history),
+                       headers=AUTH).json()
+    assert resp["status"] == "answered" and resp["availability"]["free_units"] == ["Room 2"]
+    client.__exit__(None, None, None)
+
+
+def test_pages_show_dates_too_far_ahead(api):
+    client, _ = _client(api, FakeLLM(reply=FAR), ExtractLLM())
+    api.availability["default"] = {**ROOMS, "known_until": "2027-04-07"}
+    page = client.get("/availability?check_in=2027-04-06&check_out=2027-04-09").text
+    assert 'data-check-status="too_far_ahead"' in page and "Nothing free" not in page
+    asked = client.post("/api/ask", json={"question": "Free?", "check_in": "2099-01-01",
+                                          "check_out": "2099-01-02"}).json()
+    assert "too far ahead" in client.get(f"/ask?q={asked['id']}").text
+    conversation_id = api.add_contact("default", "447700900001", "Ana")
+    contact = api.contact_id(conversation_id)
+    api.availability_checks[contact] = {
+        "contact_id": contact, "conversation_id": conversation_id,
+        "checked_at": "2026-12-04T11:55:00Z", "status": "too_far_ahead",
+        "check_in": "2027-06-08", "check_out": None, "result": {"data_age_seconds": None},
+    }
+    panel = client.get(f"/chats/{conversation_id}").text
+    assert "Dates too far ahead" in panel and "From 8 Jun 2027" in panel
+    client.__exit__(None, None, None)

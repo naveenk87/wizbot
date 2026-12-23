@@ -16,8 +16,12 @@ Purpose:
        whether the guest said the year, as JSON, from the message, the last few turns and the
        customer summary's stay. WIZ-53: also adults, children and the rooms the guest chose,
        named from our room list (given in the prompt). resolve_stay() then checks it: no
-       past dates, check-out after check-in, at most AVAILABILITY_MAX_NIGHTS, at most 400
-       days ahead.
+       past dates, check-out after check-in, at most AVAILABILITY_MAX_NIGHTS.
+       WIZ-79 (Naveen): a check-in AVAILABILITY_MAX_MONTHS_AHEAD (3) calendar months or more
+       from today is "too_far_ahead": the reply is TOO_FAR_AHEAD (someone from the team will
+       get back to them), before any check or question, and auto-replies stay on. So is a stay
+       that ends after the last night services/api has data for (the snapshot's known_until),
+       which must never look free.
     3. Check: check_stay() works out which units are free. A unit is free when none of the
        nights from check-in up to, not including, check-out is taken in its own data.
        services/api already applies the Full House rule (a Full House booking takes Rooms 1
@@ -32,6 +36,10 @@ Purpose:
        size is known and fits the unit, extra_adult_price per extra adult per night. With no
        party size, or a party too big for one unit, the total is a "from" price. No price
        when any night has no rate.
+       Party (WIZ-79, Naveen): party_fit() compares everyone coming, children included, with
+       what all the free rooms take together. A party that can't fit gets party_too_big_message()
+       at once, instead of any question, room list or price; when stale data or a missing
+       capacity means we can't be sure, party_unsure_message() (the team will confirm).
        Chosen rooms (WIZ-53): _choose() matches the guest's rooms to our units, and
        split_adults() puts the adults in them (included places first, then extra beds up to
        max_adults). The Choice is quoted (each room's adults and total, and the sum), or says
@@ -68,8 +76,13 @@ How it is used:
     result to availability_for(stay=...), so there is one extract call per reply. routers/availability.py shows the units.
 
 Contents:
-    STATUSES: free, none_free, unconfirmed, dates_needed.
-    AvailabilityConfig: AVAILABILITY_ENABLED, _TIMEZONE, _EXTRACT_TIMEOUT_SECONDS, _MAX_NIGHTS.
+    STATUSES: free, none_free, unconfirmed, dates_needed, too_far_ahead.
+    AvailabilityConfig: AVAILABILITY_ENABLED, _TIMEZONE, _EXTRACT_TIMEOUT_SECONDS, _MAX_NIGHTS,
+        _MAX_MONTHS_AHEAD.
+    add_months(day, months), TOO_FAR_AHEAD: the far-date limit and its reply (WIZ-79).
+    party_fit(...), party_too_big_message(check), party_unsure_message(check): a party the
+        free rooms can't take (WIZ-79).
+    free_rooms_message(check): which rooms are available, with the catalog link (WIZ-79).
     looks_like_availability(question, history): the gate.
     StayRequest, load_prompt(), build_extract_messages(...), extract_stay(...),
         resolve_stay(data, today, max_nights): reading the dates.
@@ -89,6 +102,7 @@ Contents:
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import re
@@ -117,11 +131,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("wizbot_admin.availability")
 
 PROMPT_FILE = Path(__file__).parent / "ai" / "availability_prompt.yaml"
-STATUSES = ("free", "none_free", "unconfirmed", "dates_needed")
+STATUSES = ("free", "none_free", "unconfirmed", "dates_needed", "too_far_ahead")
 EXTRACT_TASK = "extract"
 HISTORY_TURNS = 6
 FOLLOW_UP_TURNS = 4  # WIZ-53: turns that keep a chat "about availability" for follow-ups
-HORIZON_DAYS = 400
 _JSON_OBJECT = re.compile(r"\{.*\}", re.S)
 
 _MONTHS = (
@@ -152,6 +165,7 @@ class AvailabilityConfig:
     timezone: str = "Europe/London"
     extract_timeout_seconds: float = 15.0
     max_nights: int = 30
+    max_months_ahead: int = 3  # WIZ-79: a check-in this far ahead goes to the team
 
     @classmethod
     def from_settings(cls, settings: Settings) -> AvailabilityConfig:
@@ -161,6 +175,7 @@ class AvailabilityConfig:
             timezone=settings.availability_timezone,
             extract_timeout_seconds=max(1.0, settings.availability_extract_timeout_seconds),
             max_nights=max(1, settings.availability_max_nights),
+            max_months_ahead=max(1, settings.availability_max_months_ahead),
         )
 
 
@@ -192,6 +207,14 @@ def today_in(timezone: str, now: datetime | None = None) -> date:
         log.warning("unknown AVAILABILITY_TIMEZONE %r, using UTC", timezone)
         zone = UTC
     return (now or datetime.now(UTC)).astimezone(zone).date()
+
+
+def add_months(day: date, months: int) -> date:
+    """`day` some calendar months later (30 November + 3 is 28 or 29 February)."""
+    years, month = divmod(day.month - 1 + months, 12)
+    year = day.year + years
+    last = calendar.monthrange(year, month + 1)[1]
+    return date(year, month + 1, min(day.day, last))
 
 
 def looks_like_availability(question: str, history: Sequence[Any] = ()) -> bool:
@@ -226,6 +249,9 @@ class StayRequest:
     children: int | None = None
     rooms: tuple[str, ...] = ()  # the rooms the guest chose, as the model named them
     detail: str = ""  # why dates were thrown away, for the log only
+    # WIZ-79: the upcoming check-in as read, kept even when the stay was thrown away (too many
+    # nights, check-out not after check-in), so a far-off date is still recognised.
+    asked_check_in: date | None = None
     # WIZ-75: the guest's name and their whole current list of special requests (None: not
     # said), read in the same call for the Guest details section.
     name: str | None = None
@@ -356,8 +382,9 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
     Check-out comes from check_out, else check_in + nights, else (WIZ-51: one date, as in
     "availability on 15th Dec") check_in + 1 night, flagged one_night_assumed. With no year
     given (year_stated false), a past date moves on a year (WIZ-56: the nearest upcoming
-    one, never asked about). Dates are dropped (so the guest is asked) when check-in is in the past or more than HORIZON_DAYS ahead, check-out isn't after
-    check-in, or the stay is longer than `max_nights`.
+    one, never asked about). Dates are dropped (so the guest is asked) when check-in is in the past, check-out isn't after
+    check-in, or the stay is longer than `max_nights`. How far ahead is too far is
+    availability_for()'s business (WIZ-79); asked_check_in keeps the date for it.
     """
     about = bool(data.get("about_availability"))
     adults = _whole(data.get("adults"), 1, 100)
@@ -399,8 +426,7 @@ def resolve_stay(data: dict[str, Any], today: date, max_nights: int = 30) -> Sta
         return base
     if check_in < today:
         return replace(base, detail="check-in in the past")
-    if check_in > today + timedelta(days=HORIZON_DAYS):
-        return replace(base, detail="check-in too far ahead")
+    base = replace(base, asked_check_in=check_in)
     if check_out <= check_in:
         return replace(base, detail="check-out not after check-in")
     if (check_out - check_in).days > max_nights:
@@ -461,6 +487,7 @@ class FreeUnit:
     price_from: bool = False  # party size unknown or too big for one unit: a "from" price
     adults_in_price: int | None = None  # WIZ-53: for the block's room sizes
     max_adults: int | None = None
+    capacity: int | None = None  # WIZ-79: the most people, adults and children
 
 
 @dataclass(frozen=True)
@@ -637,6 +664,11 @@ class Availability:
     choice: Choice | None = None  # the rooms the guest chose, when they have
     # WIZ-54: details to ask for before saying what is free: "party", "nights".
     needs: tuple[str, ...] = ()
+    # WIZ-79: "" when the party fits the free rooms (or isn't known), "too_big" when it can't,
+    # "unsure" when a room's data or capacity is missing so we can't say. free_capacity is what
+    # the free rooms are known to take together.
+    party_fit: str = ""
+    free_capacity: int | None = None
     taken: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()  # units whose own data is stale or missing: not checked
     book_url: str | None = None  # the property's own Book Now link, when there is one
@@ -674,6 +706,8 @@ class Availability:
             "children": self.children,
             "choice": self.choice.to_json() if self.choice else None,
             "needs": list(self.needs),
+            "party_fit": self.party_fit,
+            "free_capacity": self.free_capacity,
             "year_assumed": self.year_assumed,
             "one_night_assumed": self.one_night_assumed,
             "free_units": [u.name for u in self.free],
@@ -712,6 +746,53 @@ def _parse_time(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _known_until(snapshot: dict[str, Any]) -> date | None:
+    """The first night the snapshot has no data for (WIZ-79), or None when it doesn't say."""
+    return _parse_date(snapshot.get("known_until"))
+
+
+def _capacity(unit: dict[str, Any]) -> int | None:
+    """The most people a unit takes: MeruSync's MaxCapacity, else MaxAdult (WIZ-79)."""
+    return _whole(unit.get("capacity"), 1, 1000) or _whole(unit.get("max_adults"), 1, 1000)
+
+
+def party_fit(
+    party: int | None,
+    free: Sequence[dict[str, Any]],
+    taken: Sequence[dict[str, Any]],
+    unknown: Sequence[dict[str, Any]],
+) -> tuple[str, int]:
+    """(Availability.party_fit, the free units' known capacity together) for units from the
+    snapshot (WIZ-79).
+
+    The Full House is the same beds as the rooms it covers, so the capacity is the larger of
+    the free rooms added up, and a free Full House plus the free rooms it doesn't cover.
+    "unsure" rather than "too_big" when a free unit's capacity is missing, or a unit that
+    couldn't be checked might be free too.
+    """
+
+    def whole(unit: dict[str, Any]) -> bool:
+        return unit.get("scope") == "full_house"
+
+    def covers(house: dict[str, Any], unit: dict[str, Any]) -> bool:
+        keys = house.get("covers")
+        return not whole(unit) and (keys is None or unit.get("key") in keys)
+
+    rooms = [u for u in free if not whole(u)]
+    totals = [sum(_capacity(u) or 0 for u in rooms)]
+    for house in (u for u in free if whole(u)):
+        rest = sum(_capacity(u) or 0 for u in rooms if not covers(house, u))
+        totals.append((_capacity(house) or 0) + rest)
+    most = max(totals)
+    if not party or party <= most:
+        return "", most
+    # A Full House we couldn't check is certainly not free when one of its rooms is taken.
+    maybe_free = [u for u in unknown if not (whole(u) and any(covers(u, t) for t in taken))]
+    if maybe_free or any(_capacity(u) is None for u in free):
+        return "unsure", most
+    return "too_big", most
+
+
 def check_stay(
     snapshot: dict[str, Any] | None,
     check_in: date,
@@ -730,7 +811,8 @@ def check_stay(
 
     `snapshot` is services/api's GET /v1/availability JSON. Having no unit with fresh data
     makes the check "unconfirmed" (nothing free). A unit whose own data is stale is left out
-    (listed in `unknown`), so one bad room doesn't stop answers about the others.
+    (listed in `unknown`), so one bad room doesn't stop answers about the others. A stay that
+    ends after the snapshot's known_until is "too_far_ahead", never free (WIZ-79).
     """
     snapshot = snapshot or {}
     feeds = [f for f in snapshot.get("feeds") or [] if isinstance(f, dict)]
@@ -758,6 +840,9 @@ def check_stay(
 
     if data_status == "not_configured" or not feeds:
         return base
+    known_until = _known_until(snapshot)
+    if known_until is not None and check_out > known_until:
+        return replace(base, status="too_far_ahead")
     checked = [u for u in feeds if fresh(u)]
     unknown = tuple(str(u.get("unit") or u.get("key") or "Room") for u in feeds if not fresh(u))
     if not checked:
@@ -766,11 +851,13 @@ def check_stay(
     oldest = max((a for a in ages if isinstance(a, int)), default=base.data_age_seconds)
     free: list[FreeUnit] = []
     taken: list[str] = []
+    taken_feeds: list[dict[str, Any]] = []
     free_feeds: dict[str, dict[str, Any]] = {}
     for unit in checked:
         name = str(unit.get("unit") or unit.get("key") or "Room")
         if _ranges_hit(unit.get("blocked") or [], check_in, check_out):
             taken.append(name)
+            taken_feeds.append(unit)
             continue
         # WIZ-70: priced for the adults when known (children are not priced).
         total, price_from = quote(unit, check_in, check_out, adults or party_size)
@@ -783,6 +870,7 @@ def check_stay(
                 price_from=price_from,
                 adults_in_price=_whole(unit.get("adults_in_price"), 1, 100),
                 max_adults=_whole(unit.get("max_adults"), 1, 100),
+                capacity=_capacity(unit),
             )
         )
         free_feeds[name] = unit
@@ -792,8 +880,13 @@ def check_stay(
         if chosen
         else None
     )
+    fit, capacity = party_fit(
+        party_size, list(free_feeds.values()), taken_feeds, [u for u in feeds if not fresh(u)]
+    )
     return replace(
         base,
+        party_fit=fit if free else "",
+        free_capacity=capacity if free else None,
         status="free" if free else "none_free",
         free=tuple(free),
         choice=choice,
@@ -972,10 +1065,12 @@ ROOM_DETAILS_ON_ASK = (
     "Give details of a room (floor, view, features, size) only if the guest asks about it, "
     "from the context chunks."
 )
-# WIZ-68 (Naveen): the free-rooms reply is built in code, in his words, and sent word for word:
-# the catalog link, then "Which room would you like?" naming whichever is shorter, the booked
-# rooms or the free ones, or "Only Room X is available." when one room is free.
+# WIZ-68 (Naveen): the free-rooms reply is built in code, in his words, and sent word for word.
+# WIZ-79 (Naveen): it always says which rooms are available (or that they all are), never which
+# are booked, then gives the catalog link and asks which room they would like.
+ALL_AVAILABLE = "All our rooms are available."
 CATALOG_LOOK = "Have a look at our rooms here: {url}."
+CATALOG_LOOK_ALL = "Have a look at them here: {url}."
 WHICH_ROOM = "Which room would you like?"
 FREE_ROOMS_REPLY = (
     'Reply with exactly this message, word for word, and add nothing else about the rooms '
@@ -997,25 +1092,87 @@ def room_list(names: Sequence[str]) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def free_rooms_message(check: Availability) -> str:
-    """The free-rooms reply (WIZ-68, Naveen), before the guest has chosen rooms."""
+def _free_rooms(check: Availability) -> tuple[list[str], bool]:
+    """The free rooms' names, and whether they are all our rooms (every room was checked and
+    is free). Whole-property units (the Full House) are never named."""
     whole = set(check.whole_units)
     free = [u.name for u in check.free if u.name not in whole]
-    taken = [n for n in check.taken if n not in whole]
+    everything = not any(n not in whole for n in (*check.taken, *check.unknown))
     if not free:  # only a whole-property unit is free (not expected): name what is
-        free = [u.name for u in check.free]
-    parts = [CATALOG_LOOK.format(url=check.catalog_url)] if check.catalog_url else []
-    if len(free) == 1 and taken:
-        parts.append(f"Only {free[0]} is available.")
-    elif not taken:
-        parts.append(WHICH_ROOM)
-    elif len(taken) <= len(free):
-        verb = "is" if len(taken) == 1 else "are"
-        parts.append(f"{WHICH_ROOM} {room_list(taken)} {verb} already booked.")
+        return [u.name for u in check.free], False
+    return free, everything
+
+
+def free_rooms_message(check: Availability) -> str:
+    """The free-rooms reply (WIZ-68, WIZ-79, Naveen), before the guest has chosen rooms."""
+    free, everything = _free_rooms(check)
+    unknown = any(n not in check.whole_units for n in check.unknown)
+    if len(free) == 1 and not unknown:
+        parts = [f"Only {free[0]} is available."]
+    elif everything:
+        parts = [ALL_AVAILABLE]
     else:
-        verb = "is" if len(free) == 1 else "are"
-        parts.append(f"{WHICH_ROOM} {room_list(free)} {verb} available.")
+        parts = [f"{room_list(free)} {'is' if len(free) == 1 else 'are'} available."]
+    if check.catalog_url:
+        look = CATALOG_LOOK_ALL if parts == [ALL_AVAILABLE] else CATALOG_LOOK
+        parts.append(look.format(url=check.catalog_url))
+    if len(free) > 1:
+        parts.append(WHICH_ROOM)
     return " ".join(parts)
+
+
+# WIZ-79 (Naveen): fixed replies, sent word for word.
+TOO_FAR_AHEAD = (
+    "Since your booking date is well ahead in the future, I'll let someone from the team get "
+    "back to you."
+)
+FIXED_REPLY = (
+    'Reply with exactly this message, word for word, even if the guest asked about prices or a '
+    'discount: "{message}" Say nothing else about rooms, availability, dates or prices, give no '
+    "link and ask nothing. Only if the guest also asked about something else, answer that in "
+    "one short sentence before it."
+)
+
+
+def _people(count: int | None) -> str:
+    return f"{count} {'person' if count == 1 else 'people'}"
+
+
+def _when(check: Availability) -> str:
+    """ "on 20 Jan" for one night, "from 20 Jan to 23 Jan" for more."""
+    if check.check_in is None or check.check_out is None:
+        return "for these dates"
+    start, end = check.check_in.strftime("%-d %b"), check.check_out.strftime("%-d %b")
+    return f"on {start}" if check.nights == 1 else f"from {start} to {end}"
+
+
+def party_too_big_message(check: Availability) -> str:
+    """The reply when the party can't fit in all the free rooms together (WIZ-79)."""
+    free, everything = _free_rooms(check)
+    takes, party = _people(check.free_capacity), check.party_size
+    if len(free) == 1:
+        return (
+            f"Only {free[0]} is available {_when(check)}. It takes up to {takes}, so it won't "
+            f"accommodate your whole party of {party}."
+        )
+    if everything:
+        return (
+            f"Our rooms take up to {takes} in total, so we can't accommodate your whole party "
+            f"of {party}."
+        )
+    return (
+        f"Only {room_list(free)} are available {_when(check)}. Together they take up to {takes}, "
+        f"so they won't accommodate your whole party of {party}."
+    )
+
+
+def party_unsure_message(check: Availability) -> str:
+    """The reply when we can't tell whether the party fits: stale data for a room, or no
+    capacity (WIZ-79)."""
+    return (
+        f"The team will confirm whether we can accommodate your whole party of "
+        f"{check.party_size} {_when(check)} and get back to you."
+    )
 
 
 DIFFERENT_FLOORS = (
@@ -1226,6 +1383,13 @@ def availability_block(
     if check is None:
         return ""
     party = _party(check)
+    if check.status == "too_far_ahead":
+        # WIZ-79 (Naveen): before anything else; the team follows up, auto-replies stay on.
+        lines = [
+            "The guest's dates are too far ahead for our calendar.",
+            FIXED_REPLY.format(message=TOO_FAR_AHEAD),
+        ]
+        return "<availability>\n" + "\n".join(lines) + "\n</availability>"
     if check.status == "dates_needed" or not (check.check_in and check.check_out):
         lines = [
             "The guest is asking about availability but their dates are not known yet.",
@@ -1246,6 +1410,12 @@ def availability_block(
         f"Dates asked: check-in {_day(check.check_in)}, check-out {_day(check.check_out)} "
         f"({nights} night{'s' if nights != 1 else ''})."
     ]
+    if check.free and check.party_fit:
+        # WIZ-79 (Naveen): instead of any question, room list, price or quote.
+        too_big = check.party_fit == "too_big"
+        message = party_too_big_message(check) if too_big else party_unsure_message(check)
+        lines.append(FIXED_REPLY.format(message=message))
+        return "<availability>\n" + "\n".join(lines) + "\n</availability>"
     full_on_the_day = check.status == "none_free" and check.one_night_assumed
     if check.one_night_assumed and "nights" not in check.needs and not full_on_the_day:
         lines.append(
@@ -1305,7 +1475,8 @@ def availability_block(
             "Nothing is free for these dates: say so in one short sentence and ask if they "
             "would like to try other dates. Never give any booking link."
         )
-    if check.taken and check.free:
+    if check.taken and check.free and check.choice is not None:
+        # WIZ-79: the free-rooms reply never names the booked rooms.
         lines.append(f"Not available: {', '.join(check.taken)}")
     if check.unknown and check.status != "unconfirmed":
         lines.append(
@@ -1389,16 +1560,20 @@ def availability_for(
     """The availability check for this message, or None when there is none to make.
 
     None when the feature is off, there is no snapshot (the business has no MeruSync
-    property), the message isn't about availability, or the dates couldn't be read. `test_dates` (the Ask
-    page's preview) skips the gate and the model. `stay` (WIZ-75) is the caller's read_stay()
+    property), the message isn't about availability, or the dates couldn't be read. A check-in
+    config.max_months_ahead or more from today is "too_far_ahead" before anything else is
+    looked at (WIZ-79). `test_dates` (the Ask page's preview) skips the gate and the model. `stay` (WIZ-75) is the caller's read_stay()
     result (None: the read failed), used instead of calling the model again; `guest` is the
     stored guest details, which fill a party the read missed.
     """
     if not config.enabled or not snapshot or snapshot.get("status") == "not_configured":
         return None
     today = today or today_in(config.timezone)
+    far = add_months(today, config.max_months_ahead)
     if test_dates is not None:
         check_in, check_out = test_dates
+        if check_in >= far:
+            return Availability("too_far_ahead", check_in, check_out, source="test")
         return check_stay(snapshot, check_in, check_out, source="test")
     if not looks_like_availability(question, history):
         return None
@@ -1421,6 +1596,17 @@ def availability_for(
     if stay is None or not stay.about_availability:
         return None
     stay = remembered_party(stay, customer, guest)
+    if stay.asked_check_in is not None and stay.asked_check_in >= far:
+        return Availability(
+            status="too_far_ahead",
+            check_in=stay.asked_check_in,
+            check_out=stay.check_out,
+            party_size=stay.party_size,
+            adults=stay.adults,
+            children=stay.children,
+            year_assumed=stay.year_assumed,
+            one_night_assumed=stay.one_night_assumed,
+        )
     if stay.check_in is None or stay.check_out is None:
         if stay.detail:
             log.info("availability dates dropped: %s", stay.detail)
@@ -1444,6 +1630,9 @@ def availability_for(
     if check.status != "free":
         # WIZ-73: the date is checked first; a full (or unchecked) date asks nothing more.
         return check
+    if check.party_fit:
+        # WIZ-79: the party can't (or may not) fit: nothing more to ask, and no quote to keep.
+        return replace(check, choice=None)
     return replace(
         check, needs=needs_for(stay.party_size, stay.one_night_assumed, stay.adults)
     )

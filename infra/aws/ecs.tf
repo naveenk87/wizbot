@@ -148,7 +148,7 @@ locals {
     local.customer_summary_environment,
     local.llm_call_log_environment,
     local.availability_environment,
-    { AVAILABILITY_TIMEZONE = var.availability_timezone },
+    { AVAILABILITY_TIMEZONE = var.availability_timezone, AVAILABILITY_MAX_MONTHS_AHEAD = tostring(var.availability_max_months_ahead) },
     # WIZ-77: check each WhatsApp message for a customer who needs a person.
     { AUTO_REPLY_HANDOFF_ENABLED = tostring(var.auto_reply_handoff_enabled) },
   )

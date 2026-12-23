@@ -498,6 +498,17 @@ variable "availability_stale_minutes" {
   }
 }
 
+variable "availability_max_months_ahead" {
+  description = "AVAILABILITY_MAX_MONTHS_AHEAD for the admin (WIZ-79): a check-in this many calendar months or more ahead isn't checked; the guest is told someone from the team will get back to them."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.availability_max_months_ahead >= 1 && floor(var.availability_max_months_ahead) == var.availability_max_months_ahead
+    error_message = "availability_max_months_ahead must be a whole number of at least 1."
+  }
+}
+
 variable "availability_timezone" {
   description = "AVAILABILITY_TIMEZONE for the admin (WIZ-47): the property's IANA timezone, so \"tomorrow\" and \"this Friday\" are worked out from the property's date."
   type        = string

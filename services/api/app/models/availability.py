@@ -14,7 +14,7 @@ Purpose:
 
 How it is used:
     app.services.availability reads and writes both tables; app.api.availability serves them.
-    Migrations 0012 and 0013 shape them; change the model and a new migration together.
+    Migrations 0012, 0013 and 0016 shape them; change the model and a new migration together.
 
 Contents:
     FEED_STATUSES, CHECK_STATUSES: the allowed status values.
@@ -53,8 +53,9 @@ AvailabilityJSON = JSON().with_variant(JSONB(), "postgresql")
 FEED_STATUSES = ("never", "ok", "error")
 # free: at least one unit free; none_free: every unit taken; unconfirmed: the data was missing
 # or stale, so the guest was told the team will confirm; dates_needed: they asked without
-# usable dates.
-CHECK_STATUSES = ("free", "none_free", "unconfirmed", "dates_needed")
+# usable dates; too_far_ahead: the dates are months ahead or past the nights fetched, so the
+# guest was told someone from the team will get back to them (WIZ-79).
+CHECK_STATUSES = ("free", "none_free", "unconfirmed", "dates_needed", "too_far_ahead")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -83,6 +84,9 @@ class AvailabilityFeed(Base):
     currency: Mapped[str] = mapped_column(String(8), default="INR")
     adults_in_price: Mapped[int | None] = mapped_column(Integer)
     max_adults: Mapped[int | None] = mapped_column(Integer)
+    max_capacity: Mapped[int | None] = mapped_column(
+        Integer, comment="The most people, adults and children (MeruSync's MaxCapacity)."
+    )
     extra_adult_price: Mapped[float | None] = mapped_column(
         Numeric(12, 2, asdecimal=False), comment="Added per extra adult per night."
     )

@@ -285,4 +285,8 @@ run "plan" {
     condition     = !contains(keys(local.api_secrets), "AVAILABILITY_SOURCES") && !contains(keys(local.api_environment), "AVAILABILITY_SOURCES") && local.api_environment.AVAILABILITY_PROPERTIES == "" && !contains(keys(local.admin_environment), "AVAILABILITY_PROPERTIES") && local.api_environment.AVAILABILITY_ENABLED == "false" && local.api_environment.AVAILABILITY_POLL_SECONDS == "900" && local.api_environment.AVAILABILITY_STALE_MINUTES == "45" && !contains(keys(local.admin_environment), "AVAILABILITY_POLL_SECONDS") && local.admin_environment.AVAILABILITY_ENABLED == "false" && local.admin_environment.MODEL_LLM_EXTRACT == "anthropic:claude-haiku-5-5"
     error_message = "WIZ-49: the MeruSync properties reach the API as a plain variable (no availability secret any more), and availability starts off."
   }
+  assert {
+    condition     = local.admin_environment.AVAILABILITY_MAX_MONTHS_AHEAD == "3" && !contains(keys(local.api_environment), "AVAILABILITY_MAX_MONTHS_AHEAD")
+    error_message = "WIZ-79: the admin hands dates three months or more ahead to the team."
+  }
 }

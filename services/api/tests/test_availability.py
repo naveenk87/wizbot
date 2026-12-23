@@ -28,7 +28,7 @@ import httpx
 import pytest
 
 from app.config import Settings
-from app.models import ReplyJobStatus, ReplyKind
+from app.models import Conversation, ReplyJobStatus, ReplyKind
 from app.services.admin_client import AdminAnswer
 from app.services.auto_reply import AutoReplyConfig, ReplyWorker
 from app.services.availability import (
@@ -216,6 +216,7 @@ def test_rates_come_from_the_accommodation_rows():
     assert room1.rates[day("2026-12-19")] == 3432
     assert day("2026-12-21") not in room1.rates  # the departure key holds "0.00"
     assert (room1.adults_in_price, room1.max_adults, room1.extra_adult_price) == (2, 3, 500)
+    assert (room1.max_capacity, units["full-house"].max_capacity) == (3, 18)  # WIZ-79
     assert room1.currency == "INR"
     assert units["room-4"].rates[day("2026-12-19")] == 4092
     assert units["full-house"].rates[day("2026-12-14")] == 15928
@@ -449,6 +450,7 @@ async def test_a_never_fetched_unit_makes_the_snapshot_unavailable(sessionmaker)
     assert snap["status"] == "unavailable"
     assert snap["feeds"][0]["status"] == "never"
     assert snap["feeds"][0]["rates"] == {}
+    assert snap["known_until"] is None
     assert other["status"] == "not_configured"
     assert other["feeds"] == []
 
@@ -466,7 +468,46 @@ async def test_a_unit_missing_from_the_response_is_an_error_alone(sessionmaker):
     assert snap["status"] == "unavailable"
 
 
+async def test_the_snapshot_has_capacities_and_the_last_known_night(sessionmaker):
+    """WIZ-79: what the admin needs to size a party and never call unknown nights free."""
+    svc = service(sessionmaker, provider(lambda r: response()), horizon_days=7)
+    await svc.refresh()
+    async with sessionmaker() as session:
+        snap = await svc.snapshot(session, "shop")
+    feeds = {f["key"]: f for f in snap["feeds"]}
+    assert snap["known_until"] == "2026-12-21"
+    assert (feeds["room-1"]["capacity"], feeds["room-7"]["capacity"]) == (3, 2)
+    assert feeds["full-house"]["capacity"] == 18
+    assert feeds["full-house"]["covers"] == [f"room-{n}" for n in range(1, 7)]
+    assert feeds["room-1"]["covers"] == []
+
+
 # ----- Checks and the reply worker -----
+
+
+async def test_a_far_date_reply_is_a_normal_answer_that_does_not_pause_the_chat(sessionmaker):
+    """WIZ-79: the check is kept as too_far_ahead and auto-replies stay on."""
+    conversation = await _availability_chat(sessionmaker, "Free on 12 June?")
+    clock = Clock(T0 + timedelta(minutes=1))
+    svc = service(sessionmaker, provider(lambda r: response()), clock=clock)
+    text = "I'll let someone from the team get back to you."
+    check = {"status": "too_far_ahead", "check_in": "2027-06-12", "check_out": "2027-06-13"}
+    sender = FakeSender(sessionmaker, clock)
+    worker = ReplyWorker(
+        sessionmaker,
+        AutoReplyConfig(enabled=True),
+        admin=FakeAdmin(AdminAnswer(status="answered", reply_text=text, availability=check)),
+        sender=sender,
+        availability=svc,
+        clock=clock,
+    )
+    await worker.run_once()
+    assert (sender.sent[0].text, sender.sent[0].kind) == (text, ReplyKind.ANSWER)
+    async with sessionmaker() as session:
+        last = await svc.last_check(session, "shop", conversation.contact_id)
+        chat = await session.get(Conversation, conversation.id)
+    assert last is not None and last.status == "too_far_ahead"
+    assert chat is not None and not chat.auto_reply_paused
 
 
 async def test_a_check_is_kept_per_contact_and_replaced(sessionmaker):

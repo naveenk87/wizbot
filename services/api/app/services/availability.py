@@ -295,6 +295,7 @@ class UnitResult:
     rates: dict[date, float] = field(default_factory=dict)
     adults_in_price: int | None = None
     max_adults: int | None = None
+    max_capacity: int | None = None
     extra_adult_price: float | None = None
     currency: str = CURRENCY
 
@@ -447,6 +448,7 @@ def parse_book_now(data: Any, prop: PropertySource, *, first: date, last: date) 
             rates=_rates(rows, room.get("RoomRatePlanId"), first, last),
             adults_in_price=_whole_or_none(room.get("AdultInPrice")),
             max_adults=_whole_or_none(room.get("MaxAdult")),
+            max_capacity=_whole_or_none(room.get("MaxCapacity")),
             extra_adult_price=_optional_number(room.get("ExtraAdultPrice")),
         )
     return out
@@ -650,6 +652,7 @@ class AvailabilityService:
                         row.currency = result.currency
                         row.adults_in_price = result.adults_in_price
                         row.max_adults = result.max_adults
+                        row.max_capacity = result.max_capacity
                         row.extra_adult_price = result.extra_adult_price
                         row.fetched_at = started
                         row.last_status = "ok"
@@ -678,6 +681,8 @@ class AvailabilityService:
 
         status: not_configured (feature off or no property), ok, stale (some unit is older
         than AVAILABILITY_STALE_MINUTES) or unavailable (some unit has never been fetched).
+        known_until (WIZ-79) is the end of the nights fetched, from the oldest fetch: nights
+        from then on are unknown, not free.
         """
         now = self.clock()
         prop = self.config.property(business_id)
@@ -690,6 +695,7 @@ class AvailabilityService:
             "book_url": prop.book_url if prop is not None else None,
             "fetched_at": None,
             "age_seconds": None,
+            "known_until": None,
             "feeds": [],
         }
         if prop is None:
@@ -726,6 +732,7 @@ class AvailabilityService:
                     "key": unit.key,
                     "unit": unit.unit,
                     "scope": unit.scope,
+                    "covers": list(unit.covers),
                     "room_code": unit.room_code,
                     "book_url": unit.book_url or prop.book_url,
                     "status": row.last_status if row is not None else "never",
@@ -743,6 +750,7 @@ class AvailabilityService:
                     "currency": (row.currency if row is not None else None) or CURRENCY,
                     "adults_in_price": row.adults_in_price if row is not None else None,
                     "max_adults": row.max_adults if row is not None else None,
+                    "capacity": row.max_capacity if row is not None else None,
                     "extra_adult_price": (
                         _amount(row.extra_adult_price) if row is not None else None
                     ),
@@ -753,6 +761,11 @@ class AvailabilityService:
             status="unavailable" if never else ("stale" if stale else "ok"),
             fetched_at=oldest.isoformat() if oldest else None,
             age_seconds=int((now - oldest).total_seconds()) if oldest else None,
+            known_until=(
+                (oldest.date() + timedelta(days=self.config.horizon_days)).isoformat()
+                if oldest
+                else None
+            ),
             feeds=feeds,
         )
         return base
