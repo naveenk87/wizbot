@@ -117,6 +117,7 @@
           <h3 class="ask-sources-title">Availability check</h3>
           <p>
             {%- if a.status == "dates_needed" %}Asked about availability without usable dates, so WizBot asks for them.
+            {%- elif a.status == "too_far_ahead" %}From {{ a.check_in | nice_date }}: too far ahead, so WizBot says someone from the team will get back to them.
             {%- else %}{{ a.check_in | nice_date }} to {{ a.check_out | nice_date }}{% if a.nights %} ({{ a.nights }} night{{ "s" if a.nights != 1 }}){% endif %}:
               {% if a.status == "free" %}free: {% for u in a.free_units %}{{ u }}{% if a.prices and a.prices.get(u) is not none %} ({% if a.price_from %}from {% endif %}{{ a.prices[u] | money(a.currency or "INR") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}{% elif a.status == "none_free" %}nothing free{% else %}calendar data out of date{% endif %}
             {%- endif %}

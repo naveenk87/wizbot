@@ -25,11 +25,14 @@ from pydantic import BaseModel
 class FeedOut(BaseModel):
     """One unit as last fetched. `blocked` holds [start, end) ISO date ranges of taken nights;
     `rates` maps ISO dates to the direct-booking nightly rate in `currency`, for up to
-    `adults_in_price` adults (each extra adult adds `extra_adult_price` per night)."""
+    `adults_in_price` adults (each extra adult adds `extra_adult_price` per night).
+    `capacity` is the most people, adults and children; `covers` is the keys of the units a
+    full_house unit is made of (WIZ-79)."""
 
     key: str
     unit: str
     scope: Literal["unit", "full_house"]
+    covers: list[str] = []
     room_code: str | None = None
     book_url: str | None = None
     status: Literal["never", "ok", "error"]
@@ -43,12 +46,15 @@ class FeedOut(BaseModel):
     currency: str
     adults_in_price: int | None = None
     max_adults: int | None = None
+    capacity: int | None = None
     extra_adult_price: float | None = None
     rates: dict[str, float]
 
 
 class AvailabilityOut(BaseModel):
-    """A business's units. status: not_configured, ok, stale or unavailable."""
+    """A business's units. status: not_configured, ok, stale or unavailable.
+    `known_until` is the first night there is no data for: a stay must check out by then to be
+    checked (WIZ-79)."""
 
     enabled: bool
     status: Literal["not_configured", "ok", "stale", "unavailable"]
@@ -58,6 +64,7 @@ class AvailabilityOut(BaseModel):
     book_url: str | None = None
     fetched_at: datetime | None = None
     age_seconds: int | None = None
+    known_until: date | None = None
     feeds: list[FeedOut]
 
 
@@ -83,7 +90,7 @@ class CheckOut(BaseModel):
     contact_id: uuid.UUID
     conversation_id: uuid.UUID | None = None
     checked_at: datetime
-    status: Literal["free", "none_free", "unconfirmed", "dates_needed"]
+    status: Literal["free", "none_free", "unconfirmed", "dates_needed", "too_far_ahead"]
     check_in: date | None = None
     check_out: date | None = None
     result: CheckResult

@@ -201,11 +201,13 @@ class Settings:
     # caches MeruSync's rooms and rates (its AVAILABILITY_* settings) and sends them with each
     # reply; false here ignores them. Dates are read from the chat by the "extract" model within
     # EXTRACT_TIMEOUT seconds, relative to today in AVAILABILITY_TIMEZONE (the property's), and
-    # a stay may be at most MAX_NIGHTS nights.
+    # a stay may be at most MAX_NIGHTS nights. WIZ-79: a check-in MAX_MONTHS_AHEAD calendar
+    # months or more from today is not checked; the guest is told the team will get back to them.
     availability_enabled: bool = False
     availability_timezone: str = "Europe/London"
     availability_extract_timeout_seconds: float = 15.0
     availability_max_nights: int = 30
+    availability_max_months_ahead: int = 3
     # LLM call log (WIZ-41, wizbot_admin.llm_log): one row per chat model call with the full
     # prompt and reply. ENABLED false records nothing; STORE_TEXT false keeps only metadata
     # (tokens, latency, model, status). Rows older than RETENTION_DAYS (0 = forever) are purged
@@ -344,6 +346,9 @@ class Settings:
                 or cls.availability_extract_timeout_seconds
             ),
             availability_max_nights=_int("AVAILABILITY_MAX_NIGHTS", cls.availability_max_nights),
+            availability_max_months_ahead=_int(
+                "AVAILABILITY_MAX_MONTHS_AHEAD", cls.availability_max_months_ahead
+            ),
             llm_call_log_enabled=_bool(os.environ.get("LLM_CALL_LOG_ENABLED"), True),
             llm_call_log_store_text=_bool(os.environ.get("LLM_CALL_LOG_STORE_TEXT"), True),
             llm_call_log_retention_days=_int(

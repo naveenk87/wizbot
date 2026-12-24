@@ -63,6 +63,8 @@
   <div class="availability-result" data-check-status="{{ check.status }}">
     {% if check.status == "unconfirmed" %}
     <p class="alert">The calendar data is out of date or missing, so WizBot would say the team will confirm.</p>
+    {% elif check.status == "too_far_ahead" %}
+    <p class="alert">These dates go past the last night fetched from MeruSync, so WizBot would say someone from the team will get back to them.</p>
     {% elif check.free %}
     <p><strong>Free</strong> {{ check.check_in | nice_date }} to {{ check.check_out | nice_date }} ({{ check.nights }} night{{ "s" if check.nights != 1 }}):</p>
     <ul>{% for u in check.free %}<li data-free-unit="{{ u.name }}">{{ u.name }}{% if u.total is not none %} · <strong data-total>{% if u.price_from %}from {% endif %}{{ u.total | money(u.currency) }}</strong>{% else %} · <span class="muted">no price</span>{% endif %}{% if u.book_url %} · <a href="{{ u.book_url }}" rel="noopener" target="_blank">Book Now link</a>{% endif %}</li>{% endfor %}</ul>

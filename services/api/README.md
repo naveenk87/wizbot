@@ -192,7 +192,7 @@ The reply worker adds the snapshot to the `POST /internal/replies` body when the
 
 | Route | What it does |
 | --- | --- |
-| `GET /v1/availability` | The business's units as cached: status (`not_configured`, `ok`, `stale`, `unavailable`), the property's `book_url`, and per unit (`feeds[]`) its taken nights as `[start, end)` ranges, `rates` (ISO date to nightly rate), `currency`, `adults_in_price`, `max_adults`, `extra_adult_price`, last status and error, data age. Reading never fetches. |
+| `GET /v1/availability` | The business's units as cached: status (`not_configured`, `ok`, `stale`, `unavailable`), the property's `book_url`, `known_until` (the first night not fetched yet, so not known to be free), and per unit (`feeds[]`) its taken nights as `[start, end)` ranges, `rates` (ISO date to nightly rate), `currency`, `adults_in_price`, `max_adults`, `capacity` (adults and children), `extra_adult_price`, `covers`, last status and error, data age. Reading never fetches. |
 | `POST /v1/availability/refresh` | Fetch the business's units now, then the same JSON. |
 | `GET /v1/contacts/{id}/availability-check` | The contact's last check (dates, free and taken units, quoted `prices`, data age), or `404`. |
 

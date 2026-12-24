@@ -705,7 +705,9 @@ def answer_question(
         tokenizer=tokenizer,
     )
     query = retrieval_query(question, turns, config.history_retrieval_turns)
-    if availability is not None and availability.free and availability.choice is None:
+    if availability is not None and availability.party_fit:
+        pass  # WIZ-79: a fixed reply that the party won't fit, with no catalog link
+    elif availability is not None and availability.free and availability.choice is None:
         # WIZ-65: the reply names the free rooms only (no descriptions), so the search stays on
         # the guest's own words; a question about one room names it. WIZ-64: send the room catalog link from the knowledge, if there is one, and ask
         # the guest to pick from it (availability_block falls back to the room list).

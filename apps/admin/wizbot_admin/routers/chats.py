@@ -95,6 +95,7 @@ AVAILABILITY_LABELS = {
     "none_free": "Nothing free",
     "unconfirmed": "Couldn't check (calendar data out of date)",
     "dates_needed": "Asked for dates",
+    "too_far_ahead": "Dates too far ahead (told the team will get back to them)",
 }
 # Most new messages one Refresh summary reads (the newest ones).
 SUMMARY_MAX_NEW_MESSAGES = 200
