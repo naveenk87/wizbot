@@ -291,9 +291,9 @@ class TestGroundedPrompt:
     def test_prompt_comes_from_the_template_file(self):
         prompt = ans.load_prompt()
         # stage_section: WIZ-39; opening_note: WIZ-42; examples_section: WIZ-45;
-        # guest_details_section: WIZ-75
+        # guest_details_section: WIZ-75; repeat_note: WIZ-80
         assert set(prompt) == {"system", "stage_section", "examples_section", "opening_note",
-                               "guest_details_section", "user"}
+                               "guest_details_section", "repeat_note", "user"}
         assert "{context}" in prompt["user"] and "{question}" in prompt["user"]
         assert ans.PROMPT_FILE.name == "answer_prompt.yaml"
 
@@ -528,3 +528,59 @@ class TestDiscount:
         assert len(llm.calls) == 1
         assert answer.status == "answered"
         assert answer.text.startswith("This is the lowest price we can offer")
+
+
+class TestNoRepeats:
+    """WIZ-80: the same answer never goes out twice in a row."""
+
+    LAST = "We open at 9am on Saturdays."
+
+    @pytest.mark.parametrize(("text", "last", "same"), [
+        ("We open at 9am.", "we open at 9am", True),
+        ("Okay. How many people?", "Thanks. How many people?", True),
+        ("We open at 9am on Saturdays [1].", "We open at 9am on Saturdays.", True),
+        ("We open at 9am.", "Welcome to the Villa.\n\nWe open at 9am.", True),
+        ("Yes, free parking.", "Welcome to the Villa.\n\nYes, free parking.", True),
+        ("Yes.", "Is that a yes?", False),
+        ("Rooms 1 and 2 are available.", "Rooms 1 and 3 are available.", False),
+        ("We open at 9am.", "", False),
+        ("👍", "👍", True),
+    ])
+    def test_same_reply(self, text, last, same):
+        assert ans.same_reply(text, last) is same
+
+    def _ask(self, app_db, pipeline, *replies, **kw):
+        client, business, db = app_db
+        pipeline.chunks = [chunk(add_item(client))]
+        llm = FakeLLM()
+        queue = list(replies)
+
+        def invoke(messages):
+            llm.calls.append(list(messages))
+            reply = queue.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        llm.invoke = invoke
+        return ask(db, business, pipeline, llm=llm, last_reply=self.LAST, **kw), llm
+
+    def test_a_new_answer_is_sent_as_it_is(self, app_db, pipeline):
+        answer, llm = self._ask(app_db, pipeline, "From 9am until noon [1].")
+        assert (answer.status, len(llm.calls)) == ("answered", 1)
+
+    def test_a_repeat_is_reworded(self, app_db, pipeline):
+        answer, llm = self._ask(
+            app_db, pipeline, "We open at 9am on Saturdays [1].", "Saturday opening is 9am [1]."
+        )
+        assert (answer.status, answer.text) == ("answered", "Saturday opening is 9am [1].")
+        assert answer.sources[0].cited
+        first, second = llm.calls
+        assert second[: len(first)] == first
+        assert [role for role, _ in second[len(first):]] == ["ai", "human"]
+        assert "clearly different words" in second[-1][1]
+
+    @pytest.mark.parametrize("second", ["We open at 9am on Saturdays!", LLMError("down"), ""])
+    def test_a_repeat_that_cannot_be_reworded_is_no_answer(self, app_db, pipeline, second):
+        answer, llm = self._ask(app_db, pipeline, self.LAST, second)
+        assert (answer.status, len(llm.calls)) == ("no_answer", 2)

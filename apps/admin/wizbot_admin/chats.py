@@ -190,6 +190,7 @@ SKIP_NOTES = {
     "stale": "Not answered: too old when picked up",
     "rate_limited": "Not answered: reply limit for this chat reached",
     "fallback_cooldown": "Not answered: nothing in the knowledge base (fallback sent recently)",
+    "repeated": "Not answered: the reply was the same as our last message",
 }
 FALLBACK_NOTES = {
     "nothing_relevant": "Sent fallback: nothing in the knowledge base",

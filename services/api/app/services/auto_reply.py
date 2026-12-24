@@ -44,6 +44,11 @@ Purpose:
        special requests) are stored against the chat straight away
        (GuestDetailsStore.record), before sending, so every later reply has them.
 
+    Never the same message twice in a row (WIZ-80): the admin gets our last message as
+    `last_reply` and rewords an answer that repeats it. Whatever is about to go out, fallback
+    and handoff text included, is compared with it once more here and not sent when it is the
+    same (skipped, repeated); a handoff still pauses the chat.
+
     The switches are checked again just before sending, so turning auto-replies off or pausing
     a chat stops a reply that is still being written. Nothing here logs message or reply text:
     logs carry ids, statuses and timings only.
@@ -57,6 +62,7 @@ How it is used:
 Contents:
     AutoReplyConfig: the AUTO_REPLY_* settings and the context flags.
     ANSWERABLE_TYPES, is_answerable(message): which stored messages have text to answer.
+    same_reply(text, last_reply), last_sent_text(session, ...): the no-repeat check (WIZ-80).
     queue_reply_job(session, ...): add the job for a new inbound message.
     AutoReplyStore: the business switch and the per-conversation pause.
     OutgoingReply, ReplySender, SendNotAvailable, UnavailableSender: the WIZ-12 seam.
@@ -92,13 +98,14 @@ from app.models.messaging import (
     Conversation,
     Message,
     MessageDirection,
+    MessageStatus,
     StoredMessageType,
 )
 from app.schemas.conversations import utc
 from app.schemas.guest_details import GuestDetailsRead
 from app.services.admin_client import AdminAnswer, AdminUnavailable, AnswerSource
 from app.services.availability import AvailabilityService
-from app.services.chat_history import history_cutoff, recent_history
+from app.services.chat_history import SKIPPED_TYPES, history_cutoff, recent_history
 from app.services.customer_stages import ContactNotFound
 from app.services.customer_summaries import SummaryStore
 from app.services.guest_details import GuestDetailsStore, as_json
@@ -197,6 +204,54 @@ class AutoReplyConfig:
 def is_answerable(message: Message) -> bool:
     """Whether the message has text to answer: a text message or an interactive reply."""
     return message.type in ANSWERABLE_TYPES and bool((message.text_body or "").strip())
+
+
+# WIZ-80 (Naveen): never the same answer twice in a row. The same rule as the admin's
+# wizbot_admin.answering.same_reply: keep the two in step.
+_OPENERS = ("okay", "ok", "thanks", "thank", "you", "sure")
+_MIN_REPEAT_WORDS = 4
+MAX_LAST_REPLY_CHARS = 4096  # the admin's cap for last_reply
+
+
+def _reply_words(text: str) -> list[str]:
+    words = re.findall(r"\w+", text.lower())
+    while words and words[0] in _OPENERS:
+        words.pop(0)
+    return words
+
+
+def same_reply(text: str, last_reply: str) -> bool:
+    """Whether `text` only repeats `last_reply`: the same words whatever the case, punctuation
+    or opening "Okay" / "Thanks", or the end of it (it had the welcome line in front)."""
+    new, last = _reply_words(text), _reply_words(last_reply)
+    if not new or not last:
+        return bool(text.strip()) and text.strip() == last_reply.strip()
+    if new in (last, _reply_words(last_reply.partition("\n\n")[2])):  # without the welcome
+        return True
+    return len(new) >= _MIN_REPEAT_WORDS and last[-len(new) :] == new
+
+
+async def last_sent_text(
+    session: AsyncSession, business_id: str, conversation_id: uuid.UUID
+) -> str:
+    """The text of the last message we sent in the chat, by the bot or the team, however old;
+    "" when there is none (or it had no text). Failed sends don't count (the customer never
+    saw them), nor does anything before the AI history was cleared (WIZ-43)."""
+    cutoff = await history_cutoff(session, business_id, conversation_id)
+    text = await session.scalar(
+        select(Message.text_body)
+        .where(
+            Message.business_id == business_id,
+            Message.conversation_id == conversation_id,
+            Message.direction == MessageDirection.OUTBOUND,
+            Message.type.not_in(SKIPPED_TYPES),
+            Message.status != MessageStatus.FAILED,
+            *([Message.sent_at > cutoff] if cutoff is not None else []),
+        )
+        .order_by(Message.sent_at.desc(), Message.created_at.desc())
+        .limit(1)
+    )
+    return text or ""
 
 
 def queue_reply_job(
@@ -790,6 +845,7 @@ class ReplyWorker:
                 *([Message.sent_at > cutoff] if cutoff is not None else []),
             )
         )
+        last = await last_sent_text(session, job.business_id, job.conversation_id)
         body: dict[str, Any] = {
             "business_id": job.business_id,
             "conversation_id": str(job.conversation_id),
@@ -808,6 +864,8 @@ class ReplyWorker:
             "stage": stage,
             "customer": customer,
             "guest_details": guest,
+            # WIZ-80: never repeated back to back.
+            "last_reply": last[:MAX_LAST_REPLY_CHARS],
         }
         # WIZ-47/49: the cached MeruSync units and rates, when the business has a property.
         # The admin decides whether the message is about availability, reads the dates and
@@ -873,9 +931,22 @@ class ReplyWorker:
             if reason is not None:
                 await self._finish(session, job, ReplyJobStatus.SKIPPED, skip_reason=reason)
                 return
-            job.lease_expires_at = now + timedelta(seconds=self.config.lease_seconds)
             if kind == ReplyKind.HANDOFF:
                 await self._pause_for_handoff(session, job, answer, now)
+            # WIZ-80: whatever it is, never the same message twice in a row.
+            last = await last_sent_text(session, job.business_id, job.conversation_id)
+            if same_reply(text, last):
+                await self._finish(
+                    session,
+                    job,
+                    ReplyJobStatus.FAILED
+                    if final == ReplyJobStatus.FAILED
+                    else ReplyJobStatus.SKIPPED,
+                    skip_reason=SkipReason.REPEATED,
+                    error=job.error,
+                )
+                return
+            job.lease_expires_at = now + timedelta(seconds=self.config.lease_seconds)
             await session.commit()
             reply = OutgoingReply(
                 business_id=job.business_id,

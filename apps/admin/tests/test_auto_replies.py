@@ -199,6 +199,18 @@ class TestReplies:
         body = client.post("/internal/replies", json=reply_body(), headers=AUTH).json()
         assert (body["status"], body["reply_text"]) == ("no_answer", "")
 
+    @pytest.mark.parametrize("change", [
+        {"last_reply": "Yes, there is free parking behind the house."},
+        # An older services/api sends no last_reply: the history's last business turn is used.
+        {"history": [{"role": "customer", "text": "Parking?"},
+                     {"role": "business", "text": "Yes, there is free parking behind the house."}]},
+    ])
+    def test_the_last_reply_is_never_repeated(self, client, llm, change):
+        # WIZ-80: the fake model says the same again, so services/api gets no text to send.
+        body = client.post("/internal/replies", json=reply_body(**change), headers=AUTH).json()
+        assert (body["status"], body["reply_text"]) == ("no_answer", "")
+        assert "clearly different words" in llm.prompt
+
     def test_unknown_api_business_is_404(self, client):
         resp = client.post(
             "/internal/replies", json=reply_body(business_id="someone-else"), headers=AUTH

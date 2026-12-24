@@ -68,6 +68,9 @@ Contents:
         opening_note(greeting),
         build_messages(question, sources, history, customer, stage, greeting=): the grounded
         prompt.
+    asks_which_rooms(question), wants_room_list(question, history): the guest asked which
+        rooms are available, so the free rooms are named (WIZ-80).
+    same_reply(text, last_reply): whether a reply only repeats our last message (WIZ-80).
     answer_question(...): the service. save_question, get_question, recent_questions,
     rate_question, answer_from_row: the knowledge_questions log.
 """
@@ -319,7 +322,7 @@ class Answer:
 @lru_cache(maxsize=1)
 def load_prompt() -> dict[str, str]:
     """The system, stage_section, examples_section, opening_note, guest_details_section
-    (WIZ-75) and user templates from ai/answer_prompt.yaml."""
+    (WIZ-75), repeat_note (WIZ-80) and user templates from ai/answer_prompt.yaml."""
     data = yaml.safe_load(PROMPT_FILE.read_text(encoding="utf-8"))
     return {
         "system": data["system"].strip(),
@@ -327,6 +330,7 @@ def load_prompt() -> dict[str, str]:
         "examples_section": data["examples_section"].strip(),
         "opening_note": data["opening_note"].strip(),
         "guest_details_section": data["guest_details_section"].strip(),
+        "repeat_note": data["repeat_note"].strip(),
         "user": data["user"].strip(),
     }
 
@@ -614,6 +618,74 @@ def discount_round(question: str, history: Sequence[Any] | None = ()) -> str:
     return "again" if earlier else "first"
 
 
+# WIZ-80 (Naveen): the guest asks which rooms are available ("Which rooms do you have
+# availability?", "What rooms are free on 20 Jan?", "Show me the available rooms"), not just
+# whether there is one ("Any rooms available?"). "free" counts only as "not booked", so
+# "Which room has free wifi?" doesn't match.
+_FREE = (
+    r"(?:availab\w*|vacan\w*|unbooked|open|left|"
+    r"(?<!for )free(?=\s*(?:$|[.?!,;]|\d|(?:on|for|from|in|at|to|now|right|today|tonight|"
+    r"tomorrow|this|next|during|between|then|please|pls)\b)))"
+)
+_ASKS = r"\b(?:which|what(?!\s+time)|how\s+many|list|show|name)\b"
+_WHICH_ROOMS = re.compile(
+    rf"{_ASKS}[^.?!]*\brooms?\b[^.?!]*\b{_FREE}|"
+    rf"{_ASKS}[^.?!]*\b(?:available|vacant|free|open)\s+rooms?\b|"
+    rf"\bwhich\s+(?:ones?\s+|all\s+)?(?:are|is)\s+(?:still\s+)?{_FREE}|"
+    r"\b(?:which|what)\s+(?:all\s+)?rooms?\s+(?:do\s+you\s+have|have\s+you\s+got|are\s+there)\b",
+    re.I,
+)
+_NAMES_A_ROOM = re.compile(r"\brooms?\s*\d", re.I)
+# One of our replies that already said what is free (or booked, or full).
+_ROOMS_TOLD = re.compile(r"\b(?:available|booked|which\s+room|not\s+free)\b", re.I)
+
+
+def asks_which_rooms(question: str) -> bool:
+    """Whether the guest asks which rooms are available (WIZ-80)."""
+    return bool(_WHICH_ROOMS.search(question or ""))
+
+
+def wants_room_list(question: str, history: Sequence[Any] | None = ()) -> bool:
+    """Whether the free-rooms reply should name the rooms (WIZ-80): this message asks which
+    are available, or an earlier one did and we have only asked for details (the dates, how
+    many people) since."""
+    if asks_which_rooms(question):
+        return True
+    for turn in reversed(list(history or ())):
+        text = str(getattr(turn, "text", "") or "")
+        if getattr(turn, "role", "") == "customer":
+            if asks_which_rooms(text):
+                return True
+        elif _ROOMS_TOLD.search(text):
+            return False
+    return False
+
+
+# WIZ-80 (Naveen): never the same answer twice in a row. services/api has its own copy
+# (app.services.auto_reply.same_reply) as the last check before sending: keep them in step.
+_OPENERS = ("okay", "ok", "thanks", "thank", "you", "sure")
+_MIN_REPEAT_WORDS = 4
+
+
+def _reply_words(text: str) -> list[str]:
+    words = re.findall(r"\w+", text.lower())
+    while words and words[0] in _OPENERS:
+        words.pop(0)
+    return words
+
+
+def same_reply(text: str, last_reply: str) -> bool:
+    """Whether `text` only repeats `last_reply`, our last message: the same words whatever the
+    case, punctuation, citation marks or opening "Okay" / "Thanks", or the end of it (the last
+    message had the welcome line, or another sentence, in front)."""
+    new, last = _reply_words(strip_citations(text)), _reply_words(strip_citations(last_reply))
+    if not new or not last:
+        return bool(text.strip()) and text.strip() == last_reply.strip()
+    if new in (last, _reply_words(last_reply.partition("\n\n")[2])):  # without the welcome
+        return True
+    return len(new) >= _MIN_REPEAT_WORDS and last[-len(new) :] == new
+
+
 def _strip_no_answer(text: str) -> str:
     """`text` without a leading "I don't know." (WIZ-51: with an <availability> block the
     model sometimes opens with it before asking for the party size)."""
@@ -652,6 +724,7 @@ def answer_question(
     greeting: str = "",
     availability: Availability | None = None,
     guest_details: gd.GuestDetails | None = None,
+    last_reply: str = "",
 ) -> Answer:
     """Answer `question` from this business's knowledge, whole, in one result.
 
@@ -675,7 +748,10 @@ def answer_question(
     availability_unconfirmed at once, without searching or calling the model.
     `guest_details` (WIZ-75, the WhatsApp reply) is the guest's stored details with this
     message's read merged in (guest_details.py): the Guest details section of the system
-    message. It doesn't depend on config.summary_enabled.
+    message. It doesn't depend on config.summary_enabled. `last_reply` (WIZ-80) is the last
+    message we sent in the chat: an answer that only repeats it is asked for once more in
+    other words, within the same timeout, and is "no_answer" (the caller's fallback) when that
+    fails, so the same answer never goes out twice in a row. "" checks nothing.
     """
     config = config or AnswerConfig()
     top_k = clamp_top_k(config.top_k if top_k is None else top_k)
@@ -705,13 +781,25 @@ def answer_question(
         tokenizer=tokenizer,
     )
     query = retrieval_query(question, turns, config.history_retrieval_turns)
+    if (
+        availability is not None
+        and availability.choice is not None
+        and asks_which_rooms(question)
+        and not _NAMES_A_ROOM.search(question)
+    ):
+        # WIZ-80: rooms chosen earlier don't stop "Which rooms are available?" being answered.
+        availability = replace(availability, choice=None)
     if availability is not None and availability.party_fit:
         pass  # WIZ-79: a fixed reply that the party won't fit, with no catalog link
     elif availability is not None and availability.free and availability.choice is None:
         # WIZ-65: the reply names the free rooms only (no descriptions), so the search stays on
         # the guest's own words; a question about one room names it. WIZ-64: send the room catalog link from the knowledge, if there is one, and ask
         # the guest to pick from it (availability_block falls back to the room list).
-        availability = replace(availability, catalog_url=kb.catalog_link(db, business_id))
+        url = kb.catalog_link(db, business_id)
+        listing = wants_room_list(question, history)
+        if listing and url and url in last_reply:
+            url = None  # WIZ-80: the guest has just had the link
+        availability = replace(availability, catalog_url=url, list_rooms=listing)
     elif availability is not None and availability.status == "none_free":
         # WIZ-78: nothing free: add the "Booking full message" from the knowledge, if any.
         availability = replace(
@@ -786,6 +874,7 @@ def answer_question(
         tokenizer=tokenizer,
         guest_details=guest_details,
     )
+    asked_at = time.monotonic()
     with call_log.capture() as cap:
         try:
             reply = _invoke(llm, messages, config.timeout_seconds)
@@ -798,14 +887,37 @@ def answer_question(
     base = replace(base, llm_call_id=cap.last_id)
 
     # 6. The result: status, text and which sources were cited.
-    text = _THINK.sub("", reply or "").strip()
-    if availability is not None or asked:
-        # WIZ-51: an availability reply never opens with "I don't know"; what follows it (the
-        # free rooms, or a question for the missing details) is the answer. WIZ-56: nor does
-        # a discount reply.
-        rest = _strip_no_answer(text)
-        if rest and rest != text.replace("’", "'").strip():
-            text = rest
+    def tidy(raw: str) -> str:
+        text = _THINK.sub("", raw or "").strip()
+        if availability is not None or asked:
+            # WIZ-51: an availability reply never opens with "I don't know"; what follows it
+            # (the free rooms, or a question for the missing details) is the answer. WIZ-56:
+            # nor does a discount reply.
+            rest = _strip_no_answer(text)
+            if rest and rest != text.replace("’", "'").strip():
+                text = rest
+        return text
+
+    text = tidy(reply)
+    if last_reply and same_reply(text, last_reply):
+        # WIZ-80: once more in other words, in what is left of the timeout.
+        log.info("answer for business %s repeats the last reply: asking again", business_id)
+        again = [*messages, ("ai", text), ("human", load_prompt()["repeat_note"])]
+        left = config.timeout_seconds - (time.monotonic() - asked_at)
+        with call_log.capture() as cap:
+            try:
+                text = tidy(_invoke(llm, again, left)) if left > 0 else ""
+            except (TimeoutError, LLMError) as exc:
+                log.warning("repeated answer not reworded: %s", type(exc).__name__)
+                text = ""
+        base = replace(base, llm_call_id=cap.last_id or base.llm_call_id)
+        if not text or same_reply(text, last_reply):
+            return done(
+                status="no_answer",
+                text=f"{NO_ANSWER}.",
+                sources=tuple(sources),
+                detail="the answer only repeated our last message",
+            )
     if _is_no_answer(text):
         return done(status="no_answer", text=text or f"{NO_ANSWER}.", sources=tuple(sources))
     cited = {int(n) for n in _CITATION.findall(text)}

@@ -1623,3 +1623,125 @@ def test_pages_show_dates_too_far_ahead(api):
     panel = client.get(f"/chats/{conversation_id}").text
     assert "Dates too far ahead" in panel and "From 8 Jun 2027" in panel
     client.__exit__(None, None, None)
+
+
+# ----- WIZ-80: "Which rooms are available?" names the free rooms -----
+
+
+def _dated(taken=(), **changes):
+    """_seven() for one night, 20 to 21 Dec, for 2 adults."""
+    return replace(_seven(taken), check_in=date(2026, 12, 20), check_out=date(2026, 12, 21),
+                   party_size=2, adults=2, **changes)
+
+
+@pytest.mark.parametrize(("taken", "message"), [
+    ((), "All our rooms are available. {look} Which room would you like?"),
+    (("Room 2",), "Rooms 1, 3, 4, 5, 6 and 7 are available. {look} Which room would you like?"),
+    (("Room 1", "Room 2", "Room 3", "Room 4", "Room 7"),
+     "Rooms 5 and 6 are available. {look} Which room would you like?"),
+    (("Room 1", "Room 2", "Room 3", "Room 5", "Room 6", "Room 7"),
+     "Only Room 4 is available. {look}"),
+])
+def test_asked_which_rooms_the_free_ones_are_named(taken, message):
+    look = f"Have a look at our rooms here: {CATALOG}."
+    check = _dated(taken, list_rooms=True)
+    assert av.free_rooms_message(check) == message.format(look=look)
+    assert message.format(look=look) in av.availability_block(check)
+
+
+def test_all_available_is_not_said_when_a_room_was_not_checked():
+    check = replace(_seven(url=None), list_rooms=True, unknown=("Room 8",))
+    assert av.free_rooms_message(check).startswith("Rooms 1, 2, 3, 4, 5, 6 and 7 are available.")
+
+
+@pytest.mark.parametrize("question", [
+    "Which rooms do you have availability",
+    "Which rooms are available on 20 Jan?",
+    "what rooms are free tomorrow",
+    "Which room is free?",
+    "Can you list the available rooms",
+    "Show me rooms available 20-22 Dec",
+    "Which ones are still available?",
+    "What rooms do you have?",
+])
+def test_asks_which_rooms(question):
+    assert ans.asks_which_rooms(question)
+
+
+@pytest.mark.parametrize("question", [
+    "Do you have any rooms available on 20 Jan?",
+    "Is a room free tomorrow?",
+    "Which room has free wifi?",
+    "Which room has a balcony?",
+    "What time is the room available from?",
+    "Room 4 please",
+    "",
+])
+def test_does_not_ask_which_rooms(question):
+    assert not ans.asks_which_rooms(question)
+
+
+def _turns(*texts):
+    """Customer and business turns in turn, the customer first."""
+    return [ans.ChatTurn(("customer", "business")[n % 2], t) for n, t in enumerate(texts)]
+
+
+def test_the_ask_is_remembered_while_we_ask_for_details():
+    asked = _turns("Which rooms are available?", "Okay. How many people? Is it only 1 night?")
+    assert ans.wants_room_list("2 people, yes", asked)
+    # Once we have said what is free, later messages get the usual wording.
+    told = _turns("Which rooms are available?", "All our rooms are available.")
+    assert not ans.wants_room_list("ok thanks", told)
+    assert not ans.wants_room_list("2 people", _turns("Any rooms free?", "How many people?"))
+
+
+def _reply(db_client, llm, question, **kw):
+    """answer_question with a model that only records its prompts."""
+    client, business, db = db_client
+    return ans.answer_question(db, business, question, retriever=FakeKnowledgePipeline(),
+                               llm=llm, **kw)
+
+
+@pytest.fixture
+def db_client():
+    app = create_app(make_settings(), knowledge=FakeKnowledgePipeline())
+    with TestClient(app) as client:
+        business = sign_up(client)
+        with app.state.session_factory() as db:
+            yield client, business, db
+
+
+class _Says:
+    name = "fake-llm"
+
+    def __init__(self, reply="ok"):
+        self.reply, self.calls = reply, []
+
+    def invoke(self, messages):
+        self.calls.append(list(messages))
+        return self.reply
+
+
+def test_the_question_from_the_chat_gets_the_rooms(db_client):
+    client, _, _ = db_client
+    add_text(client, f"Our catalog: {CATALOG}", title="Room catalog")
+    llm = _Says()
+    _reply(db_client, llm, "Which rooms do you have availability", availability=_dated())
+    prompt = llm.calls[0][-1][1]
+    assert f"All our rooms are available. Have a look at our rooms here: {CATALOG}." in prompt
+    # The link we have just sent isn't sent again.
+    _reply(db_client, llm, "Which rooms are available?", availability=_dated(),
+           last_reply=f"Have a look at our rooms here: {CATALOG}. Which room would you like?")
+    prompt = llm.calls[-1][-1][1]
+    assert '"All our rooms are available. Which room would you like?"' in prompt
+
+
+def test_rooms_chosen_earlier_do_not_hide_the_list(db_client):
+    chosen = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2,
+                           chosen=["Room 1"])
+    assert chosen.choice is not None
+    llm = _Says()
+    _reply(db_client, llm, "Which rooms are available?", availability=chosen)
+    assert "All our rooms are available." in llm.calls[-1][-1][1]
+    _reply(db_client, llm, "Room 1 please", availability=chosen)
+    assert "All our rooms are available." not in llm.calls[-1][-1][1]

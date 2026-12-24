@@ -21,6 +21,8 @@ Purpose:
     edits locked), the prompt gets the Guest details section, the availability check reuses
     the same read, and the response's `guest_details` carries the read for services/api to
     store against the chat.
+    WIZ-80: `last_reply` is our last message in the chat; an answer that only repeats it is
+    reworded, or comes back as no_answer.
     WIZ-77: when AUTO_REPLY_HANDOFF_ENABLED, the message is checked first for a customer who
     needs a person (wizbot_admin.handoff: keywords, then the "handoff_check" model, which runs
     alongside the guest details read). On a handoff answer_question is not called and nothing
@@ -41,7 +43,8 @@ How it is used:
     (app.services.admin_client) is the caller.
 
 Contents:
-    MAX_QUESTION_CHARS, MAX_HISTORY_TURNS, MAX_TURN_CHARS: the body caps.
+    MAX_QUESTION_CHARS, MAX_HISTORY_TURNS, MAX_TURN_CHARS, MAX_LAST_REPLY_CHARS: the
+        body caps.
     HistoryTurn, ReplyRequest, RefreshRequest: the request bodies.
     require_internal_key(request): the bearer key check.
     router: POST /internal/replies, POST /internal/contacts/{contact_id}/summary/refresh.
@@ -86,6 +89,7 @@ router = APIRouter()
 MAX_QUESTION_CHARS = 4000
 MAX_HISTORY_TURNS = 50
 MAX_TURN_CHARS = 4000
+MAX_LAST_REPLY_CHARS = 4096  # WhatsApp's own limit for a text message
 MAX_MESSAGE_IDS = 50
 
 
@@ -118,6 +122,9 @@ class ReplyRequest(BaseModel):
     # WIZ-47/49: services/api's cached MeruSync rooms and rates (GET /v1/availability's JSON),
     # when the business has a property.
     availability: dict[str, Any] | None = None
+    # WIZ-80: the last message we sent in the chat, however old, so it is never repeated. None
+    # from an older services/api: the history's last business turn is used.
+    last_reply: Annotated[str, Field(max_length=MAX_LAST_REPLY_CHARS)] | None = None
     # WIZ-75: the guest details stored against the chat ({data, admin_edited_fields}).
     guest_details: dict[str, Any] | None = None
 
@@ -156,6 +163,13 @@ def _admin_business(request: Request, api_business: str) -> str | None:
 def _stage(stage: str | None, settings: Any) -> str | None:
     """The stage as answer_question will use it: None when stages are off."""
     return normalise_stage(stage) if settings.customer_stages_enabled else None
+
+
+def _last_reply(body: ReplyRequest) -> str:
+    """Our last message in the chat (WIZ-80), "" when there is none."""
+    if body.last_reply is not None:
+        return body.last_reply
+    return next((t.text for t in reversed(body.history) if t.role == "business"), "")
 
 
 def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
@@ -246,6 +260,7 @@ def _answer(request: Request, body: ReplyRequest, business_id: str) -> dict:
             greeting=short_welcome(greeting) if greeting else "",
             availability=availability,
             guest_details=guest,
+            last_reply=_last_reply(body),
         )
         row = ans.save_question(db, answer, business_id=business_id, source="whatsapp")
         # WIZ-67: no [n] citation marks in WhatsApp replies.
