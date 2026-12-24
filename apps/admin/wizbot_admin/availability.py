@@ -82,7 +82,7 @@ Contents:
     add_months(day, months), TOO_FAR_AHEAD: the far-date limit and its reply (WIZ-79).
     party_fit(...), party_too_big_message(check), party_unsure_message(check): a party the
         free rooms can't take (WIZ-79).
-    free_rooms_message(check): which rooms are available, with the catalog link (WIZ-79).
+    free_rooms_message(check): the free-rooms reply (WIZ-68).
     looks_like_availability(question, history): the gate.
     StayRequest, load_prompt(), build_extract_messages(...), extract_stay(...),
         resolve_stay(data, today, max_nights): reading the dates.
@@ -1065,12 +1065,10 @@ ROOM_DETAILS_ON_ASK = (
     "Give details of a room (floor, view, features, size) only if the guest asks about it, "
     "from the context chunks."
 )
-# WIZ-68 (Naveen): the free-rooms reply is built in code, in his words, and sent word for word.
-# WIZ-79 (Naveen): it always says which rooms are available (or that they all are), never which
-# are booked, then gives the catalog link and asks which room they would like.
-ALL_AVAILABLE = "All our rooms are available."
+# WIZ-68 (Naveen): the free-rooms reply is built in code, in his words, and sent word for word:
+# the catalog link, then "Which room would you like?" naming whichever is shorter, the booked
+# rooms or the free ones, or "Only Room X is available." when one room is free.
 CATALOG_LOOK = "Have a look at our rooms here: {url}."
-CATALOG_LOOK_ALL = "Have a look at them here: {url}."
 WHICH_ROOM = "Which room would you like?"
 FREE_ROOMS_REPLY = (
     'Reply with exactly this message, word for word, and add nothing else about the rooms '
@@ -1104,20 +1102,23 @@ def _free_rooms(check: Availability) -> tuple[list[str], bool]:
 
 
 def free_rooms_message(check: Availability) -> str:
-    """The free-rooms reply (WIZ-68, WIZ-79, Naveen), before the guest has chosen rooms."""
-    free, everything = _free_rooms(check)
-    unknown = any(n not in check.whole_units for n in check.unknown)
-    if len(free) == 1 and not unknown:
-        parts = [f"Only {free[0]} is available."]
-    elif everything:
-        parts = [ALL_AVAILABLE]
-    else:
-        parts = [f"{room_list(free)} {'is' if len(free) == 1 else 'are'} available."]
-    if check.catalog_url:
-        look = CATALOG_LOOK_ALL if parts == [ALL_AVAILABLE] else CATALOG_LOOK
-        parts.append(look.format(url=check.catalog_url))
-    if len(free) > 1:
+    """The free-rooms reply (WIZ-68, Naveen), before the guest has chosen rooms."""
+    whole = set(check.whole_units)
+    free = [u.name for u in check.free if u.name not in whole]
+    taken = [n for n in check.taken if n not in whole]
+    if not free:  # only a whole-property unit is free (not expected): name what is
+        free = [u.name for u in check.free]
+    parts = [CATALOG_LOOK.format(url=check.catalog_url)] if check.catalog_url else []
+    if len(free) == 1 and taken:
+        parts.append(f"Only {free[0]} is available.")
+    elif not taken:
         parts.append(WHICH_ROOM)
+    elif len(taken) <= len(free):
+        verb = "is" if len(taken) == 1 else "are"
+        parts.append(f"{WHICH_ROOM} {room_list(taken)} {verb} already booked.")
+    else:
+        verb = "is" if len(free) == 1 else "are"
+        parts.append(f"{WHICH_ROOM} {room_list(free)} {verb} available.")
     return " ".join(parts)
 
 
@@ -1475,8 +1476,7 @@ def availability_block(
             "Nothing is free for these dates: say so in one short sentence and ask if they "
             "would like to try other dates. Never give any booking link."
         )
-    if check.taken and check.free and check.choice is not None:
-        # WIZ-79: the free-rooms reply never names the booked rooms.
+    if check.taken and check.free:
         lines.append(f"Not available: {', '.join(check.taken)}")
     if check.unknown and check.status != "unconfirmed":
         lines.append(

@@ -487,7 +487,7 @@ def test_a_follow_up_party_size_keeps_the_dates_and_suggests_rooms():
     assert check is not None and check.status == "free" and check.choice is None
     assert "Our rooms: Room 1, Room 2, Full House" in llm.prompt
     block = av.availability_block(check)
-    assert '"All our rooms are available. Which room would you like?"' in block  # WIZ-79
+    assert '"Which room would you like?"' in block  # WIZ-68: all rooms free
     assert "Do not recommend, suggest or single out any room" in block
     assert "INR" not in block
 
@@ -577,7 +577,7 @@ def test_the_block_lists_free_rooms_without_prices():
     assert "what all the rooms have in common" not in block  # the WIZ-60 list is gone
     assert "different floors" not in block
     assert "INR" not in block and "book.example.test" not in block
-    assert "Room 1" not in block and "Not available" not in block  # WIZ-79: never the booked
+    assert "Not available: Room 1, Full House" in block
     assert "Calendar checked 2 minutes ago." in block
 
 
@@ -1056,15 +1056,13 @@ def test_the_free_rooms_block_sends_the_catalog_and_asks_to_select():
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     block = av.availability_block(replace(check, catalog_url=CATALOG))
     # WIZ-68: Naveen's wording, word for word.
-    assert (f'"All our rooms are available. Have a look at them here: {CATALOG}. '
-            'Which room would you like?"') in block
+    assert f'"Have a look at our rooms here: {CATALOG}. Which room would you like?"' in block
     assert "Do not recommend, suggest or single out any room" in block
     assert "only if the guest asks about it" in block
     assert "how many adults" not in block and "INR" not in block
     # No catalog item: the same message without the link.
     plain = av.availability_block(check)
-    assert '"All our rooms are available. Which room would you like?"' in plain
-    assert CATALOG not in plain
+    assert '"Which room would you like?"' in plain and CATALOG not in plain
     # Rooms chosen: the price flow, no catalog.
     assert CATALOG not in av.availability_block(replace(_quoted(), catalog_url=CATALOG))
 
@@ -1078,7 +1076,7 @@ def test_answer_sends_the_catalog_link_from_the_knowledge(app_db):
     answer = ans.answer_question(db, business_id, "Free 15-17 Dec?", retriever=pipeline,
                                  llm=llm, availability=check)
     assert answer.status == "answered"
-    assert f"Have a look at them here: {CATALOG}." in llm.prompt
+    assert f"Have a look at our rooms here: {CATALOG}." in llm.prompt
     assert answer.availability["catalog_url"] == CATALOG
     # Rooms chosen: no catalog lookup, the price split as before.
     llm = FakeLLM(reply="ok")
@@ -1101,7 +1099,7 @@ def test_the_prompt_asks_for_short_whatsapp_replies():
 def test_the_free_rooms_block_names_rooms_and_asks_one_question():
     check = av.check_stay(ROOMS, date(2026, 12, 15), date(2026, 12, 17), adults=2)
     block = av.availability_block(check)
-    assert "word for word" in block and 'Which room would you like?"' in block
+    assert "word for word" in block and '"Which room would you like?"' in block
     assert "floor" in block and "only if the guest asks about it" in block
 
 
@@ -1154,35 +1152,24 @@ def _seven(taken=(), url=CATALOG):
     )
 
 
-LOOK = f" Have a look at our rooms here: {CATALOG}."
-WHICH = " Which room would you like?"
-
-
-@pytest.mark.parametrize(("taken", "says", "look", "ask"), [
-    ((), "All our rooms are available.", f" Have a look at them here: {CATALOG}.", WHICH),
-    (("Room 2",), "Rooms 1, 3, 4, 5, 6 and 7 are available.", LOOK, WHICH),
-    (("Room 1", "Room 2", "Room 3", "Room 4", "Room 7"), "Rooms 5 and 6 are available.",
-     LOOK, WHICH),
-    (("Room 1", "Room 2", "Room 3", "Room 5", "Room 6", "Room 7"), "Only Room 4 is available.",
-     LOOK, ""),
+@pytest.mark.parametrize(("taken", "message"), [
+    ((), "Which room would you like?"),
+    (("Room 2",), "Which room would you like? Room 2 is already booked."),
+    (("Room 3", "Room 4"), "Which room would you like? Rooms 3 and 4 are already booked."),
+    (("Room 1", "Room 2", "Room 3", "Room 4", "Room 7"),
+     "Which room would you like? Rooms 5 and 6 are available."),
+    (("Room 1", "Room 2", "Room 3", "Room 5", "Room 6", "Room 7"), "Only Room 4 is available."),
 ])
-def test_free_rooms_message_patterns(taken, says, look, ask):
-    """WIZ-79 (Naveen): always say what is available, never what is booked."""
-    assert av.free_rooms_message(_seven(taken)) == says + look + ask
-    assert av.free_rooms_message(_seven(taken, url=None)) == says + ask
+def test_free_rooms_message_patterns(taken, message):
+    look = f"Have a look at our rooms here: {CATALOG}. "
+    assert av.free_rooms_message(_seven(taken)) == look + message
+    assert av.free_rooms_message(_seven(taken, url=None)) == message
 
 
-def test_the_free_rooms_block_never_names_a_booked_room():
-    block = av.availability_block(_seven(("Room 2",)))
-    assert "Room 2" not in block and "Not available" not in block
-
-
-def test_a_room_that_was_not_checked_means_not_all_are_available():
-    check = replace(_seven(url=None), unknown=("Room 7",))
-    check = replace(check, free=tuple(u for u in check.free if u.name != "Room 7"))
-    assert av.free_rooms_message(check) == "Rooms 1, 2, 3, 4, 5 and 6 are available." + WHICH
-    one = replace(check, free=(av.FreeUnit("Room 3"),))
-    assert av.free_rooms_message(one) == "Room 3 is available."  # not "Only": others unchecked
+def test_booked_and_free_split_evenly_names_the_booked():
+    taken = ("Room 1", "Room 2", "Room 3")  # 3 booked, 4 free: the booked are named
+    assert av.free_rooms_message(_seven(taken, url=None)).endswith(
+        "Rooms 1, 2 and 3 are already booked.")
 
 
 def test_room_list_joins_names():
@@ -1458,7 +1445,7 @@ def test_two_free_rooms_are_counted_together():
                "so they won't accommodate your whole party of 8.")
     fits = _asked(snap, adults=5, children=0, nights=1)
     assert fits.party_fit == "" and fits.needs == ()
-    assert "Rooms 3 and 4 are available. Which room" in av.availability_block(fits)
+    assert "Which room would you like? Rooms 3 and 4 are available." in av.availability_block(fits)
 
 
 def test_children_count_towards_the_party():
