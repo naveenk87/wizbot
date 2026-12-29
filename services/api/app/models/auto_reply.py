@@ -77,6 +77,7 @@ class SkipReason(StrEnum):
     SUPERSEDED = "superseded"  # a newer message in the burst answers this one too
     RATE_LIMITED = "rate_limited"  # AUTO_REPLY_MAX_PER_CONVERSATION_PER_HOUR reached
     FALLBACK_COOLDOWN = "fallback_cooldown"  # fallback already sent within the cooldown
+    REPEATED = "repeated"  # the same text as our last message in the chat (WIZ-80)
 
 
 class ReplyKind(StrEnum):

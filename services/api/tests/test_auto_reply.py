@@ -953,3 +953,82 @@ async def test_the_admin_client_reads_the_guest_details():
         client = AdminClient(http, base_url="http://admin", key="k", timeout=5)
         answer = await client.reply({"question": "Room 2 please"})
     assert answer.guest_details == details
+
+
+# ----- WIZ-80: never the same message twice in a row -----
+
+
+async def test_the_admin_gets_our_last_message_however_old(sessionmaker):
+    old = [Msg(-3 * 24 * 60, "Free parking, yes.", direction="outbound"), Msg(0, "Parking?")]
+    await chat(sessionmaker, old)
+    worker, admin, sender, _ = worker_for(sessionmaker)
+    await worker.run_once()
+    assert admin.bodies[0]["last_reply"] == "Free parking, yes."
+    assert admin.bodies[0]["history"] == []  # too old for the history
+    assert len(sender.sent) == 1
+
+
+async def test_the_same_answer_is_not_sent_twice_in_a_row(sessionmaker):
+    await chat(
+        sessionmaker,
+        [
+            Msg(0, "Parking?"),
+            Msg(1, "Welcome.\n\nYes, free parking.", direction="outbound"),
+            Msg(2, "Parking?"),
+        ],
+        jobs_for="none",
+    )
+    async with sessionmaker() as session:
+        conversation = (await session.scalars(select(Conversation))).one()
+    await add_inbound(sessionmaker, conversation, "Parking??", T0 + timedelta(minutes=3))
+    worker, _, sender, _ = worker_for(sessionmaker, 4, CONFIG, ANSWERED)
+    await worker.run_once()
+    [job] = await jobs(sessionmaker)
+    assert (job.status, job.skip_reason) == (ReplyJobStatus.SKIPPED, SkipReason.REPEATED)
+    assert sender.sent == []
+
+
+async def test_the_fallback_is_not_repeated_even_after_its_cooldown(sessionmaker):
+    await chat(
+        sessionmaker,
+        [Msg(-120, CONFIG.fallback_text, direction="outbound"), Msg(0, "Can I bring a goat?")],
+    )
+    answer = AdminAnswer(status="no_answer")
+    worker, _, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
+    await worker.run_once()
+    [job] = await jobs(sessionmaker)
+    assert (job.status, job.skip_reason) == (ReplyJobStatus.SKIPPED, SkipReason.REPEATED)
+    assert sender.sent == []
+
+
+async def test_a_repeated_handoff_still_pauses_the_chat(sessionmaker):
+    await chat(
+        sessionmaker,
+        [Msg(-5, CONFIG.handoff_text, direction="outbound"), Msg(0, "Get me a person")],
+    )
+    answer = AdminAnswer(status="handoff", handoff_reason="asked_for_human")
+    worker, _, sender, _ = worker_for(sessionmaker, 3, CONFIG, answer)
+    await worker.run_once()
+    [job] = await jobs(sessionmaker)
+    assert (job.status, job.skip_reason) == (ReplyJobStatus.SKIPPED, SkipReason.REPEATED)
+    assert sender.sent == []
+    async with sessionmaker() as session:
+        conversation = (await session.scalars(select(Conversation))).one()
+    assert conversation.auto_reply_paused is True
+
+
+@pytest.mark.parametrize("case", ["failed", "cleared"])
+async def test_messages_the_customer_never_saw_or_cleared_chats_do_not_count(sessionmaker, case):
+    conversation, rows, _ = await chat(
+        sessionmaker, [Msg(0, "Yes, free parking.", direction="outbound"), Msg(1, "Parking?")]
+    )
+    async with sessionmaker() as session, session.begin():
+        if case == "failed":
+            (await session.get(Message, rows[0].id)).status = MessageStatus.FAILED
+        else:
+            chat_row = await session.get(Conversation, conversation.id)
+            chat_row.history_cleared_at = T0 + timedelta(seconds=30)
+    worker, admin, sender, _ = worker_for(sessionmaker, 3, CONFIG, ANSWERED)
+    await worker.run_once()
+    assert admin.bodies[0]["last_reply"] == ""
+    assert [r.text for r in sender.sent] == ["Yes, free parking."]

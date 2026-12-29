@@ -82,7 +82,8 @@ Contents:
     add_months(day, months), TOO_FAR_AHEAD: the far-date limit and its reply (WIZ-79).
     party_fit(...), party_too_big_message(check), party_unsure_message(check): a party the
         free rooms can't take (WIZ-79).
-    free_rooms_message(check): the free-rooms reply (WIZ-68).
+    free_rooms_message(check): the free-rooms reply (WIZ-68); available_rooms_message(check):
+        the same when the guest asked which rooms are available (WIZ-80, check.list_rooms).
     looks_like_availability(question, history): the gate.
     StayRequest, load_prompt(), build_extract_messages(...), extract_stay(...),
         resolve_stay(data, today, max_nights): reading the dates.
@@ -675,6 +676,9 @@ class Availability:
     # WIZ-64: the room catalog link from the business's knowledge (knowledge.catalog_link),
     # added by answer_question when the reply lists the free rooms.
     catalog_url: str | None = None
+    # WIZ-80: the guest asked which rooms are available (answering.asks_which_rooms), set by
+    # answer_question: the reply then names the free rooms, or says they all are.
+    list_rooms: bool = False
     # WIZ-78: the "Booking full message" from the business's knowledge
     # (knowledge.booking_full_message), added by answer_question when nothing is free.
     full_message: str | None = None
@@ -1101,8 +1105,29 @@ def _free_rooms(check: Availability) -> tuple[list[str], bool]:
     return free, everything
 
 
+def available_rooms_message(check: Availability) -> str:
+    """The reply to "Which rooms are available?" (WIZ-80, Naveen): always the free rooms by
+    name, or that they are all available, then the catalog link and the question."""
+    free, everything = _free_rooms(check)
+    if len(free) == 1:
+        only = "Only " if check.taken else ""
+        parts = [f"{only}{free[0]} is available."]
+    elif everything:
+        parts = ["All our rooms are available."]
+    else:
+        parts = [f"{room_list(free)} are available."]
+    if check.catalog_url:
+        parts.append(CATALOG_LOOK.format(url=check.catalog_url))
+    if len(free) > 1:
+        parts.append(WHICH_ROOM)
+    return " ".join(parts)
+
+
 def free_rooms_message(check: Availability) -> str:
-    """The free-rooms reply (WIZ-68, Naveen), before the guest has chosen rooms."""
+    """The free-rooms reply (WIZ-68, Naveen), before the guest has chosen rooms. When they
+    asked which rooms are available it is available_rooms_message() (WIZ-80)."""
+    if check.list_rooms:
+        return available_rooms_message(check)
     whole = set(check.whole_units)
     free = [u.name for u in check.free if u.name not in whole]
     taken = [n for n in check.taken if n not in whole]
