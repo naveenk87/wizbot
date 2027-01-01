@@ -106,7 +106,7 @@ jobs:
         # Pull requests from forks get a read-only token, so the comment is best effort.
         if: always() && steps.coverage.outcome == 'success' && github.event_name == 'pull_request'
         continue-on-error: true
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: coverage
           path: code-coverage-results.md
